@@ -1,0 +1,10 @@
+{
+  "AuthenticationResult": {
+    "AccessToken": "access-token-from-sign-in",
+    "ExpiresIn": 18000,
+    "IdToken": "id-token-from-sign-in",
+    "RefreshToken": "refresh-token-1",
+    "TokenType": "Bearer"
+  },
+  "ChallengeParameters": {}
+}
