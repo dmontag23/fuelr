@@ -20,8 +20,8 @@ CREATE TABLE IF NOT EXISTS users (
 );
 """
 
-_KEYCHAIN_SERVICE = "fuelr"
-_REFRESH_TOKEN = "feedr-refresh-token"
+_KEYCHAIN_SERVICE_NAME = "fuelr"
+_REFRESH_TOKEN_ACCOUNT_NAME = "feedr-refresh-token"
 
 
 def connect() -> sqlite3.Connection:
@@ -40,4 +40,4 @@ def add_user(db: sqlite3.Connection, user_id: str) -> None:
 
 def save_refresh_token(token: str) -> None:
     """Saves the Feedr refresh token in the Keychain, replacing any earlier one."""
-    keyring.set_password(_KEYCHAIN_SERVICE, _REFRESH_TOKEN, token)
+    keyring.set_password(_KEYCHAIN_SERVICE_NAME, _REFRESH_TOKEN_ACCOUNT_NAME, token)

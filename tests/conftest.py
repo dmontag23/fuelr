@@ -1,7 +1,7 @@
-"""Test doubles for the three things fuelr talks to: Cognito, Feedr and the Keychain.
+"""Test doubles for the three things fuelr talks to: Cognito, Feedr, and the Keychain.
 
 The JSON files in fixtures/ have the shapes of real responses, taken from a
-browser recording, with every token, name and id replaced by a made-up value.
+browser recording, with every token, name, and id replaced by a made-up value.
 """
 
 from __future__ import annotations

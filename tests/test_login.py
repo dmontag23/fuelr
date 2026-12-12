@@ -1,4 +1,4 @@
-"""`fuelr login`, run end to end against a fake Cognito, Feedr and Keychain."""
+"""`fuelr login`, run end to end against a fake Cognito, Feedr, and Keychain."""
 
 from __future__ import annotations
 

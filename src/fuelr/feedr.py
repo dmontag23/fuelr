@@ -1,4 +1,4 @@
-"""Feedr: sign-in through its Amazon Cognito user pool, and its GraphQL API.
+"""Feedr: sign-in through Feedr's Amazon Cognito user pool and its GraphQL API.
 
 Feedr has no public API. These are the requests its own web app makes,
 taken from a browser recording.
@@ -14,7 +14,9 @@ import httpx
 from fuelr import __version__
 
 COGNITO_URL = "https://cognito-idp.eu-west-1.amazonaws.com/"
-COGNITO_CLIENT_ID = "5kva6s5oi7lma6342v6o9ql9il"  # Feedr's web app client: public, with no secret
+# The ID of the Cognito app client used by Feedr's web app. This ID is not a
+# secret, because the web app sends the ID from every user's browser.
+COGNITO_CLIENT_ID = "5kva6s5oi7lma6342v6o9ql9il"
 GRAPHQL_URL = "https://feedr.co/api/graphql"
 
 # Cognito error types that mean a refresh token can no longer be used.
@@ -35,7 +37,9 @@ class SignInRequired(FeedrError):
 
     def __init__(self, reason: str) -> None:
         super().__init__("Your Feedr session has ended. Run `fuelr login`.")
-        self.reason = reason  # what Feedr or its sign-in service said
+        # Why the session ended, e.g. the error message returned by Feedr or
+        # its sign-in service.
+        self.reason = reason
 
 
 class _CognitoError(Exception):
@@ -47,11 +51,14 @@ class _CognitoError(Exception):
 
 @dataclass(frozen=True)
 class Session:
-    """Feedr's short-lived tokens. They are kept in memory and never saved."""
+    """Feedr's tokens. The ID and access tokens are kept in memory and never saved."""
 
     id_token: str
     access_token: str
-    refresh_token: str  # the token to save: Cognito can replace it at each renewal
+    # The refresh token to save. If Feedr has turned on refresh token rotation,
+    # Cognito returns a new refresh token at each renewal, and the old refresh
+    # token stops working.
+    refresh_token: str
 
 
 @dataclass(frozen=True)
@@ -69,7 +76,7 @@ def client() -> httpx.Client:
 def sign_in(http: httpx.Client, email: str, password: str) -> str:
     """Signs in with an email and password and returns the refresh token."""
     try:
-        result = _cognito(
+        result = _call_cognito(
             http,
             "InitiateAuth",
             {
@@ -92,7 +99,7 @@ def sign_in(http: httpx.Client, email: str, password: str) -> str:
 def renew(http: httpx.Client, refresh_token: str) -> Session:
     """Exchanges a refresh token for a session. No password is involved."""
     try:
-        result = _cognito(
+        result = _call_cognito(
             http,
             "GetTokensFromRefreshToken",
             {"ClientId": COGNITO_CLIENT_ID, "RefreshToken": refresh_token},
@@ -112,8 +119,8 @@ def renew(http: httpx.Client, refresh_token: str) -> Session:
 
 
 def me(http: httpx.Client, session: Session) -> Me:
-    """Reads the signed-in user's id, first name and company."""
-    user = _graphql(http, session, "Me", _ME_QUERY).get("me")
+    """Reads the signed-in user's id, first name, and company."""
+    user = _call_graphql(http, session, "Me", _ME_QUERY).get("me")
     if user is None:
         raise SignInRequired("Feedr returned no user for this session")
     if not user.get("account"):
@@ -125,7 +132,7 @@ def me(http: httpx.Client, session: Session) -> Me:
     )
 
 
-def _cognito(http: httpx.Client, operation: str, body: dict) -> dict:
+def _call_cognito(http: httpx.Client, operation: str, body: dict) -> dict:
     response = http.post(
         COGNITO_URL,
         content=json.dumps(body),
@@ -144,7 +151,7 @@ def _cognito(http: httpx.Client, operation: str, body: dict) -> dict:
     )
 
 
-def _graphql(http: httpx.Client, session: Session, operation: str, query: str) -> dict:
+def _call_graphql(http: httpx.Client, session: Session, operation: str, query: str) -> dict:
     # Feedr's web app authenticates with these two cookies.
     response = http.post(
         GRAPHQL_URL,

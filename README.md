@@ -2,13 +2,11 @@
 
 Picks and orders your weekly Feedr lunches to fit your nutrition goals.
 
-fuelr is unofficial. Feedr has no public API, so fuelr makes the same requests as Feedr's web app.
-
-It is being built one command at a time. So far it can sign in.
+Feedr has no public API, so fuelr makes the same requests as Feedr's web app.
 
 ## Install
 
-fuelr runs on macOS and needs [uv](https://docs.astral.sh/uv/).
+fuelr runs on macOS and needs [uv](https://docs.astral.sh/uv/). In a terminal, run
 
 ```sh
 brew install uv
@@ -21,7 +19,7 @@ uv tool install git+https://github.com/dmontag23/fuelr
 fuelr login
 ```
 
-Asks for your Feedr email and password, signs you in and saves the session.
+Asks for your Feedr email and password, signs you in, and saves the session.
 
 ## What fuelr saves on your Mac
 
@@ -31,9 +29,15 @@ Asks for your Feedr email and password, signs you in and saves the session.
 Your password goes to Feedr's sign-in service and is never saved.
 
 ## Development
+To setup the project, run
 
 ```sh
 uv sync
+uv run fuelr
+```
+
+Tests can be run using
+
+```sh
 uv run pytest
-uv run fuelr login
 ```
