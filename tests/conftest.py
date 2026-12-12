@@ -1,4 +1,7 @@
-"""Test doubles for the three things fuelr talks to: Cognito, Feedr, and the Keychain.
+"""Fake versions of Cognito, Feedr, and the Keychain for the tests.
+
+The tests use these fake versions in place of the real services to ensure no
+test uses the network or the real Keychain.
 
 The JSON files in fixtures/ have the shapes of real responses, taken from a
 browser recording, with every token, name, and id replaced by a made-up value.
@@ -7,6 +10,7 @@ browser recording, with every token, name, and id replaced by a made-up value.
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator
 from pathlib import Path
 
 import httpx
@@ -24,7 +28,7 @@ def fixture(name: str) -> dict:
 
 
 class FakeFeedr:
-    """Answers the requests fuelr makes, and records them.
+    """Answers the requests made by fuelr, and records them.
 
     Each response is a (status, body) pair that a test can replace. A body that
     is a string is sent as text, anything else as JSON.
@@ -81,7 +85,7 @@ class MemoryKeyring(keyring.backend.KeyringBackend):
 
 @pytest.fixture
 def fake_feedr(monkeypatch: pytest.MonkeyPatch) -> FakeFeedr:
-    """Routes every request fuelr makes to a FakeFeedr instead of the network."""
+    """Routes every request made by fuelr to a FakeFeedr instead of the network."""
     fake = FakeFeedr()
     real_client = httpx.Client
     monkeypatch.setattr(
@@ -93,7 +97,7 @@ def fake_feedr(monkeypatch: pytest.MonkeyPatch) -> FakeFeedr:
 
 
 @pytest.fixture
-def keychain() -> dict[tuple[str, str], str]:
+def keychain() -> Iterator[dict[tuple[str, str], str]]:
     """An empty in-memory Keychain. The test receives its contents."""
     previous = keyring.get_keyring()
     memory = MemoryKeyring()

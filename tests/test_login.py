@@ -1,4 +1,4 @@
-"""`fuelr login`, run end to end against a fake Cognito, Feedr, and Keychain."""
+"""`fuelr login`, run end to end against fake Cognito, Feedr, and Keychain dependencies."""
 
 from __future__ import annotations
 
@@ -62,7 +62,7 @@ def test_login_sends_the_requests_feedr_expects(login, fake_feedr):
     }
 
     (read,) = fake_feedr.sent("graphql")
-    # Feedr is called with the renewed tokens, the way every later command will call it.
+    # Feedr is called with the renewed tokens, as it will be called by every later command.
     assert read.headers["Cookie"] == (
         "cognitoIdTokenProd=id-token-renewed; cognitoAccessTokenProd=access-token-renewed"
     )
@@ -73,9 +73,7 @@ def test_login_sends_the_requests_feedr_expects(login, fake_feedr):
     assert all(r.headers["User-Agent"].startswith("fuelr/") for r in fake_feedr.requests)
 
 
-def test_login_saves_the_replacement_when_cognito_rotates_the_refresh_token(
-    login, fake_feedr, keychain
-):
+def test_login_saves_the_new_refresh_token_returned_by_a_renewal(login, fake_feedr, keychain):
     fake_feedr.renewal[1]["AuthenticationResult"]["RefreshToken"] = "refresh-token-2"
 
     code, _, _ = login()
@@ -171,7 +169,7 @@ def test_unreadable_renewal_response_is_reported(login, fake_feedr, keychain):
     code, _, err = login()
 
     assert code == 1
-    assert err == "Feedr's sign-in service sent a response fuelr could not read.\n"
+    assert err == "fuelr could not read the response sent by Feedr's sign-in service.\n"
     assert keychain == {}
 
 

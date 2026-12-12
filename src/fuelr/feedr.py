@@ -1,6 +1,6 @@
 """Feedr: sign-in through Feedr's Amazon Cognito user pool and its GraphQL API.
 
-Feedr has no public API. These are the requests its own web app makes,
+Feedr has no public API. These are the requests made by its own web app,
 taken from a browser recording.
 """
 
@@ -110,7 +110,7 @@ def renew(http: httpx.Client, refresh_token: str) -> Session:
         raise FeedrError(f"Feedr's sign-in service returned an error: {error.message}") from error
     tokens = result.get("AuthenticationResult") or {}
     if "IdToken" not in tokens or "AccessToken" not in tokens:
-        raise FeedrError("Feedr's sign-in service sent a response fuelr could not read.")
+        raise FeedrError("fuelr could not read the response sent by Feedr's sign-in service.")
     return Session(
         id_token=tokens["IdToken"],
         access_token=tokens["AccessToken"],
