@@ -43,8 +43,11 @@ def login() -> None:
     password = getpass.getpass("Feedr password: ")
     with feedr.client() as http:
         refresh_token = feedr.sign_in(http, email, password)
-        # Every later command starts from the refresh token alone, so take
-        # that route now instead of finding a problem at the first unattended run.
+        # Every later command starts by renewing the session. Renew the session
+        # here as well to ensure this process works. This ensures any renewal 
+        # failure is reported now and not discovered by e.g. the daily scheduled job, 
+        # which runs without user interaction, making failures potentially
+        # harder to notice.
         try:
             session = feedr.renew(http, refresh_token)
             me = feedr.me(http, session)
