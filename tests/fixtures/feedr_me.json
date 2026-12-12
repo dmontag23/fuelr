@@ -1,0 +1,11 @@
+{
+  "data": {
+    "me": {
+      "id": "10001",
+      "firstName": "Alex",
+      "account": {
+        "name": "Example Ltd"
+      }
+    }
+  }
+}
