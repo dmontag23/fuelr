@@ -1,0 +1,43 @@
+# prek reads this file. `uv run prek install` adds a Git hook that runs the
+# hooks in this file before every commit.
+#
+# Each hook runs one of the checks that CI runs. `uv run --locked` runs the
+# versions of Ruff and ty that uv.lock records, so a hook and CI run the same
+# version of each tool. `--locked` also stops the commit when uv.lock does not
+# match pyproject.toml.
+#
+# The hooks do not run the tests, because a commit has to stay fast as the
+# number of tests grows. CI runs the tests on every pull request.
+#
+# `language: unsupported` means that prek installs nothing for a hook. prek
+# runs the hook's command with the uv that is installed on the computer.
+repos:
+  - repo: local
+    hooks:
+      # prek gives Ruff the Python files in the commit. `--force-exclude` makes
+      # Ruff skip any of those files that the Ruff settings exclude.
+      # `require_serial` makes prek start one Ruff process for the files,
+      # because Ruff already checks the files in parallel.
+      - id: ruff-check
+        name: ruff check
+        entry: uv run --locked ruff check --force-exclude
+        language: unsupported
+        types_or: [python, pyi]
+        require_serial: true
+      # Ruff rewrites a file that is not formatted. prek then stops the commit,
+      # so that the rewritten file can be reviewed and staged. Ruff also
+      # formats the Python code blocks in Markdown files.
+      - id: ruff-format
+        name: ruff format
+        entry: uv run --locked ruff format --force-exclude
+        language: unsupported
+        types_or: [python, pyi, markdown]
+        require_serial: true
+      # ty checks the whole project on every commit, because a change to one
+      # file can cause a type error in another file.
+      - id: ty-check
+        name: ty check
+        entry: uv run --locked ty check
+        language: unsupported
+        pass_filenames: false
+        always_run: true

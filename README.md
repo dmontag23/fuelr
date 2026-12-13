@@ -33,6 +33,7 @@ To setup the project, run
 
 ```sh
 uv sync
+uv run prek install
 uv run fuelr
 ```
 
@@ -50,4 +51,4 @@ uv run ruff format
 uv run ty check
 ```
 
-GitHub Actions runs the tests and these three checks on every pull request.
+`uv run prek install` adds a Git hook that runs these three checks before every commit. GitHub Actions runs the tests and these three checks on every pull request.
