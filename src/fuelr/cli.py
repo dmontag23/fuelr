@@ -1,7 +1,5 @@
 """The `fuelr` command."""
 
-from __future__ import annotations
-
 import argparse
 import getpass
 import sys
@@ -15,7 +13,9 @@ from fuelr import feedr, store
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="fuelr",
-        description="Picks and orders your weekly Feedr lunches to fit your nutrition goals.",
+        description=(
+            "Picks and orders your weekly Feedr lunches to fit your nutrition goals."
+        ),
     )
     commands = parser.add_subparsers(dest="command", required=True, metavar="command")
     commands.add_parser("login", help="sign in to Feedr").set_defaults(run=login)
@@ -26,10 +26,15 @@ def main(argv: list[str] | None = None) -> int:
         print(error, file=sys.stderr)
         return 1
     except httpx.HTTPError:
-        print("Could not reach Feedr. Check your connection and try again.", file=sys.stderr)
+        print(
+            "Could not reach Feedr. Check your connection and try again.",
+            file=sys.stderr,
+        )
         return 1
     except keyring.errors.KeyringError:
-        print("Could not save your Feedr session in the macOS Keychain.", file=sys.stderr)
+        print(
+            "Could not save your Feedr session in the macOS Keychain.", file=sys.stderr
+        )
         return 1
     except KeyboardInterrupt:
         print(file=sys.stderr)
@@ -44,8 +49,8 @@ def login() -> None:
     with feedr.client() as http:
         refresh_token = feedr.sign_in(http, email, password)
         # Every later command starts by renewing the session. Renew the session
-        # here as well to ensure this process works. This ensures any renewal 
-        # failure is reported now and not discovered by e.g. the daily scheduled job, 
+        # here as well to ensure this process works. This ensures any renewal
+        # failure is reported now and not discovered by e.g. the daily scheduled job,
         # which runs without user interaction, making failures potentially
         # harder to notice.
         try:

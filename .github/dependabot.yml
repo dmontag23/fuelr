@@ -1,0 +1,26 @@
+version: 2
+updates:
+  # Every weekday, Dependabot checks the GitHub Actions in .github/workflows for
+  # new releases. Dependabot opens a separate pull request for each update, so
+  # that a failing check shows which update broke the code.
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "daily"
+    # Dependabot waits until a release is seven days old before proposing it,
+    # so that a release that turns out to be harmful can be withdrawn first.
+    cooldown:
+      default-days: 7
+  # Every weekday, Dependabot checks the Python packages in uv.lock for new
+  # releases, and opens a separate pull request for each update.
+  - package-ecosystem: "uv"
+    directory: "/"
+    schedule:
+      interval: "daily"
+    cooldown:
+      default-days: 7
+    # Dependabot checks only the packages named in pyproject.toml unless told
+    # otherwise. "all" adds the dependencies of those packages, so that every
+    # package in uv.lock is checked.
+    allow:
+      - dependency-type: "all"

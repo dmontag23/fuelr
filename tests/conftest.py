@@ -7,8 +7,6 @@ The JSON files in fixtures/ have the shapes of real responses, taken from a
 browser recording, with every token, name, and id replaced by a made-up value.
 """
 
-from __future__ import annotations
-
 import json
 from collections.abc import Iterator
 from pathlib import Path
@@ -63,7 +61,11 @@ class FakeFeedr:
         """The recorded requests for one Cognito operation, or "graphql"."""
         if target == "graphql":
             return [r for r in self.requests if str(r.url) == feedr.GRAPHQL_URL]
-        return [r for r in self.requests if r.headers.get("X-Amz-Target", "").endswith(f".{target}")]
+        return [
+            r
+            for r in self.requests
+            if r.headers.get("X-Amz-Target", "").endswith(f".{target}")
+        ]
 
 
 class MemoryKeyring(keyring.backend.KeyringBackend):

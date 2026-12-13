@@ -1,0 +1,43 @@
+name: CI
+
+# The checks run on every pull request. The checks also run on main after a
+# pull request is merged.
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+# The checks only read the repository, so the workflow's token gets read access
+# and nothing more.
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    # Without a limit, GitHub lets a job that hangs run for six hours.
+    timeout-minutes: 10
+    steps:
+      # Each action is pinned to the commit of a release, because a release tag
+      # can be moved to different code. Dependabot updates the pinned commits.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # No later step pushes to the repository, so the checkout does not
+          # keep the workflow's token.
+          persist-credentials: false
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: latest-known
+          require-checksums: true
+      # `--locked` fails the job when uv.lock does not match pyproject.toml.
+      - name: Install the project
+        run: uv sync --locked
+      - name: Lint
+        run: uv run ruff check
+      - name: Check the formatting
+        run: uv run ruff format --check
+      - name: Check the types
+        run: uv run ty check
+      - name: Run the tests
+        run: uv run pytest

@@ -1,7 +1,5 @@
 """What fuelr saves on this Mac: a SQLite database, and secrets in the Keychain."""
 
-from __future__ import annotations
-
 import sqlite3
 from pathlib import Path
 
@@ -13,7 +11,8 @@ _SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
   user_id          TEXT PRIMARY KEY,              -- Feedr user id
   foods_not_eaten  TEXT NOT NULL DEFAULT '[]',    -- JSON list of strings
-  kcal_target      REAL,                          -- per-lunch targets; NULL means no target
+  -- per-lunch targets; NULL means no target
+  kcal_target      REAL,
   protein_g_target REAL,
   carbs_g_target   REAL,
   fat_g_target     REAL

@@ -1,6 +1,6 @@
-"""`fuelr login`, run end to end against fake Cognito, Feedr, and Keychain dependencies."""
-
-from __future__ import annotations
+"""`fuelr login`, run end to end against fake Cognito, Feedr, and Keychain
+dependencies.
+"""
 
 import json
 import sqlite3
@@ -16,7 +16,10 @@ SAVED_TOKEN = ("fuelr", "feedr-refresh-token")
 
 @pytest.fixture
 def login(monkeypatch, capsys, fake_feedr, keychain, db_path):
-    """Runs `fuelr login` with typed-in credentials. Returns (exit code, stdout, stderr)."""
+    """Runs `fuelr login` with typed-in credentials.
+
+    Returns (exit code, stdout, stderr).
+    """
 
     def run() -> tuple[int, str, str]:
         monkeypatch.setattr("builtins.input", lambda prompt="": EMAIL)
@@ -62,18 +65,24 @@ def test_login_sends_the_requests_feedr_expects(login, fake_feedr):
     }
 
     (read,) = fake_feedr.sent("graphql")
-    # Feedr is called with the renewed tokens, as it will be called by every later command.
+    # Feedr is called with the renewed tokens, as it will be called by every
+    # later command.
     assert read.headers["Cookie"] == (
-        "cognitoIdTokenProd=id-token-renewed; cognitoAccessTokenProd=access-token-renewed"
+        "cognitoIdTokenProd=id-token-renewed; "
+        "cognitoAccessTokenProd=access-token-renewed"
     )
     body = json.loads(read.content)
     assert body["operationName"] == "Me"
     assert "me { id firstName account { name } }" in body["query"]
 
-    assert all(r.headers["User-Agent"].startswith("fuelr/") for r in fake_feedr.requests)
+    assert all(
+        r.headers["User-Agent"].startswith("fuelr/") for r in fake_feedr.requests
+    )
 
 
-def test_login_saves_the_new_refresh_token_returned_by_a_renewal(login, fake_feedr, keychain):
+def test_login_saves_the_new_refresh_token_returned_by_a_renewal(
+    login, fake_feedr, keychain
+):
     fake_feedr.renewal[1]["AuthenticationResult"]["RefreshToken"] = "refresh-token-2"
 
     code, _, _ = login()
@@ -94,7 +103,9 @@ def test_login_again_keeps_one_row_and_the_users_settings(login, keychain, db_pa
     login()
     db = sqlite3.connect(db_path)
     with db:
-        db.execute("UPDATE users SET foods_not_eaten = '[\"seafood\"]', kcal_target = 650")
+        db.execute(
+            "UPDATE users SET foods_not_eaten = '[\"seafood\"]', kcal_target = 650"
+        )
     db.close()
 
     code, _, _ = login()
@@ -106,7 +117,10 @@ def test_login_again_keeps_one_row_and_the_users_settings(login, keychain, db_pa
 def test_wrong_password_saves_nothing(login, fake_feedr, keychain, db_path):
     fake_feedr.sign_in = (
         400,
-        {"__type": "NotAuthorizedException", "message": "Incorrect username or password."},
+        {
+            "__type": "NotAuthorizedException",
+            "message": "Incorrect username or password.",
+        },
     )
 
     code, out, err = login()
@@ -120,19 +134,26 @@ def test_wrong_password_saves_nothing(login, fake_feedr, keychain, db_path):
 def test_extra_sign_in_step_is_reported(login, fake_feedr, keychain):
     fake_feedr.sign_in = (
         200,
-        {"ChallengeName": "SOFTWARE_TOKEN_MFA", "ChallengeParameters": {}, "Session": "s"},
+        {
+            "ChallengeName": "SOFTWARE_TOKEN_MFA",
+            "ChallengeParameters": {},
+            "Session": "s",
+        },
     )
 
     code, _, err = login()
 
     assert code == 1
     assert err == (
-        "Feedr asked for an extra sign-in step (SOFTWARE_TOKEN_MFA) that fuelr does not support.\n"
+        "Feedr asked for an extra sign-in step (SOFTWARE_TOKEN_MFA) "
+        "that fuelr does not support.\n"
     )
     assert keychain == {}
 
 
-def test_session_that_cannot_be_renewed_is_not_saved(login, fake_feedr, keychain, db_path):
+def test_session_that_cannot_be_renewed_is_not_saved(
+    login, fake_feedr, keychain, db_path
+):
     fake_feedr.renewal = (
         400,
         {"__type": "NotAuthorizedException", "message": "Invalid Refresh Token"},
@@ -149,7 +170,9 @@ def test_session_that_cannot_be_renewed_is_not_saved(login, fake_feedr, keychain
     assert not db_path.exists()
 
 
-def test_session_that_feedr_does_not_recognise_is_not_saved(login, fake_feedr, keychain, db_path):
+def test_session_that_feedr_does_not_recognise_is_not_saved(
+    login, fake_feedr, keychain, db_path
+):
     fake_feedr.graphql = (200, {"data": {"me": None}})
 
     code, _, err = login()
@@ -173,7 +196,9 @@ def test_unreadable_renewal_response_is_reported(login, fake_feedr, keychain):
     assert keychain == {}
 
 
-def test_feedr_blocking_the_request_is_reported_with_its_status(login, fake_feedr, keychain):
+def test_feedr_blocking_the_request_is_reported_with_its_status(
+    login, fake_feedr, keychain
+):
     fake_feedr.graphql = (403, "<html><title>Just a moment...</title></html>")
 
     code, _, err = login()
@@ -184,7 +209,10 @@ def test_feedr_blocking_the_request_is_reported_with_its_status(login, fake_feed
 
 
 def test_feedr_error_message_is_passed_on(login, fake_feedr, keychain):
-    fake_feedr.graphql = (400, {"errors": [{"message": 'Cannot query field "firstName".'}]})
+    fake_feedr.graphql = (
+        400,
+        {"errors": [{"message": 'Cannot query field "firstName".'}]},
+    )
 
     code, _, err = login()
 

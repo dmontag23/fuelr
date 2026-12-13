@@ -4,8 +4,6 @@ Feedr has no public API. These are the requests made by its own web app,
 taken from a browser recording.
 """
 
-from __future__ import annotations
-
 import json
 from dataclasses import dataclass
 
@@ -20,7 +18,11 @@ COGNITO_CLIENT_ID = "5kva6s5oi7lma6342v6o9ql9il"
 GRAPHQL_URL = "https://feedr.co/api/graphql"
 
 # Cognito error types that mean a refresh token can no longer be used.
-_SESSION_ENDED = {"NotAuthorizedException", "RefreshTokenReuseException", "UserNotFoundException"}
+_SESSION_ENDED = {
+    "NotAuthorizedException",
+    "RefreshTokenReuseException",
+    "UserNotFoundException",
+}
 
 _ME_QUERY = "query Me { me { id firstName account { name } } }"
 
@@ -91,7 +93,8 @@ def sign_in(http: httpx.Client, email: str, password: str) -> str:
     if "RefreshToken" not in tokens:
         step = result.get("ChallengeName", "unknown")
         raise FeedrError(
-            f"Feedr asked for an extra sign-in step ({step}) that fuelr does not support."
+            f"Feedr asked for an extra sign-in step ({step}) "
+            "that fuelr does not support."
         )
     return tokens["RefreshToken"]
 
@@ -107,10 +110,14 @@ def renew(http: httpx.Client, refresh_token: str) -> Session:
     except _CognitoError as error:
         if error.type in _SESSION_ENDED:
             raise SignInRequired(error.message) from error
-        raise FeedrError(f"Feedr's sign-in service returned an error: {error.message}") from error
+        raise FeedrError(
+            f"Feedr's sign-in service returned an error: {error.message}"
+        ) from error
     tokens = result.get("AuthenticationResult") or {}
     if "IdToken" not in tokens or "AccessToken" not in tokens:
-        raise FeedrError("fuelr could not read the response sent by Feedr's sign-in service.")
+        raise FeedrError(
+            "fuelr could not read the response sent by Feedr's sign-in service."
+        )
     return Session(
         id_token=tokens["IdToken"],
         access_token=tokens["AccessToken"],
@@ -147,11 +154,15 @@ def _call_cognito(http: httpx.Client, operation: str, body: dict) -> dict:
     payload = payload or {}
     raise _CognitoError(
         type=str(payload.get("__type", "")).rsplit("#", 1)[-1],
-        message=payload.get("message") or payload.get("Message") or f"HTTP {response.status_code}",
+        message=payload.get("message")
+        or payload.get("Message")
+        or f"HTTP {response.status_code}",
     )
 
 
-def _call_graphql(http: httpx.Client, session: Session, operation: str, query: str) -> dict:
+def _call_graphql(
+    http: httpx.Client, session: Session, operation: str, query: str
+) -> dict:
     # Feedr's web app authenticates with these two cookies.
     response = http.post(
         GRAPHQL_URL,
@@ -167,11 +178,16 @@ def _call_graphql(http: httpx.Client, session: Session, operation: str, query: s
     errors = (payload or {}).get("errors")
     if errors:
         message = errors[0].get("message", "no details given")
-        if any((error.get("extensions") or {}).get("code") == "UNAUTHENTICATED" for error in errors):
+        if any(
+            (error.get("extensions") or {}).get("code") == "UNAUTHENTICATED"
+            for error in errors
+        ):
             raise SignInRequired(message)
         raise FeedrError(f"Feedr returned an error: {message}")
     if response.status_code != 200 or payload is None:
-        raise FeedrError(f"Feedr did not accept the request (HTTP {response.status_code}).")
+        raise FeedrError(
+            f"Feedr did not accept the request (HTTP {response.status_code})."
+        )
     return payload.get("data") or {}
 
 

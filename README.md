@@ -41,3 +41,13 @@ Tests can be run using
 ```sh
 uv run pytest
 ```
+
+The linter, the formatter, and the type checker can be run using
+
+```sh
+uv run ruff check
+uv run ruff format
+uv run ty check
+```
+
+GitHub Actions runs the tests and these three checks on every pull request.
