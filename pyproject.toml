@@ -14,6 +14,7 @@ fuelr = "fuelr.cli:main"
 
 [dependency-groups]
 dev = [
+    "prek>=0.6.1",
     "pytest>=8",
     "ruff>=0.17.7",
     "ty>=1.4.0",
