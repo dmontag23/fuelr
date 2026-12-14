@@ -21,14 +21,21 @@ fuelr login
 
 Asks for your Feedr email and password, signs you in, and saves the session.
 
+```sh
+fuelr propose
+```
+
+Proposes a main for each lunch day that is open for ordering and has no order yet. fuelr picks the main that uses the most of your credit, has none of the allergens set in your Feedr profile, and fits every dietary preference set in your Feedr profile. When no main on a day's menu can be proposed, fuelr says why. fuelr saves the proposals and orders nothing.
+
 ## What fuelr saves on your Mac
 
 - **Keychain:** one item with the service name `fuelr` and the account name `feedr-refresh-token`. fuelr uses it to renew your Feedr session without your password. macOS may ask whether Python can use the item. Choose Always Allow.
-- **Database:** `~/Library/Application Support/fuelr/fuelr.db`, a SQLite file with your settings.
+- **Database:** `~/Library/Application Support/fuelr/fuelr.db`, a SQLite file with the proposed lunches.
 
 Your password goes to Feedr's sign-in service and is never saved.
 
 ## Development
+
 To setup the project, run
 
 ```sh

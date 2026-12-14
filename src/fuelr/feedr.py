@@ -6,6 +6,8 @@ taken from a browser recording.
 
 import json
 from dataclasses import dataclass
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
 import httpx
 
@@ -24,7 +26,104 @@ _SESSION_ENDED = {
     "UserNotFoundException",
 }
 
+# The fourteen allergens that a user can set in their Feedr profile. Vendors
+# declare the allergens of a menu item with the same fourteen names.
+ALLERGENS = (
+    "celery",
+    "cereals",
+    "crustaceans",
+    "eggs",
+    "fish",
+    "lupin",
+    "milk",
+    "molluscs",
+    "mustard",
+    "nuts",
+    "peanuts",
+    "sesame",
+    "soybeans",
+    "sulphur",
+)
+
+# The five dietary preferences that a user can set in their Feedr profile,
+# each with the label that a vendor puts on a menu item that fits the
+# preference.
+DIETARY_PREFERENCE_LABELS = {
+    "vegan": "vegan",
+    "vegetarian": "vegetarian",
+    "halal": "halal",
+    "kosher": "kosher",
+    "refinedSugar": "noRefinedSugar",
+}
+
 _ME_QUERY = "query Me { me { id firstName account { name } } }"
+
+_LUNCH_DAYS_QUERY = (
+    "query LunchDays { me { id "
+    f"allergens {{ {' '.join(ALLERGENS)} }} "
+    f"dietaryPreferences {{ {' '.join(DIETARY_PREFERENCE_LABELS)} }} "
+    "accountLocation { timezone } "
+    "upcomingCcMenus { date lunch { menuIsPublished orderedItems { orderPlaced } } } "
+    "} }"
+)
+
+_DELIVERY_SLOTS_QUERY = """
+query DeliverySlots($meal: Meal!, $date: DateTime!) {
+  me {
+    ccMenu(input: {meal: $meal, date: $date}) {
+      mealServiceData {
+        timeslots {
+          startTime
+        }
+      }
+    }
+  }
+}
+"""
+
+_MAINS_QUERY = """
+query Mains(
+  $meal: Meal!
+  $date: DateTime!
+  $timeslotStart: DateTime!
+  $mainsFilters: CCMenuItemFilters!
+  $vendorFilters: CCVendorMenusQueryInput
+) {
+  me {
+    ccMenu(input: {meal: $meal, date: $date, timeslotStart: $timeslotStart}) {
+      mealServiceData {
+        availableSubsidy
+        timeslots {
+          ordersAreOpen
+          vendorMenus(input: $vendorFilters) {
+            vendor {
+              companyName
+            }
+            menuItems(limit: 200, filters: $mainsFilters) {
+              items {
+                id
+                quantityRemaining
+                liveVariation {
+                  priceCustomerFacing
+                }
+                liveMenuItem {
+                  name
+                  isActive
+                  dietaries
+                  allergens
+                  options {
+                    minQty
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+"""
 
 
 class FeedrError(Exception):
@@ -70,6 +169,67 @@ class Me:
     account_name: str
 
 
+@dataclass(frozen=True)
+class LunchDay:
+    """One upcoming day on which the user's office gets lunch."""
+
+    # The day as Feedr names it, e.g. "2026-12-14T00:00:00.000Z". fuelr sends
+    # this text back to Feedr unchanged when fuelr reads the menu of the day.
+    date: str
+    menu_is_published: bool
+    has_order: bool
+
+
+@dataclass(frozen=True)
+class CanteenUser:
+    """What Feedr knows about the user."""
+
+    user_id: str
+    # The allergens that the user has set in their Feedr profile.
+    allergens: frozenset[str]
+    # The labels that a menu item needs in order to fit the dietary preferences
+    # that the user has set in their Feedr profile, e.g. "vegetarian".
+    required_dietary_labels: frozenset[str]
+    # The timezone of the office that the user's lunches are delivered to.
+    timezone: ZoneInfo
+    lunch_days: list[LunchDay]
+
+
+@dataclass(frozen=True)
+class Main:
+    """One main on the menu of a lunch day."""
+
+    item_id: str
+    name: str
+    vendor_name: str
+    price_pence: int
+    # The allergens that the vendor declares for the main. None means that the
+    # vendor entered nothing, so the allergens of the main are not known.
+    allergens: frozenset[str] | None
+    # The dietary labels that the vendor has put on the main, e.g. "vegetarian".
+    dietary_labels: frozenset[str]
+    # Whether Feedr makes the user choose an option, such as a base or a
+    # sauce, before the user can order the main.
+    needs_option_choice: bool
+    # Whether the vendor has none of the main left for the day.
+    is_sold_out: bool
+
+
+@dataclass(frozen=True)
+class DayMenu:
+    """What a user can order for one lunch day."""
+
+    # When the delivery slot of the lunch starts.
+    delivery_start: datetime
+    orders_are_open: bool
+    # The credit that the user has left for the day.
+    credit_pence: int
+    # The mains that Feedr lists as active. A main that is sold out is in the
+    # list, because `propose` tells the user how many mains are sold out when
+    # fuelr proposes nothing for a day.
+    mains: list[Main]
+
+
 def client() -> httpx.Client:
     """An HTTP client that identifies itself as fuelr."""
     return httpx.Client(timeout=30, headers={"User-Agent": f"fuelr/{__version__}"})
@@ -99,7 +259,7 @@ def sign_in(http: httpx.Client, email: str, password: str) -> str:
     return tokens["RefreshToken"]
 
 
-def renew(http: httpx.Client, refresh_token: str) -> Session:
+def renew_session(http: httpx.Client, refresh_token: str) -> Session:
     """Exchanges a refresh token for a session. No password is involved."""
     try:
         result = _call_cognito(
@@ -139,6 +299,143 @@ def me(http: httpx.Client, session: Session) -> Me:
     )
 
 
+def canteen_user(http: httpx.Client, session: Session) -> CanteenUser:
+    """Reads the user's allergens, dietary preferences, office timezone, and
+    upcoming lunch days.
+    """
+    user = _call_graphql(http, session, "LunchDays", _LUNCH_DAYS_QUERY).get("me")
+    if user is None:
+        raise SignInRequired("Feedr returned no user for this session")
+    try:
+        return CanteenUser(
+            user_id=str(user["id"]),
+            # A response without the allergens or without the dietary
+            # preferences is treated as unreadable, and not as a user who has
+            # set none. `propose` uses the allergens and the dietary preferences
+            # to keep mains that the user cannot eat away from the user, so
+            # `propose` must not continue without the allergens and the dietary
+            # preferences.
+            allergens=frozenset(name for name in ALLERGENS if user["allergens"][name]),
+            required_dietary_labels=frozenset(
+                label
+                for preference, label in DIETARY_PREFERENCE_LABELS.items()
+                if user["dietaryPreferences"][preference]
+            ),
+            timezone=ZoneInfo(user["accountLocation"]["timezone"]),
+            lunch_days=[
+                LunchDay(
+                    date=day["date"],
+                    menu_is_published=day["lunch"]["menuIsPublished"],
+                    has_order=day["lunch"]["orderedItems"]["orderPlaced"],
+                )
+                for day in user["upcomingCcMenus"]
+                # A day has no lunch when the office gets another meal that
+                # day, such as breakfast.
+                if day["lunch"] is not None
+            ],
+        )
+    except (KeyError, TypeError, ValueError) as error:
+        raise _unreadable_response() from error
+
+
+def day_menu(
+    http: httpx.Client, session: Session, lunch_day: LunchDay
+) -> DayMenu | None:
+    """Reads the credit and the mains for one lunch day.
+
+    Returns None when Feedr has no delivery slot for the day.
+    """
+    day = {"meal": "lunch", "date": lunch_day.date}
+    try:
+        slots = _call_graphql(
+            http, session, "DeliverySlots", _DELIVERY_SLOTS_QUERY, day
+        )
+        service = _find_meal_service(slots)
+        if service is None or not service["timeslots"]:
+            return None
+        # A day can have more than one delivery slot. fuelr uses the first
+        # delivery slot, because the account in the browser recording had one
+        # delivery slot a day, so nothing is known about a day with more.
+        delivery_start = service["timeslots"][0]["startTime"]
+        menu = _call_graphql(
+            http,
+            session,
+            "Mains",
+            _MAINS_QUERY,
+            # Apart from asking for mains only, these are the filters that
+            # Feedr's web app sends. The filters are empty, so Feedr returns
+            # every main, and fuelr applies the user's allergens and dietary
+            # preferences itself.
+            day
+            | {
+                "timeslotStart": delivery_start,
+                "mainsFilters": {
+                    "menuItemType": ["main"],
+                    "dietaries": [],
+                    "allergens": [],
+                },
+                "vendorFilters": {},
+            },
+        )
+        service = _find_meal_service(menu)
+        if service is None or not service["timeslots"]:
+            return None
+        slot = service["timeslots"][0]
+        return DayMenu(
+            delivery_start=datetime.fromisoformat(delivery_start),
+            orders_are_open=slot["ordersAreOpen"],
+            # Feedr gives the credit in pounds and the prices in pence.
+            credit_pence=round(service["availableSubsidy"] * 100),
+            mains=[
+                _to_main(item, vendor_menu["vendor"]["companyName"])
+                for vendor_menu in slot["vendorMenus"]
+                for item in vendor_menu["menuItems"]["items"]
+                if item["liveMenuItem"]["isActive"]
+            ],
+        )
+    except (KeyError, TypeError, ValueError) as error:
+        raise _unreadable_response() from error
+
+
+def _find_meal_service(data: dict) -> dict | None:
+    """Finds the lunch service of one day in a response from Feedr.
+
+    Returns None when Feedr has no lunch service for the day.
+    """
+    return (data["me"]["ccMenu"] or {}).get("mealServiceData")
+
+
+def _to_main(item: dict, vendor_name: str) -> Main:
+    declared_allergens = item["liveMenuItem"]["allergens"]
+    quantity_remaining = item["quantityRemaining"]
+    return Main(
+        item_id=item["id"],
+        name=item["liveMenuItem"]["name"],
+        vendor_name=vendor_name,
+        price_pence=item["liveVariation"]["priceCustomerFacing"],
+        # A vendor that declares no allergens enters ["none"]. An empty list
+        # means that the vendor entered nothing.
+        allergens=(
+            frozenset(declared_allergens) - {"none"} if declared_allergens else None
+        ),
+        dietary_labels=frozenset(item["liveMenuItem"]["dietaries"] or []),
+        # Feedr makes the user choose from an option group when the option
+        # group has a minimum quantity of 1 or more.
+        needs_option_choice=any(
+            (option["minQty"] or 0) >= 1
+            for option in item["liveMenuItem"]["options"] or []
+        ),
+        # A main for which Feedr gives no quantity is treated as in stock,
+        # because the browser recording does not show what Feedr sends for a
+        # vendor that sets no limit.
+        is_sold_out=quantity_remaining is not None and quantity_remaining <= 0,
+    )
+
+
+def _unreadable_response() -> FeedrError:
+    return FeedrError("fuelr could not read the response sent by Feedr.")
+
+
 def _call_cognito(http: httpx.Client, operation: str, body: dict) -> dict:
     response = http.post(
         COGNITO_URL,
@@ -161,12 +458,16 @@ def _call_cognito(http: httpx.Client, operation: str, body: dict) -> dict:
 
 
 def _call_graphql(
-    http: httpx.Client, session: Session, operation: str, query: str
+    http: httpx.Client,
+    session: Session,
+    operation: str,
+    query: str,
+    variables: dict | None = None,
 ) -> dict:
     # Feedr's web app authenticates with these two cookies.
     response = http.post(
         GRAPHQL_URL,
-        json={"operationName": operation, "query": query, "variables": {}},
+        json={"operationName": operation, "query": query, "variables": variables or {}},
         headers={
             "Cookie": (
                 f"cognitoIdTokenProd={session.id_token}; "

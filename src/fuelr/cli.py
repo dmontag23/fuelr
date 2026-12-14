@@ -2,12 +2,23 @@
 
 import argparse
 import getpass
+import os
 import sys
 
 import httpx
 import keyring.errors
 
-from fuelr import feedr, store
+from fuelr import core, feedr, picker, store
+
+# The codes that a terminal reads as text styles.
+_BOLD = "1"
+_BOLD_GREEN = "1;32"
+_GREEN = "32"
+_YELLOW = "33"
+_CYAN = "36"
+
+# The width of the longest price that fits in the price column, "£999.99".
+_PRICE_COLUMN_WIDTH = 7
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -19,6 +30,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     commands = parser.add_subparsers(dest="command", required=True, metavar="command")
     commands.add_parser("login", help="sign in to Feedr").set_defaults(run=login)
+    commands.add_parser(
+        "propose", help="propose a lunch for each day that is open for ordering"
+    ).set_defaults(run=propose)
     args = parser.parse_args(argv)
     try:
         args.run()
@@ -33,7 +47,9 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     except keyring.errors.KeyringError:
         print(
-            "Could not save your Feedr session in the macOS Keychain.", file=sys.stderr
+            "fuelr could not use the macOS Keychain. "
+            "If macOS asks whether Python can use the item, choose Always Allow.",
+            file=sys.stderr,
         )
         return 1
     except KeyboardInterrupt:
@@ -54,7 +70,7 @@ def login() -> None:
         # which runs without user interaction, making failures potentially
         # harder to notice.
         try:
-            session = feedr.renew(http, refresh_token)
+            session = feedr.renew_session(http, refresh_token)
             me = feedr.me(http, session)
         except feedr.SignInRequired as error:
             raise feedr.FeedrError(
@@ -62,9 +78,182 @@ def login() -> None:
                 f"({error.reason}), so fuelr cannot stay signed in."
             ) from error
     store.save_refresh_token(session.refresh_token)
-    db = store.connect()
-    try:
-        store.add_user(db, me.user_id)
-    finally:
-        db.close()
     print(f"Signed in as {me.first_name} at {me.account_name}.")
+
+
+def propose() -> None:
+    """Proposes a lunch for each open lunch day and prints the lunch proposals."""
+    lunch_proposals = core.propose_lunches()
+    if not lunch_proposals:
+        print(
+            "There is nothing to propose. No lunch day is open for ordering, "
+            "or every open lunch day already has an order."
+        )
+        return
+    print(
+        "\n\n".join(
+            _describe_lunch_proposal(lunch_proposal)
+            for lunch_proposal in lunch_proposals
+        )
+    )
+
+
+def _describe_lunch_proposal(lunch_proposal: picker.LunchProposal) -> str:
+    """Describes a lunch proposal in lines of text.
+
+    Each kind of information has one style: the day is bold, the vendor is cyan,
+    the total against the credit is green, and a day with no lunch is yellow.
+    """
+    day = _style_text(
+        f"{lunch_proposal.day:%a} {lunch_proposal.day.day} {lunch_proposal.day:%b}",
+        _BOLD,
+    )
+    if lunch_proposal.reasons_for_no_main is not None:
+        reasons = _explain_reasons_for_no_main(
+            lunch_proposal.reasons_for_no_main, lunch_proposal.credit_pence
+        )
+        no_lunch = _style_text(f"No lunch proposed, because {reasons}.", _YELLOW)
+        return f"{day}\n  {no_lunch}"
+    vendor_name = _style_text(lunch_proposal.picks[0].vendor_name, _CYAN)
+    lines = [f"{day} · {vendor_name}"]
+    # Put each price before the name of the item, so that the prices form one
+    # column. A price that came after the name could not be lined up, because
+    # a vendor can put emoji in the name of an item, for example "Mango lassi 🥭",
+    # and terminals do not agree on how wide an emoji is.
+    for pick in lunch_proposal.picks:
+        lines.append(f"{_right_align_price(pick.price_pence)}  {pick.name}")
+    total_pence = sum(pick.price_pence for pick in lunch_proposal.picks)
+    total = _style_text(_right_align_price(total_pence), _BOLD_GREEN)
+    credit = _style_text(
+        f"of your {_to_pounds(lunch_proposal.credit_pence)} credit", _GREEN
+    )
+    lines.append(f"{total}  {credit}")
+    return "\n".join(lines)
+
+
+def _explain_reasons_for_no_main(
+    reasons_for_no_main: picker.ReasonsForNoMain, credit_pence: int
+) -> str:
+    """Explains in words why fuelr proposes no main for a day."""
+    required_dietary_labels = reasons_for_no_main.required_dietary_labels
+    if not reasons_for_no_main.reasons_mains_are_left_out:
+        return f"the menu has no {_name_mains(required_dietary_labels, 'mains')}"
+    # A reason has one explanation, except `CONTAINS_ALLERGEN_OF_USER`, which has
+    # one explanation for each set of the user's allergens that a main contains,
+    # e.g. "contains milk" and "contains milk and sesame". One explanation for
+    # the allergens of all the mains together, e.g. "contains milk or sesame",
+    # would not say whether a main contains milk, sesame, or milk and sesame.
+    explanations = {
+        picker.ReasonMainIsLeftOut.SOLD_OUT: ["is sold out"],
+        # The sets of allergens are sorted by the number of allergens and then
+        # by the names of the allergens, e.g. "contains milk", "contains sesame",
+        # and then "contains milk and sesame". The sets of allergens have no
+        # order, so without the sort `propose` could print the explanations in
+        # a different order on each run.
+        picker.ReasonMainIsLeftOut.CONTAINS_ALLERGEN_OF_USER: [
+            f"contains {_name_allergens(allergens)}"
+            for allergens in sorted(
+                reasons_for_no_main.allergens_of_user_in_each_main,
+                key=lambda allergens: (len(allergens), _name_allergens(allergens)),
+            )
+        ],
+        picker.ReasonMainIsLeftOut.HAS_NO_ALLERGEN_DATA: [
+            "has no allergen information"
+        ],
+        picker.ReasonMainIsLeftOut.HAS_ALLERGEN_NAME_UNKNOWN_TO_FUELR: [
+            "lists an allergen under a name that fuelr does not know"
+        ],
+        picker.ReasonMainIsLeftOut.COSTS_MORE_THAN_CREDIT: [
+            f"costs more than your credit of {_to_pounds(credit_pence)}"
+        ],
+        picker.ReasonMainIsLeftOut.NEEDS_OPTION_CHOICE: [
+            "needs you to choose options, which fuelr cannot do yet"
+        ],
+    }
+    reasons_in_words = [
+        explanation
+        for reason in picker.ReasonMainIsLeftOut
+        if reason in reasons_for_no_main.reasons_mains_are_left_out
+        for explanation in explanations[reason]
+    ]
+    return (
+        f"every {_name_mains(required_dietary_labels, 'main')} "
+        f"{_join_in_words(reasons_in_words, 'or')}"
+    )
+
+
+def _name_mains(required_dietary_labels: frozenset[str], noun: str) -> str:
+    """Names the mains that have the dietary labels, e.g. "Kosher mains"."""
+    # The names are the names that Feedr's profile page gives to the dietary
+    # preferences.
+    names = {
+        "vegan": "Vegan",
+        "vegetarian": "Vegetarian",
+        "halal": "Halal",
+        "kosher": "Kosher",
+    }
+    names_of_required_labels = [
+        name for label, name in names.items() if label in required_dietary_labels
+    ]
+    if names_of_required_labels:
+        noun = f"{_join_in_words(names_of_required_labels, 'and')} {noun}"
+    if "noRefinedSugar" in required_dietary_labels:
+        noun = f"{noun} with no added refined sugar"
+    return noun
+
+
+def _name_allergens(allergens: frozenset[str]) -> str:
+    """Names the allergens in alphabetical order, e.g. "milk, sesame, and tree nuts"."""
+    # The names are the names that Feedr's web app gives to the allergens.
+    # Feedr's web app names most allergens with the word that Feedr's API uses,
+    # e.g. "milk", and gives these three allergens another name.
+    names_in_web_app = {
+        "cereals": "cereals containing gluten",
+        "nuts": "tree nuts",
+        "sulphur": "sulphites",
+    }
+    return _join_in_words(
+        sorted(names_in_web_app.get(allergen, allergen) for allergen in allergens),
+        "and",
+    )
+
+
+def _join_in_words(words: list[str], conjunction: str) -> str:
+    """Joins words into a list such as "Vegan, Vegetarian, and Halal"."""
+    if len(words) <= 2:
+        return f" {conjunction} ".join(words)
+    # A comma inside a word, e.g. in "contains celery, milk, and sesame", could
+    # be read as the separator between two words. The separator is therefore a
+    # semicolon when a word has a comma. The last word is not checked, because
+    # the last word comes after the conjunction, and no separator comes after
+    # the conjunction.
+    separator = ";" if any("," in word for word in words[:-1]) else ","
+    return f"{separator} ".join([*words[:-1], f"{conjunction} {words[-1]}"])
+
+
+def _to_pounds(pence: int) -> str:
+    return f"£{pence // 100}.{pence % 100:02d}"
+
+
+def _right_align_price(pence: int) -> str:
+    """Right-aligns a price in the price column, so that the pence line up."""
+    return f"{_to_pounds(pence):>{_PRICE_COLUMN_WIDTH}}"
+
+
+def _style_text(text: str, style: str) -> str:
+    """Adds the codes that make a terminal show the text in a style."""
+    if not _should_style_output():
+        return text
+    return f"\x1b[{style}m{text}\x1b[0m"
+
+
+def _should_style_output() -> bool:
+    """Says whether fuelr's output goes to a terminal that shows styles."""
+    # Style the output only when the output goes to a terminal. A terminal reads
+    # the style codes and shows bold or coloured text. Anything else that
+    # receives the output would show the style codes as text such as "[1m", for
+    # example the notification of the daily scheduled job, which runs without a
+    # terminal. Also leave the output plain for a user who has set NO_COLOR to
+    # any value, which is the convention (https://no-color.org) for asking
+    # command-line tools for plain text.
+    return sys.stdout.isatty() and not os.environ.get("NO_COLOR")

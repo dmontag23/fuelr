@@ -1,0 +1,73 @@
+{
+  "data": {
+    "me": {
+      "ccMenu": {
+        "mealServiceData": {
+          "availableSubsidy": 18,
+          "timeslots": [
+            {
+              "ordersAreOpen": true,
+              "vendorMenus": [
+                {
+                  "vendor": {
+                    "companyName": "Example Kitchen"
+                  },
+                  "menuItems": {
+                    "items": [
+                      {
+                        "id": "menu-item-chicken",
+                        "quantityRemaining": 120,
+                        "liveVariation": {
+                          "priceCustomerFacing": 1195
+                        },
+                        "liveMenuItem": {
+                          "name": "Roast chicken with rice and greens",
+                          "isActive": true,
+                          "dietaries": ["halal"],
+                          "allergens": ["celery", "milk"],
+                          "options": []
+                        }
+                      },
+                      {
+                        "id": "menu-item-beef",
+                        "quantityRemaining": 120,
+                        "liveVariation": {
+                          "priceCustomerFacing": 1495
+                        },
+                        "liveMenuItem": {
+                          "name": "Slow-cooked beef with mash",
+                          "isActive": true,
+                          "dietaries": ["halal", "noDairy"],
+                          "allergens": ["cereals", "mustard", "soybeans"],
+                          "options": [
+                            {
+                              "minQty": 0
+                            }
+                          ]
+                        }
+                      },
+                      {
+                        "id": "menu-item-salad",
+                        "quantityRemaining": 120,
+                        "liveVariation": {
+                          "priceCustomerFacing": 895
+                        },
+                        "liveMenuItem": {
+                          "name": "Roast squash and lentil salad",
+                          "isActive": true,
+                          "dietaries": ["noDairy", "noGluten", "vegan", "vegetarian"],
+                          "allergens": ["none"],
+                          "options": []
+                        }
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      }
+    }
+  }
+}
