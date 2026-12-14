@@ -9,7 +9,7 @@ from datetime import date
 import httpx
 import keyring.errors
 
-from fuelr import core, feedr, picker, store
+from fuelr import core, feedr, llm, picker, store
 
 # The codes that a terminal reads as text styles.
 _BOLD = "1"
@@ -61,7 +61,7 @@ def main(argv: list[str] | None = None) -> int:
             file=sys.stderr,
         )
         return 1
-    except feedr.FeedrError as error:
+    except (feedr.FeedrError, llm.LLMError) as error:
         print(error, file=sys.stderr)
         return 1
     except httpx.HTTPError:

@@ -1,0 +1,29 @@
+{
+  "id": "resp_made_up_0001",
+  "object": "response",
+  "created_at": 1797280000,
+  "status": "completed",
+  "error": null,
+  "incomplete_details": null,
+  "model": "gpt-6.1-terra",
+  "output": [
+    {
+      "id": "rs_made_up_0001",
+      "type": "reasoning",
+      "summary": []
+    },
+    {
+      "id": "msg_made_up_0001",
+      "type": "message",
+      "status": "completed",
+      "role": "assistant",
+      "content": [
+        {
+          "type": "output_text",
+          "text": "",
+          "annotations": []
+        }
+      ]
+    }
+  ]
+}

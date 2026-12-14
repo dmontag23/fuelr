@@ -1,10 +1,12 @@
-"""Fake versions of Cognito, Feedr, and the Keychain for the tests.
+"""Fake versions of Cognito, Feedr, OpenAI, and the Keychain for the tests.
 
 The tests use these fake versions in place of the real services to ensure no
 test uses the network or the real Keychain.
 
-The JSON files in fixtures/ have the shapes of real responses, taken from a
-browser recording, with every token, name, and id replaced by a made-up value.
+The JSON files in fixtures/ have the shapes of real responses, with every
+token, name, and id replaced by a made-up value. The shapes of the responses
+from Cognito and Feedr were taken from a browser recording. The shape of the
+response from OpenAI was taken from OpenAI's API reference.
 """
 
 import json
@@ -16,7 +18,7 @@ import keyring
 import keyring.backend
 import pytest
 
-from fuelr import feedr, store
+from fuelr import feedr, llm, store
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -158,7 +160,12 @@ class FakeFeedr:
         return vendor_menu[category]["items"]
 
     def add_menu_item(
-        self, category: str, name: str, price_pence: int, day: str = MONDAY
+        self,
+        category: str,
+        name: str,
+        price_pence: int,
+        day: str = MONDAY,
+        description: str = "",
     ) -> dict:
         """Adds an item to the mains, the sides, or the drinks of one day.
 
@@ -180,6 +187,7 @@ class FakeFeedr:
             "liveMenuItem": {
                 "_id": f"64c0ffee00000000000001{number:02}",
                 "name": name,
+                "shortDescription": description,
                 "isActive": True,
                 "dietaries": [],
                 "allergens": ["none"],
@@ -224,6 +232,66 @@ class FakeFeedr:
         self.menus[day] = (200, fixture("feedr_menu"))
 
 
+class FakeOpenAI:
+    """Returns a response to each request that fuelr sends to OpenAI, and records
+    each request.
+
+    By default the model judges every side to be eaten on its own. A test adds
+    the name of a side to `sides_not_eaten_on_their_own` to have the model judge
+    the side to be eaten only with other food.
+
+    A test puts (status, body) pairs in `responses` to send them in place of the
+    model's answers, one for each request, in order. None in `responses` sends
+    the model's answer. Once `responses` is used up, the model answers every
+    request. A body that is a string is sent as text, anything else as JSON.
+    """
+
+    def __init__(self) -> None:
+        self.requests: list[httpx.Request] = []
+        self.sides_not_eaten_on_their_own: set[str] = set()
+        self.responses: list[tuple[int, dict | str] | None] = []
+        self.offline = False
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(request)
+        if self.offline:
+            raise httpx.ConnectError("no network", request=request)
+        response = self.responses.pop(0) if self.responses else None
+        if response is not None:
+            status, body = response
+        else:
+            status, body = 200, self.answer(self._judge_sides(request))
+        if isinstance(body, str):
+            return httpx.Response(status, text=body)
+        return httpx.Response(status, json=body)
+
+    def sent(self) -> list[dict]:
+        """The bodies of the requests that fuelr sent to OpenAI."""
+        return [json.loads(request.content) for request in self.requests]
+
+    def sides_sent(self) -> list[list[dict]]:
+        """The sides in each request that fuelr sent to OpenAI."""
+        return [json.loads(body["input"]) for body in self.sent()]
+
+    @staticmethod
+    def answer(text: str) -> dict:
+        """A response from OpenAI in which the model's answer is `text`."""
+        response = fixture("openai_response")
+        (message,) = [item for item in response["output"] if item["type"] == "message"]
+        message["content"][0]["text"] = text
+        return response
+
+    def _judge_sides(self, request: httpx.Request) -> str:
+        """Writes the model's answer to a request from fuelr to judge sides."""
+        sides = json.loads(json.loads(request.content)["input"])
+        return json.dumps(
+            {
+                side["key"]: side["name"] not in self.sides_not_eaten_on_their_own
+                for side in sides
+            }
+        )
+
+
 class MemoryKeyring(keyring.backend.KeyringBackend):
     priority = 1
 
@@ -242,14 +310,31 @@ class MemoryKeyring(keyring.backend.KeyringBackend):
 
 
 @pytest.fixture
-def fake_feedr(monkeypatch: pytest.MonkeyPatch) -> FakeFeedr:
-    """Routes every request made by fuelr to a FakeFeedr instead of the network."""
+def fake_openai() -> FakeOpenAI:
+    return FakeOpenAI()
+
+
+@pytest.fixture
+def fake_feedr(monkeypatch: pytest.MonkeyPatch, fake_openai: FakeOpenAI) -> FakeFeedr:
+    """Routes every request made by fuelr to the fakes instead of the network.
+
+    A request to OpenAI goes to the FakeOpenAI. Every other request goes to the
+    FakeFeedr.
+    """
     fake = FakeFeedr()
+
+    def send_to_fake(request: httpx.Request) -> httpx.Response:
+        if str(request.url) == llm.RESPONSES_URL:
+            return fake_openai(request)
+        return fake(request)
+
     real_client = httpx.Client
     monkeypatch.setattr(
         feedr.httpx,
         "Client",
-        lambda **kwargs: real_client(transport=httpx.MockTransport(fake), **kwargs),
+        lambda **kwargs: real_client(
+            transport=httpx.MockTransport(send_to_fake), **kwargs
+        ),
     )
     # fuelr waits a second before each time fuelr asks Feedr whether an order
     # is placed. FakeFeedr returns each response at once, so the tests do not

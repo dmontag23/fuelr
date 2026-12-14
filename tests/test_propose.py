@@ -2,6 +2,7 @@
 dependencies.
 """
 
+import copy
 import json
 import sqlite3
 import sys
@@ -17,6 +18,7 @@ from fuelr import cli
 MONDAY = "2026-12-14T00:00:00.000Z"
 TUESDAY = "2026-12-15T00:00:00.000Z"
 SAVED_TOKEN = ("fuelr", "feedr-refresh-token")
+OPENAI_API_KEY = ("fuelr", "openai-api-key")
 
 # What `propose` prints for the lunch day in the fixtures. The beef is the most
 # expensive of the three mains, and the credit of £18.00 covers the beef. A test
@@ -53,11 +55,13 @@ NOTHING_TO_PROPOSE = (
 def propose(
     capsys, fake_feedr, keychain, db_path
 ) -> Callable[[], tuple[int, str, str]]:
-    """Runs `fuelr propose` for a user who has signed in.
+    """Runs `fuelr propose` for a user who has signed in, with the OpenAI API key
+    that the operator configured.
 
     Returns (exit code, stdout, stderr).
     """
     keychain[SAVED_TOKEN] = "refresh-token-1"
+    keychain[OPENAI_API_KEY] = "sk-made-up-key"
 
     def run() -> tuple[int, str, str]:
         code = cli.main(["propose"])
@@ -75,6 +79,20 @@ def lunch_proposals(db_path: Path) -> list[tuple]:
             (user_id, date, feedr_date, status, credit_pence, json.loads(picks))
             for user_id, date, feedr_date, status, credit_pence, picks in db.execute(
                 "SELECT * FROM lunch_proposals ORDER BY date"
+            )
+        ]
+    finally:
+        db.close()
+
+
+def side_judgements(db_path: Path) -> list[tuple[str, bool]]:
+    """The saved judgements of sides, in the order that they were saved."""
+    db = sqlite3.connect(db_path)
+    try:
+        return [
+            (name, bool(is_eaten_on_its_own))
+            for name, is_eaten_on_its_own in db.execute(
+                "SELECT name, is_eaten_on_its_own FROM items ORDER BY rowid"
             )
         ]
     finally:
@@ -168,7 +186,9 @@ def test_propose_sends_the_requests_feedr_expects(propose, fake_feedr):
         "{ id submenuId vendorLocationId quantityRemaining"
     ) in query
     assert "liveVariation { _id priceCustomerFacing }" in query
-    assert "liveMenuItem { _id name isActive dietaries allergens" in query
+    assert (
+        "liveMenuItem { _id name shortDescription isActive dietaries allergens" in query
+    )
 
     # No main in the fixtures needs an option choice.
     assert fake_feedr.sent("OptionGroups") == []
@@ -529,7 +549,7 @@ def test_option_groups_that_fuelr_cannot_read_are_reported(
 
     assert (code, out) == (1, "")
     assert err == "fuelr could not read the response sent by Feedr.\n"
-    assert not db_path.exists()
+    assert lunch_proposals(db_path) == []
 
 
 def test_a_main_that_costs_more_than_the_credit_is_left_out(propose, fake_feedr):
@@ -828,6 +848,137 @@ def test_propose_asks_for_the_option_groups_only_of_a_side_that_propose_takes(
     assert code == 0
     assert "Vegetable dumplings" not in out
     assert fake_feedr.sent("OptionGroups") == []
+
+
+def test_propose_leaves_out_a_side_that_is_eaten_only_with_other_food(
+    propose, fake_feedr, fake_openai, db_path
+):
+    # The beef leaves £3.05 of the credit. Without the judgement of the model,
+    # propose would take the slaw and then the chutney.
+    fake_feedr.add_menu_item("sides", "Mint chutney", 130)
+    fake_feedr.add_menu_item("sides", "Crunchy slaw", 175)
+    fake_openai.sides_not_eaten_on_their_own = {"Mint chutney"}
+
+    code, out, err = propose()
+
+    assert (code, err) == (0, "")
+    assert out == (
+        "Mon 14 Dec · Example Kitchen\n"
+        " £14.95  Slow-cooked beef with mash\n"
+        "  £1.75  Crunchy slaw\n"
+        " £16.70  of your £18.00 credit\n"
+    )
+    assert side_judgements(db_path) == [("Mint chutney", False), ("Crunchy slaw", True)]
+
+
+def test_propose_asks_the_model_to_judge_the_sides_of_a_menu(
+    propose, fake_feedr, fake_openai
+):
+    fake_feedr.add_menu_item(
+        "sides",
+        "Crunchy slaw",
+        175,
+        description="Shredded cabbage and carrot in a light mayonnaise.",
+    )
+    fake_feedr.add_menu_item("sides", "Mint chutney", 130, description="Mint chutney")
+    fake_feedr.add_menu_item("drinks", "Apple juice", 80)
+
+    propose()
+
+    (request,) = fake_openai.requests
+    assert request.headers["Authorization"] == "Bearer sk-made-up-key"
+    assert request.headers["User-Agent"].startswith("fuelr/")
+    body = json.loads(request.content)
+    assert (body["model"], body["reasoning"], body["store"]) == (
+        "gpt-6.1-terra",
+        {"effort": "low"},
+        False,
+    )
+    assert "eaten only with other food" in body["instructions"]
+    # Only the sides are sent. Neither the mains nor the drinks are sent.
+    assert json.loads(body["input"]) == [
+        {
+            "key": "side_1",
+            "name": "Crunchy slaw",
+            "description": "Shredded cabbage and carrot in a light mayonnaise.",
+        },
+        {"key": "side_2", "name": "Mint chutney", "description": "Mint chutney"},
+    ]
+    assert body["text"] == {
+        "format": {
+            "type": "json_schema",
+            "name": "answer",
+            "strict": True,
+            "schema": {
+                "type": "object",
+                "properties": {
+                    "side_1": {"type": "boolean"},
+                    "side_2": {"type": "boolean"},
+                },
+                "required": ["side_1", "side_2"],
+                "additionalProperties": False,
+            },
+        }
+    }
+
+
+def test_propose_sends_no_request_to_openai_for_a_menu_with_no_sides(
+    propose, fake_feedr, fake_openai
+):
+    fake_feedr.add_menu_item("drinks", "Apple juice", 80)
+
+    code, _, _ = propose()
+
+    assert code == 0
+    assert fake_openai.requests == []
+
+
+def test_the_model_judges_each_side_only_once(propose, fake_feedr, fake_openai):
+    chutney = fake_feedr.add_menu_item("sides", "Mint chutney", 130)
+    fake_feedr.add_lunch_day(TUESDAY, delivery_start="2026-12-15T12:00:00.000Z")
+    fake_feedr.menu_items(TUESDAY, "sides").append(copy.deepcopy(chutney))
+    fake_feedr.add_menu_item("sides", "Mochi", 250, day=TUESDAY)
+    fake_openai.sides_not_eaten_on_their_own = {"Mint chutney"}
+
+    propose()
+    code, out, _ = propose()
+
+    # The request for Monday judges the chutney. The request for Tuesday judges
+    # only the mochi, and the second run of propose sends no request.
+    assert [[side["name"] for side in sides] for sides in fake_openai.sides_sent()] == [
+        ["Mint chutney"],
+        ["Mochi"],
+    ]
+    # The saved judgement leaves out the chutney on Tuesday too.
+    assert code == 0
+    assert out == (
+        BEEF_ON_MONDAY + "\n"
+        "Tue 15 Dec · Example Kitchen\n"
+        " £14.95  Slow-cooked beef with mash\n"
+        "  £2.50  Mochi\n"
+        " £17.45  of your £18.00 credit\n"
+    )
+
+
+def test_the_judgements_of_a_menu_are_kept_when_openai_fails_for_a_later_menu(
+    propose, fake_feedr, fake_openai, db_path
+):
+    fake_feedr.add_menu_item("sides", "Crunchy slaw", 175)
+    fake_feedr.add_lunch_day(TUESDAY, delivery_start="2026-12-15T12:00:00.000Z")
+    fake_feedr.add_menu_item("sides", "Mochi", 250, day=TUESDAY)
+    fake_openai.responses = [None, (500, {"error": {"message": "Server error"}})]
+
+    code, out, err = propose()
+
+    assert (code, out) == (1, "")
+    assert err == "OpenAI returned an error: Server error\n"
+    assert side_judgements(db_path) == [("Crunchy slaw", True)]
+    assert lunch_proposals(db_path) == []
+
+    code, _, _ = propose()
+
+    assert code == 0
+    assert [side["name"] for side in fake_openai.sides_sent()[-1]] == ["Mochi"]
 
 
 def test_propose_proposes_no_sides_or_drinks_for_a_day_with_no_main(
@@ -1337,6 +1488,115 @@ def test_propose_tells_a_user_whom_feedr_does_not_recognise_to_run_login(
 
     assert code == 1
     assert err == "Your Feedr session has ended. Run `fuelr login`.\n"
+
+
+def test_propose_says_so_when_no_openai_api_key_is_configured(
+    propose, fake_feedr, fake_openai, keychain, db_path
+):
+    del keychain[OPENAI_API_KEY]
+
+    code, out, err = propose()
+
+    assert (code, out) == (1, "")
+    assert err == (
+        "An OpenAI API key has not been configured. "
+        "The README's install steps explain how to configure one.\n"
+    )
+    assert fake_feedr.requests == []
+    assert fake_openai.requests == []
+    assert not db_path.exists()
+
+
+def test_propose_keeps_the_saved_lunch_proposals_when_openai_refuses_the_key(
+    propose, fake_feedr, fake_openai, db_path
+):
+    propose()
+    saved = lunch_proposals(db_path)
+    fake_feedr.add_menu_item("sides", "Crunchy slaw", 175)
+    fake_openai.responses = [
+        (
+            401,
+            {
+                "error": {
+                    "message": "Incorrect API key provided: sk-made-****-key.",
+                    "type": "invalid_request_error",
+                    "param": None,
+                    "code": "invalid_api_key",
+                }
+            },
+        )
+    ]
+
+    code, out, err = propose()
+
+    assert (code, out) == (1, "")
+    assert err == (
+        "OpenAI did not accept the configured API key: "
+        "Incorrect API key provided: sk-made-****-key.\n"
+        "The README's install steps explain how to replace the key.\n"
+    )
+    assert lunch_proposals(db_path) == saved
+
+
+@pytest.mark.parametrize(
+    ("status", "body", "message"),
+    [
+        (500, {"error": {"message": "Server error"}}, "Server error"),
+        (502, "<html>Bad gateway</html>", "HTTP 502"),
+    ],
+)
+def test_an_error_returned_by_openai_is_reported(
+    propose, fake_feedr, fake_openai, db_path, status, body, message
+):
+    fake_feedr.add_menu_item("sides", "Crunchy slaw", 175)
+    fake_openai.responses = [(status, body)]
+
+    code, out, err = propose()
+
+    assert (code, out) == (1, "")
+    assert err == f"OpenAI returned an error: {message}\n"
+    assert side_judgements(db_path) == []
+    assert lunch_proposals(db_path) == []
+
+
+# The first answer was cut off before the answer was complete. The second and
+# the third answers do not match the answer schema.
+@pytest.mark.parametrize("answer", ['{"side_1": tr', '{"side_1": "yes"}', "[true]"])
+def test_an_answer_that_fuelr_cannot_read_is_reported(
+    propose, fake_feedr, fake_openai, db_path, answer
+):
+    fake_feedr.add_menu_item("sides", "Crunchy slaw", 175)
+    fake_openai.responses = [(200, fake_openai.answer(answer))]
+
+    code, out, err = propose()
+
+    assert (code, out) == (1, "")
+    assert err == "fuelr could not read the response sent by OpenAI.\n"
+    assert side_judgements(db_path) == []
+    assert lunch_proposals(db_path) == []
+
+
+def test_a_refusal_by_the_model_is_reported(propose, fake_feedr, fake_openai):
+    fake_feedr.add_menu_item("sides", "Crunchy slaw", 175)
+    refusal = fake_openai.answer("")
+    (message,) = [item for item in refusal["output"] if item["type"] == "message"]
+    message["content"] = [{"type": "refusal", "refusal": "I can't help with that."}]
+    fake_openai.responses = [(200, refusal)]
+
+    code, out, err = propose()
+
+    assert (code, out) == (1, "")
+    assert err == "fuelr could not read the response sent by OpenAI.\n"
+
+
+def test_no_connection_to_openai_is_reported(propose, fake_feedr, fake_openai):
+    fake_feedr.add_menu_item("sides", "Crunchy slaw", 175)
+    fake_openai.offline = True
+
+    code, out, err = propose()
+
+    assert (code, out) == (1, "")
+    assert err == "Could not reach OpenAI. Check your connection and try again.\n"
 
 
 def test_a_keychain_that_refuses_access_is_reported(propose, monkeypatch):

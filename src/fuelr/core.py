@@ -4,6 +4,7 @@ The output of the commands is in cli.py.
 """
 
 import enum
+import json
 import sqlite3
 from collections.abc import Collection, Iterator
 from contextlib import closing
@@ -13,7 +14,27 @@ from functools import partial
 
 import httpx
 
-from fuelr import feedr, picker, store
+from fuelr import feedr, llm, picker, store
+
+# What the model is told when the model judges the sides of a menu.
+_SIDE_JUDGING_INSTRUCTIONS = """\
+You judge the sides on the menu of an office lunch service. An app proposes a \
+lunch from the menu and uses the rest of the lunch's credit on sides and \
+drinks. The app leaves out every side that you judge to be eaten only with \
+other food.
+
+For each side, answer true when a person would eat the side on its own, as a \
+dish or a snack. Answer false when a person would eat the side only with other \
+food.
+
+Answer true for, e.g., fries, chips, a bag of crisps, slaw, mochi, and other \
+desserts. Answer false for sauces, dips, dressings, and garnishes, e.g. a green \
+chutney or green chillies, and for a side of plain rice.
+
+The input is a JSON list of the sides. Each side has a key, the name that the \
+vendor gives the side, and the vendor's short description of the side. The \
+description can repeat the name. Answer with the key of every side.
+"""
 
 
 class ReasonLunchIsNotOrdered(enum.Enum):
@@ -93,28 +114,47 @@ def propose_lunches() -> list[picker.LunchProposal]:
     Saves the lunch proposals and returns the lunch proposals in the order of
     the days.
     """
+    # Read the OpenAI API key before anything else, so that a missing key is
+    # reported at once. Otherwise a missing key would be reported only when a
+    # menu has a side that the model has not judged yet, which can first happen
+    # in a run of the daily scheduled job, which runs without user interaction.
+    openai_api_key = _load_openai_api_key()
     with feedr.client() as http:
         session = _renew_saved_session(http)
         user = feedr.canteen_user(http, session)
-        lunch_proposals = []
+        menus = []
         for lunch_day in user.lunch_days:
             if not lunch_day.menu_is_published or lunch_day.has_order:
                 continue
             menu = feedr.day_menu(http, session, lunch_day)
             if menu is None or not menu.orders_are_open:
                 continue
-            lunch_proposals.append(
-                picker.propose_lunch(
-                    menu, user, partial(feedr.option_groups, http, session)
-                )
+            menus.append(menu)
+        with closing(store.connect()) as db:
+            # When OpenAI fails, e.g. because OpenAI cannot be reached or does
+            # not accept the key, `propose` stops before `propose` saves any
+            # lunch proposal, so the lunch proposals of the earlier run stay
+            # saved. Without the judgements of the model, `propose` could
+            # propose a sauce or a garnish, which the user could then approve
+            # without noticing.
+            core_ids_of_sides_not_eaten_on_their_own = (
+                _find_sides_not_eaten_on_their_own(http, db, openai_api_key, menus)
             )
-    with closing(store.connect()) as db:
-        store.save_lunch_proposals(
-            db,
-            user.user_id,
-            lunch_proposals,
-            [lunch_day for lunch_day in user.lunch_days if lunch_day.has_order],
-        )
+            lunch_proposals = [
+                picker.propose_lunch(
+                    menu,
+                    user,
+                    partial(feedr.option_groups, http, session),
+                    core_ids_of_sides_not_eaten_on_their_own,
+                )
+                for menu in menus
+            ]
+            store.save_lunch_proposals(
+                db,
+                user.user_id,
+                lunch_proposals,
+                [lunch_day for lunch_day in user.lunch_days if lunch_day.has_order],
+            )
     return lunch_proposals
 
 
@@ -259,6 +299,105 @@ def _approve_lunch_proposal(
         )
     store.mark_lunch_proposal_as_ordered(db, user.user_id, day)
     return OrderedLunch(day, order_items, cost)
+
+
+def _find_sides_not_eaten_on_their_own(
+    http: httpx.Client,
+    db: sqlite3.Connection,
+    openai_api_key: str,
+    menus: list[feedr.DayMenu],
+) -> frozenset[str]:
+    """Finds the sides on the menus that a person eats only with other food.
+
+    Returns the ids of the sides. Asks the model to judge the sides that the
+    model has not judged before, in one request for each menu, and saves the
+    judgements.
+    """
+    is_eaten_on_its_own = store.load_side_judgements(db)
+    for menu in menus:
+        # The sides to judge are keyed by Feedr's id for the side, because the
+        # database saves one judgement for each id.
+        sides_to_judge = {
+            item.core_id: item
+            for item in menu.items
+            if item.category is feedr.ItemCategory.SIDE
+            and item.core_id not in is_eaten_on_its_own
+        }
+        if not sides_to_judge:
+            continue
+        side_judgements = _ask_model_to_judge_sides(
+            http, openai_api_key, list(sides_to_judge.values())
+        )
+        # Save the judgements of each menu as soon as the model answers, so
+        # that a later failure, e.g. OpenAI not answering for the next menu,
+        # does not make the model judge the same sides again.
+        store.save_side_judgements(db, side_judgements)
+        for side_judgement in side_judgements:
+            is_eaten_on_its_own[side_judgement.core_id] = (
+                side_judgement.is_eaten_on_its_own
+            )
+    return frozenset(
+        item.core_id
+        for menu in menus
+        for item in menu.items
+        if item.category is feedr.ItemCategory.SIDE
+        and not is_eaten_on_its_own[item.core_id]
+    )
+
+
+def _ask_model_to_judge_sides(
+    http: httpx.Client, openai_api_key: str, sides: list[feedr.MenuItem]
+) -> list[store.SideJudgement]:
+    """Asks the model whether a person eats each of the sides on its own."""
+    # The input and the answer name each side by a short key, e.g. "side_1",
+    # in place of Feedr's id for the side, e.g. "64c0ffee0000000000000104",
+    # which would make the input and the answer longer. The answer schema lists
+    # every key as required, so OpenAI returns a judgement for every side.
+    sides_by_key = {
+        f"side_{number}": side for number, side in enumerate(sides, start=1)
+    }
+    answer = llm.ask_model(
+        http,
+        openai_api_key,
+        _SIDE_JUDGING_INSTRUCTIONS,
+        json.dumps(
+            [
+                {"key": key, "name": side.name, "description": side.short_description}
+                for key, side in sides_by_key.items()
+            ],
+            ensure_ascii=False,
+        ),
+        {
+            "type": "object",
+            "properties": {key: {"type": "boolean"} for key in sides_by_key},
+            "required": list(sides_by_key),
+            "additionalProperties": False,
+        },
+    )
+    # OpenAI returns an answer that matches the answer schema. fuelr still
+    # checks the answer, because `propose` saves each judgement and uses the
+    # judgement for every later menu that lists the side.
+    if not all(isinstance(answer.get(key), bool) for key in sides_by_key):
+        raise llm.LLMError("fuelr could not read the response sent by OpenAI.")
+    return [
+        store.SideJudgement(side.core_id, side.name, answer[key])
+        for key, side in sides_by_key.items()
+    ]
+
+
+def _load_openai_api_key() -> str:
+    """Reads the OpenAI API key that the operator saved.
+
+    No command asks for the key, because saving the key is part of installing
+    fuelr, which the operator does, and not something that a user does.
+    """
+    openai_api_key = store.load_openai_api_key()
+    if openai_api_key is None:
+        raise llm.LLMError(
+            "An OpenAI API key has not been configured. "
+            "The README's install steps explain how to configure one."
+        )
+    return openai_api_key
 
 
 def _renew_saved_session(http: httpx.Client) -> feedr.Session:

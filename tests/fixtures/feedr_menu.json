@@ -28,6 +28,7 @@
                         "liveMenuItem": {
                           "_id": "64c0ffee0000000000000101",
                           "name": "Roast chicken with rice and greens",
+                          "shortDescription": "Roast chicken thigh with jasmine rice and steamed greens.",
                           "isActive": true,
                           "dietaries": ["halal"],
                           "allergens": ["celery", "milk"],
@@ -46,6 +47,7 @@
                         "liveMenuItem": {
                           "_id": "64c0ffee0000000000000102",
                           "name": "Slow-cooked beef with mash",
+                          "shortDescription": "Slow-cooked beef with mash and gravy.",
                           "isActive": true,
                           "dietaries": ["halal", "noDairy"],
                           "allergens": ["cereals", "mustard", "soybeans"],
@@ -68,6 +70,7 @@
                         "liveMenuItem": {
                           "_id": "64c0ffee0000000000000103",
                           "name": "Roast squash and lentil salad",
+                          "shortDescription": "Roast squash and lentil salad",
                           "isActive": true,
                           "dietaries": ["noDairy", "noGluten", "vegan", "vegetarian"],
                           "allergens": ["none"],

@@ -145,6 +145,7 @@ fragment MenuItemFields on CCMenuItem {
   liveMenuItem {
     _id
     name
+    shortDescription
     isActive
     dietaries
     allergens
@@ -328,6 +329,10 @@ class MenuItem:
     item_id: str
     category: ItemCategory
     name: str
+    # The vendor's short description of the item, e.g. "Shredded cabbage and
+    # carrot in a light mayonnaise." In the browser recordings, about half of
+    # the short descriptions repeat the name of the item.
+    short_description: str
     vendor_name: str
     # The price of the item without option choices.
     price_pence: int
@@ -799,6 +804,7 @@ def _to_menu_item(item: dict, category: ItemCategory, vendor: dict) -> MenuItem:
         item_id=item["id"],
         category=category,
         name=item["liveMenuItem"]["name"],
+        short_description=item["liveMenuItem"]["shortDescription"],
         vendor_name=vendor["companyName"],
         price_pence=item["liveVariation"]["priceCustomerFacing"],
         allergens=_to_allergens(item["liveMenuItem"]["allergens"]),

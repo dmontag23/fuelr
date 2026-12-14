@@ -16,6 +16,7 @@ from fuelr import cli
 MONDAY = "2026-12-14T00:00:00.000Z"
 TUESDAY = "2026-12-15T00:00:00.000Z"
 SAVED_TOKEN = ("fuelr", "feedr-refresh-token")
+OPENAI_API_KEY = ("fuelr", "openai-api-key")
 
 # What `approve` prints when Feedr has ordered the lunch that `propose` proposes
 # for the lunch day in the fixtures. A test reads the output through pytest,
@@ -56,11 +57,13 @@ SESSION_HAS_ENDED = (
 
 @pytest.fixture
 def fuelr(capsys, fake_feedr, keychain, db_path) -> Callable[..., tuple[int, str, str]]:
-    """Runs a fuelr command for a user who has signed in.
+    """Runs a fuelr command for a user who has signed in, with the OpenAI API key
+    that the operator configured.
 
     Returns (exit code, stdout, stderr).
     """
     keychain[SAVED_TOKEN] = "refresh-token-1"
+    keychain[OPENAI_API_KEY] = "sk-made-up-key"
 
     def run(*arguments: str) -> tuple[int, str, str]:
         code = cli.main(list(arguments))
@@ -102,6 +105,18 @@ def test_approve_orders_the_proposed_lunch(fuelr, db_path):
     assert saved_lunches(db_path) == [
         ("2026-12-14", "ordered", ["Slow-cooked beef with mash"])
     ]
+
+
+def test_approve_needs_no_openai_api_key(fuelr, fake_feedr, fake_openai, keychain):
+    fake_feedr.add_menu_item("sides", "Crunchy slaw", 175)
+    fuelr("propose")
+    requests_sent_by_propose = len(fake_openai.requests)
+    del keychain[OPENAI_API_KEY]
+
+    code, _, err = fuelr("approve")
+
+    assert (code, err) == (0, "")
+    assert len(fake_openai.requests) == requests_sent_by_propose
 
 
 def test_approve_sends_the_requests_feedr_expects(fuelr, fake_feedr):

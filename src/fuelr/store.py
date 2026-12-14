@@ -49,10 +49,27 @@ CREATE TABLE IF NOT EXISTS lunch_proposals (
   picks         TEXT NOT NULL,       -- JSON list of the proposed items
   PRIMARY KEY (user_id, date)
 );
+
+-- A row of `items` saves the LLM's judgement of one side that `propose` has
+-- found on a menu: whether a person eats the side on its own, e.g. fries or a
+-- dessert, or eats the side only with other food, e.g. a sauce, a dip, a
+-- dressing, a garnish, or a side of plain rice. `propose` asks the LLM to judge
+-- a side only once and uses the saved judgement for every later menu that lists
+-- the side. The judgement does not depend on the user, so the table has no user
+-- id.
+--
+-- `name` is saved because Feedr's id for the side does not tell a person who
+-- reads the database which side a judgement is for.
+CREATE TABLE IF NOT EXISTS items (
+  core_id              TEXT PRIMARY KEY,   -- Feedr's id for the side, liveMenuItem._id
+  name                 TEXT NOT NULL,      -- the side's name when the LLM judged it
+  is_eaten_on_its_own  INTEGER NOT NULL CHECK (is_eaten_on_its_own IN (0, 1))
+);
 """
 
 _KEYCHAIN_SERVICE_NAME = "fuelr"
 _REFRESH_TOKEN_ACCOUNT_NAME = "feedr-refresh-token"
+_OPENAI_API_KEY_ACCOUNT_NAME = "openai-api-key"
 
 
 @dataclass(frozen=True)
@@ -88,6 +105,17 @@ class SavedLunchProposal:
     # The day as Feedr names it, e.g. "2026-12-14T00:00:00.000Z".
     feedr_date: str
     picks: list[SavedPick]
+
+
+@dataclass(frozen=True)
+class SideJudgement:
+    """The LLM's judgement of whether a person eats a side on its own."""
+
+    # Feedr's id for the side, which is the same on every menu that lists the
+    # side.
+    core_id: str
+    name: str
+    is_eaten_on_its_own: bool
 
 
 def connect() -> sqlite3.Connection:
@@ -186,6 +214,37 @@ def mark_lunch_proposal_as_ordered(
         )
 
 
+def load_side_judgements(db: sqlite3.Connection) -> dict[str, bool]:
+    """Reads every saved judgement of a side.
+
+    Returns whether each side is eaten on its own, by Feedr's id for the side.
+    """
+    return {
+        core_id: bool(is_eaten_on_its_own)
+        for core_id, is_eaten_on_its_own in db.execute(
+            "SELECT core_id, is_eaten_on_its_own FROM items"
+        )
+    }
+
+
+def save_side_judgements(
+    db: sqlite3.Connection, side_judgements: list[SideJudgement]
+) -> None:
+    """Saves the LLM's judgements of sides."""
+    with db:
+        db.executemany(
+            "INSERT INTO items (core_id, name, is_eaten_on_its_own) VALUES (?, ?, ?)",
+            [
+                (
+                    side_judgement.core_id,
+                    side_judgement.name,
+                    side_judgement.is_eaten_on_its_own,
+                )
+                for side_judgement in side_judgements
+            ],
+        )
+
+
 def _to_saved_pick(pick: feedr.OrderItem) -> dict:
     return {
         "item_id": pick.item.item_id,
@@ -229,3 +288,13 @@ def load_refresh_token() -> str | None:
     Returns None when no refresh token is saved.
     """
     return keyring.get_password(_KEYCHAIN_SERVICE_NAME, _REFRESH_TOKEN_ACCOUNT_NAME)
+
+
+def load_openai_api_key() -> str | None:
+    """Reads the OpenAI API key from the Keychain.
+
+    Returns None when no OpenAI API key is saved. fuelr never writes the OpenAI
+    API key. The operator saves the key with the command in the README's
+    install steps.
+    """
+    return keyring.get_password(_KEYCHAIN_SERVICE_NAME, _OPENAI_API_KEY_ACCOUNT_NAME)

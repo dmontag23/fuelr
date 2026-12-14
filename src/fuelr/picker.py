@@ -69,18 +69,28 @@ class LunchProposal:
 
 
 def propose_lunch(
-    menu: feedr.DayMenu, user: feedr.CanteenUser, read_option_groups: ReadOptionGroups
+    menu: feedr.DayMenu,
+    user: feedr.CanteenUser,
+    read_option_groups: ReadOptionGroups,
+    core_ids_of_sides_not_eaten_on_their_own: frozenset[str],
 ) -> LunchProposal:
     """Proposes a main, and sides and drinks for the credit that the main leaves.
 
     Proposes nothing when no main on the menu can be proposed to the user.
+    `core_ids_of_sides_not_eaten_on_their_own` holds the ids of the sides that
+    the LLM has judged to be eaten only with other food, such as a sauce or a
+    garnish. The picker never proposes such a side.
     """
     main, reasons_for_no_main = _pick_main(menu, user, read_option_groups)
     picks = []
     if main is not None:
         credit_left_pence = menu.credit_pence - main.price_pence
         sides_and_drinks = _fill_credit(
-            menu, user, credit_left_pence, read_option_groups
+            menu,
+            user,
+            credit_left_pence,
+            read_option_groups,
+            core_ids_of_sides_not_eaten_on_their_own,
         )
         picks = [main, *sides_and_drinks]
     return LunchProposal(
@@ -202,6 +212,7 @@ def _fill_credit(
     user: feedr.CanteenUser,
     credit_left_pence: int,
     read_option_groups: ReadOptionGroups,
+    core_ids_of_sides_not_eaten_on_their_own: frozenset[str],
 ) -> list[feedr.OrderItem]:
     """Fills the credit that the main leaves with sides and drinks.
 
@@ -213,7 +224,16 @@ def _fill_credit(
     once.
     """
     fitting_sides_and_drinks, _ = _find_fitting_items(
-        [item for item in menu.items if item.category is not feedr.ItemCategory.MAIN],
+        [
+            item
+            for item in menu.items
+            if item.category is not feedr.ItemCategory.MAIN
+            # A side that a person eats only with other food, such as the
+            # green chutney and the green chilli that a vendor sells as sides
+            # for 66p each, would use up the credit without being a part of
+            # the lunch that the user would eat.
+            and item.core_id not in core_ids_of_sides_not_eaten_on_their_own
+        ],
         user,
         credit_left_pence,
     )
