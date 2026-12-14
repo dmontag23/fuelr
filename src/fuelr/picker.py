@@ -43,6 +43,9 @@ class ReasonsForNoMain:
 class LunchProposal:
     """What fuelr proposes for one lunch day."""
 
+    # The lunch day as Feedr lists it. `approve` finds the lunch day in Feedr's
+    # list again by the name that Feedr gives to the day.
+    lunch_day: feedr.LunchDay
     day: date
     # The credit that Feedr reported for the day when fuelr made the proposal.
     credit_pence: int
@@ -61,9 +64,49 @@ def propose_lunch(menu: feedr.DayMenu, user: feedr.CanteenUser) -> LunchProposal
     When two mains that can be proposed have the same price, the main that
     Feedr lists first is proposed.
     """
+    fitting_mains, reasons_for_no_main = _find_fitting_mains(
+        menu.mains, user, menu.credit_pence
+    )
+    # `max` returns the first of several mains with the same price.
+    main = max(fitting_mains, key=lambda main: main.price_pence, default=None)
+    return LunchProposal(
+        lunch_day=menu.lunch_day,
+        # Feedr gives the start of the delivery slot in UTC. The delivery day
+        # is the day of that moment at the user's office, which is not always
+        # the day in UTC. A lunch at an office in Auckland, for example, starts
+        # on the evening before in UTC.
+        day=menu.delivery_start.astimezone(user.timezone).date(),
+        credit_pence=menu.credit_pence,
+        picks=[main] if main else [],
+        reasons_for_no_main=None if main else reasons_for_no_main,
+    )
+
+
+def find_reasons_main_cannot_be_proposed(
+    main: feedr.Main, user: feedr.CanteenUser, credit_pence: int
+) -> ReasonsForNoMain | None:
+    """Finds why a main that fuelr proposed earlier can no longer be proposed.
+
+    Returns None when the main can still be proposed. `approve` asks this
+    before `approve` orders a main, because the main, the user's Feedr profile,
+    and the credit can all change between the proposal and the order. A main
+    that sold out after the proposal, for example, can no longer be proposed.
+    """
+    fitting_mains, reasons_for_no_main = _find_fitting_mains([main], user, credit_pence)
+    return None if fitting_mains else reasons_for_no_main
+
+
+def _find_fitting_mains(
+    mains: list[feedr.Main], user: feedr.CanteenUser, credit_pence: int
+) -> tuple[list[feedr.Main], ReasonsForNoMain]:
+    """Finds the mains that can be proposed to the user.
+
+    Returns the mains that can be proposed, and the reasons that the other
+    mains cannot be proposed.
+    """
     mains_with_required_dietary_labels = [
         main
-        for main in menu.mains
+        for main in mains
         # A main fits a dietary preference only when the vendor has put the
         # label of the preference on the main. A main without the label could
         # contain something that the user does not eat, so such a main is
@@ -74,7 +117,7 @@ def propose_lunch(menu: feedr.DayMenu, user: feedr.CanteenUser) -> LunchProposal
     reasons_mains_are_left_out = set()
     allergens_of_user_in_each_main = set()
     for main in mains_with_required_dietary_labels:
-        reason = _find_reason_to_leave_main_out(main, user, menu.credit_pence)
+        reason = _find_reason_to_leave_main_out(main, user, credit_pence)
         if reason is None:
             fitting_mains.append(main)
         else:
@@ -83,27 +126,10 @@ def propose_lunch(menu: feedr.DayMenu, user: feedr.CanteenUser) -> LunchProposal
             allergens_of_user_in_each_main.add(
                 _find_allergens_of_user_in_main(main, user)
             )
-    # `max` returns the first of several mains with the same price.
-    main = max(fitting_mains, key=lambda main: main.price_pence, default=None)
-    return LunchProposal(
-        # Feedr gives the start of the delivery slot in UTC. The delivery day
-        # is the day of that moment at the user's office, which is not always
-        # the day in UTC. A lunch at an office in Auckland, for example, starts
-        # on the evening before in UTC.
-        day=menu.delivery_start.astimezone(user.timezone).date(),
-        credit_pence=menu.credit_pence,
-        picks=[main] if main else [],
-        reasons_for_no_main=(
-            None
-            if main
-            else ReasonsForNoMain(
-                required_dietary_labels=user.required_dietary_labels,
-                reasons_mains_are_left_out=frozenset(reasons_mains_are_left_out),
-                allergens_of_user_in_each_main=frozenset(
-                    allergens_of_user_in_each_main
-                ),
-            )
-        ),
+    return fitting_mains, ReasonsForNoMain(
+        required_dietary_labels=user.required_dietary_labels,
+        reasons_mains_are_left_out=frozenset(reasons_mains_are_left_out),
+        allergens_of_user_in_each_main=frozenset(allergens_of_user_in_each_main),
     )
 
 

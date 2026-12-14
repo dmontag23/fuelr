@@ -10,17 +10,22 @@
               "vendorMenus": [
                 {
                   "vendor": {
-                    "companyName": "Example Kitchen"
+                    "companyName": "Example Kitchen",
+                    "currency": "GBP"
                   },
                   "menuItems": {
                     "items": [
                       {
                         "id": "menu-item-chicken",
+                        "submenuId": "50001",
+                        "vendorLocationId": "4001",
                         "quantityRemaining": 120,
                         "liveVariation": {
+                          "_id": "64c0ffee0000000000000201",
                           "priceCustomerFacing": 1195
                         },
                         "liveMenuItem": {
+                          "_id": "64c0ffee0000000000000101",
                           "name": "Roast chicken with rice and greens",
                           "isActive": true,
                           "dietaries": ["halal"],
@@ -30,11 +35,15 @@
                       },
                       {
                         "id": "menu-item-beef",
+                        "submenuId": "50001",
+                        "vendorLocationId": "4001",
                         "quantityRemaining": 120,
                         "liveVariation": {
+                          "_id": "64c0ffee0000000000000202",
                           "priceCustomerFacing": 1495
                         },
                         "liveMenuItem": {
+                          "_id": "64c0ffee0000000000000102",
                           "name": "Slow-cooked beef with mash",
                           "isActive": true,
                           "dietaries": ["halal", "noDairy"],
@@ -48,11 +57,15 @@
                       },
                       {
                         "id": "menu-item-salad",
+                        "submenuId": "50001",
+                        "vendorLocationId": "4001",
                         "quantityRemaining": 120,
                         "liveVariation": {
+                          "_id": "64c0ffee0000000000000203",
                           "priceCustomerFacing": 895
                         },
                         "liveMenuItem": {
+                          "_id": "64c0ffee0000000000000103",
                           "name": "Roast squash and lentil salad",
                           "isActive": true,
                           "dietaries": ["noDairy", "noGluten", "vegan", "vegetarian"],

@@ -66,8 +66,8 @@ def lunch_proposals(db_path: Path) -> list[tuple]:
     db = sqlite3.connect(db_path)
     try:
         return [
-            (user_id, date, credit_pence, json.loads(picks))
-            for user_id, date, credit_pence, picks in db.execute(
+            (user_id, date, feedr_date, status, credit_pence, json.loads(picks))
+            for user_id, date, feedr_date, status, credit_pence, picks in db.execute(
                 "SELECT * FROM lunch_proposals ORDER BY date"
             )
         ]
@@ -95,6 +95,8 @@ def test_propose_picks_the_main_that_uses_the_most_credit(propose, db_path):
         (
             "10001",
             "2026-12-14",
+            MONDAY,
+            "proposed",
             1800,
             [
                 {
@@ -139,9 +141,11 @@ def test_propose_sends_the_requests_feedr_expects(propose, fake_feedr):
         "mainsFilters": {"menuItemType": ["main"], "dietaries": [], "allergens": []},
         "vendorFilters": {},
     }
-    assert "liveMenuItem { name isActive dietaries allergens" in " ".join(
-        json.loads(mains.content)["query"].split()
-    )
+    query = " ".join(json.loads(mains.content)["query"].split())
+    assert "vendor { companyName currency }" in query
+    assert "items { id submenuId vendorLocationId quantityRemaining" in query
+    assert "liveVariation { _id priceCustomerFacing }" in query
+    assert "liveMenuItem { _id name isActive dietaries allergens" in query
 
     assert all(
         r.headers["User-Agent"].startswith("fuelr/") for r in fake_feedr.requests
@@ -163,9 +167,12 @@ def test_propose_makes_a_lunch_proposal_for_each_open_lunch_day(
         "  £8.95  Roast squash and lentil salad\n"
         "  £8.95  of your £9.50 credit\n"
     )
-    assert [(date, credit) for _, date, credit, _ in lunch_proposals(db_path)] == [
-        ("2026-12-14", 1800),
-        ("2026-12-15", 950),
+    assert [
+        (date, feedr_date, status, credit)
+        for _, date, feedr_date, status, credit, _ in lunch_proposals(db_path)
+    ] == [
+        ("2026-12-14", MONDAY, "proposed", 1800),
+        ("2026-12-15", TUESDAY, "proposed", 950),
     ]
 
 
@@ -660,7 +667,9 @@ def test_the_delivery_day_is_the_day_at_the_users_office(propose, fake_feedr, db
 
     assert code == 0
     assert out.startswith("Tue 15 Dec · Example Kitchen\n")
-    assert [date for _, date, _, _ in lunch_proposals(db_path)] == ["2026-12-15"]
+    assert [
+        (date, feedr_date) for _, date, feedr_date, *_ in lunch_proposals(db_path)
+    ] == [("2026-12-15", MONDAY)]
 
 
 def test_propose_replaces_the_lunch_proposals_of_an_earlier_run(
@@ -679,7 +688,7 @@ def test_propose_replaces_the_lunch_proposals_of_an_earlier_run(
     assert code == 0
     assert [
         (date, credit, [pick["name"] for pick in picks])
-        for _, date, credit, picks in lunch_proposals(db_path)
+        for _, date, _, _, credit, picks in lunch_proposals(db_path)
     ] == [("2026-12-15", 1200, ["Roast chicken with rice and greens"])]
 
 

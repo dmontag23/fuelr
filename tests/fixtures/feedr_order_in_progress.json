@@ -1,0 +1,9 @@
+{
+  "data": {
+    "ccOrderProgress": {
+      "continuationUri": "",
+      "detail": "Initiated",
+      "status": "in progress"
+    }
+  }
+}

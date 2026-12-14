@@ -29,7 +29,7 @@ def fixture(name: str) -> dict:
 
 
 class FakeFeedr:
-    """Answers the requests made by fuelr, and records them.
+    """Returns a response to each request made by fuelr, and records each request.
 
     Each response is a (status, body) pair that a test can replace. A body that
     is a string is sent as text, anything else as JSON.
@@ -46,6 +46,19 @@ class FakeFeedr:
         # by the day that the request names.
         self.delivery_slots = {MONDAY: (200, fixture("feedr_delivery_slots"))}
         self.mains = {MONDAY: (200, fixture("feedr_mains"))}
+        # The responses to the GraphQL operations `PlaceOrder`, `OrderProgress`,
+        # and `OrderCost`. Feedr returns the status "in progress" for
+        # `OrderProgress` until Feedr has placed the order, so `order_progress`
+        # is a list. Each request gets the next response of the list, and the
+        # last response is repeated.
+        self.place_order = (200, fixture("feedr_place_order"))
+        self.order_in_progress = (200, fixture("feedr_order_in_progress"))
+        self.order_placed = (200, fixture("feedr_order_placed"))
+        self.order_progress = [self.order_placed]
+        self.order_cost = (200, fixture("feedr_order_cost"))
+        # The GraphQL operations whose requests get no response, as when the
+        # connection drops after fuelr has sent the request.
+        self.operations_without_response: set[str] = set()
         self.offline = False
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
@@ -60,6 +73,8 @@ class FakeFeedr:
             }[operation]
         elif str(request.url) == feedr.GRAPHQL_URL:
             sent = json.loads(request.content)
+            if sent["operationName"] in self.operations_without_response:
+                raise httpx.ReadTimeout("no response", request=request)
             day = sent["variables"].get("date")
             if sent["operationName"] == "Me":
                 status, body = self.me
@@ -67,9 +82,21 @@ class FakeFeedr:
                 status, body = self.lunch_days
             elif sent["operationName"] == "DeliverySlots":
                 status, body = self.delivery_slots[day]
-            else:
-                assert sent["operationName"] == "Mains"
+            elif sent["operationName"] == "Mains":
                 status, body = self.mains[day]
+            elif sent["operationName"] == "PlaceOrder":
+                status, body = self.place_order
+            elif sent["operationName"] == "OrderProgress":
+                status, body = self.order_progress[0]
+                if len(self.order_progress) > 1:
+                    del self.order_progress[0]
+                if status == 200 and body["data"]["ccOrderProgress"]["status"] == (
+                    "success"
+                ):
+                    self._record_order()
+            else:
+                assert sent["operationName"] == "OrderCost"
+                status, body = self.order_cost
         else:
             raise AssertionError(f"unexpected request to {request.url}")
         if isinstance(body, str):
@@ -87,6 +114,22 @@ class FakeFeedr:
                 and json.loads(r.content)["operationName"] == operation
             )
         ]
+
+    def orders(self) -> list[dict]:
+        """The orders that fuelr asked Feedr to place, in Feedr's own shape."""
+        return [
+            json.loads(request.content)["variables"]["input"]
+            for request in self.sent("PlaceOrder")
+        ]
+
+    def _record_order(self) -> None:
+        """Gives the day of the latest order an order, as Feedr does."""
+        # Feedr names the day of an order without the milliseconds that Feedr
+        # puts in the day of a menu, so compare the days up to the seconds.
+        ordered_day = self.orders()[-1]["date"].removesuffix("Z")
+        for lunch_day in self.user["upcomingCcMenus"]:
+            if lunch_day["date"].startswith(ordered_day):
+                lunch_day["lunch"]["orderedItems"]["orderPlaced"] = True
 
     @property
     def user(self) -> dict:
@@ -147,6 +190,10 @@ def fake_feedr(monkeypatch: pytest.MonkeyPatch) -> FakeFeedr:
         "Client",
         lambda **kwargs: real_client(transport=httpx.MockTransport(fake), **kwargs),
     )
+    # fuelr waits a second before each time fuelr asks Feedr whether an order
+    # is placed. FakeFeedr returns each response at once, so the tests do not
+    # wait.
+    monkeypatch.setattr(feedr.time, "sleep", lambda seconds: None)
     return fake
 
 

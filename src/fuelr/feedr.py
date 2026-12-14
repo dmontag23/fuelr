@@ -5,6 +5,8 @@ taken from a browser recording.
 """
 
 import json
+import time
+import urllib.parse
 from dataclasses import dataclass
 from datetime import datetime
 from zoneinfo import ZoneInfo
@@ -98,15 +100,20 @@ query Mains(
           vendorMenus(input: $vendorFilters) {
             vendor {
               companyName
+              currency
             }
             menuItems(limit: 200, filters: $mainsFilters) {
               items {
                 id
+                submenuId
+                vendorLocationId
                 quantityRemaining
                 liveVariation {
+                  _id
                   priceCustomerFacing
                 }
                 liveMenuItem {
+                  _id
                   name
                   isActive
                   dietaries
@@ -125,6 +132,39 @@ query Mains(
 }
 """
 
+_PLACE_ORDER_MUTATION = """
+mutation PlaceOrder($input: InitiateCCOrderInput!) {
+  initiateCCOrder(input: $input) {
+    progressId
+  }
+}
+"""
+
+_ORDER_PROGRESS_QUERY = """
+query OrderProgress($progressId: String!) {
+  ccOrderProgress(progressId: $progressId) {
+    continuationUri
+    detail
+    status
+  }
+}
+"""
+
+_ORDER_COST_QUERY = """
+query OrderCost($transactionId: String!) {
+  ccOrderByTransaction(transactionId: $transactionId) {
+    subsidyCreditsUsed
+    subtotal
+  }
+}
+"""
+
+# Feedr places an order in the background, so fuelr asks Feedr once a second
+# whether Feedr has placed the order. In the browser recording Feedr placed
+# each order within one second. fuelr stops asking after 30 seconds.
+_SECONDS_BETWEEN_ORDER_PROGRESS_CHECKS = 1
+_NUMBER_OF_ORDER_PROGRESS_CHECKS = 30
+
 
 class FeedrError(Exception):
     """Feedr, or its sign-in service, refused or failed a request.
@@ -141,6 +181,25 @@ class SignInRequired(FeedrError):
         # Why the session ended, e.g. the error message returned by Feedr or
         # its sign-in service.
         self.reason = reason
+
+
+class RequestRefused(FeedrError):
+    """Feedr's API returned an error for a request. The message gives the error."""
+
+
+class OrderNotPlaced(FeedrError):
+    """Feedr did not place an order. The message gives the error that Feedr returned."""
+
+
+class OrderNotConfirmed(FeedrError):
+    """fuelr sent an order, and Feedr did not say whether Feedr placed the order.
+
+    Feedr could still place the order, so the user has to look at their orders
+    on Feedr's website before the user orders the same lunch again.
+    """
+
+    def __init__(self) -> None:
+        super().__init__("Feedr has not confirmed the order.")
 
 
 class _CognitoError(Exception):
@@ -213,14 +272,27 @@ class Main:
     needs_option_choice: bool
     # Whether the vendor has none of the main left for the day.
     is_sold_out: bool
+    # The four ids with which Feedr's order request names the main, and the
+    # currency of the vendor's prices, e.g. "GBP", which Feedr's order request
+    # names as the currency of the payment.
+    core_id: str
+    variation_id: str
+    submenu_id: str
+    vendor_location_id: str
+    currency: str
 
 
 @dataclass(frozen=True)
 class DayMenu:
     """What a user can order for one lunch day."""
 
+    lunch_day: LunchDay
     # When the delivery slot of the lunch starts.
     delivery_start: datetime
+    # The start of the delivery slot as Feedr names it, e.g.
+    # "2026-12-14T12:00:00.000Z". fuelr sends this text back to Feedr unchanged
+    # when fuelr places an order for the day.
+    timeslot_start: str
     orders_are_open: bool
     # The credit that the user has left for the day.
     credit_pence: int
@@ -228,6 +300,17 @@ class DayMenu:
     # list, because `propose` tells the user how many mains are sold out when
     # fuelr proposes nothing for a day.
     mains: list[Main]
+
+
+@dataclass(frozen=True)
+class OrderCost:
+    """What Feedr charged for an order."""
+
+    # The part of the order that the credit of the day paid.
+    paid_by_credit_pence: int
+    # The part of the order that the credit of the day did not pay, which Feedr
+    # charges to the user.
+    paid_by_user_pence: int
 
 
 def client() -> httpx.Client:
@@ -382,12 +465,14 @@ def day_menu(
             return None
         slot = service["timeslots"][0]
         return DayMenu(
+            lunch_day=lunch_day,
             delivery_start=datetime.fromisoformat(delivery_start),
+            timeslot_start=delivery_start,
             orders_are_open=slot["ordersAreOpen"],
             # Feedr gives the credit in pounds and the prices in pence.
             credit_pence=round(service["availableSubsidy"] * 100),
             mains=[
-                _to_main(item, vendor_menu["vendor"]["companyName"])
+                _to_main(item, vendor_menu["vendor"])
                 for vendor_menu in slot["vendorMenus"]
                 for item in vendor_menu["menuItems"]["items"]
                 if item["liveMenuItem"]["isActive"]
@@ -395,6 +480,144 @@ def day_menu(
         )
     except (KeyError, TypeError, ValueError) as error:
         raise _unreadable_response() from error
+
+
+def place_order(
+    http: httpx.Client, session: Session, menu: DayMenu, mains: list[Main]
+) -> OrderCost | None:
+    """Places one order for the mains and waits until Feedr has placed the order.
+
+    Returns what the order cost. Returns None when Feedr placed the order and
+    fuelr could not read what the order cost. Raises `OrderNotPlaced` when Feedr
+    did not place the order, and `OrderNotConfirmed` when fuelr sent the order
+    and Feedr did not say whether Feedr placed the order.
+    """
+    order = {
+        # Feedr's web app names the day of an order without the milliseconds
+        # that Feedr puts in the day of a menu: "2026-12-14T00:00:00Z" for the
+        # day "2026-12-14T00:00:00.000Z".
+        "date": menu.lunch_day.date.replace(".000Z", "Z"),
+        "meal": "lunch",
+        "timeslotStart": menu.timeslot_start,
+        "paymentCurrency": mains[0].currency,
+        "items": [
+            {
+                "coreId": main.core_id,
+                "variationId": main.variation_id,
+                "quantity": 1,
+                "submenuId": main.submenu_id,
+                "vendorLocationId": main.vendor_location_id,
+                # `approve` orders only mains that need no option choice.
+                "options": [],
+            }
+            for main in mains
+        ],
+        # Feedr's web app sends "WEB", which is the only value in the browser
+        # recording. The other values that Feedr accepts are not known.
+        "orderSource": "WEB",
+    }
+    try:
+        progress_id = _call_graphql(
+            http, session, "PlaceOrder", _PLACE_ORDER_MUTATION, {"input": order}
+        )["initiateCCOrder"]["progressId"]
+    except SignInRequired:
+        raise
+    # Feedr's API returned an error for the order request and gave no progress
+    # id for an order, which fuelr takes to mean that Feedr places no order.
+    except RequestRefused as error:
+        raise OrderNotPlaced(str(error)) from error
+    # Any other failure leaves open whether Feedr received the order request and
+    # places the order. The connection can drop after fuelr has sent the order
+    # request, for example, and a server in front of Feedr's API can return
+    # HTTP 504 while Feedr's API still handles the order request.
+    except (FeedrError, httpx.HTTPError, KeyError, TypeError) as error:
+        raise OrderNotConfirmed from error
+    for _ in range(_NUMBER_OF_ORDER_PROGRESS_CHECKS):
+        time.sleep(_SECONDS_BETWEEN_ORDER_PROGRESS_CHECKS)
+        # Feedr has accepted the order request, so from here on Feedr could
+        # place the order. A failure to read the progress of the order, e.g.
+        # because the connection drops, therefore does not mean that Feedr did
+        # not place the order.
+        try:
+            progress = _call_graphql(
+                http,
+                session,
+                "OrderProgress",
+                _ORDER_PROGRESS_QUERY,
+                {"progressId": progress_id},
+            )["ccOrderProgress"]
+            status = progress["status"]
+        except (FeedrError, httpx.HTTPError, KeyError, TypeError) as error:
+            raise OrderNotConfirmed from error
+        if status == "success":
+            return _read_order_cost(http, session, progress.get("continuationUri"))
+        # Feedr's web app takes only the status "error" to mean that Feedr did
+        # not place the order, and asks again for every status other than
+        # "success" and "error". fuelr takes each status to mean what Feedr's
+        # web app takes the status to mean, because Feedr could potentially
+        # still place an order that has another status, e.g. an order that is
+        # "in progress".
+        if status == "error":
+            message = _find_error_message(progress.get("detail")) or "no details given"
+            raise OrderNotPlaced(f"Feedr returned an error: {message}")
+    raise OrderNotConfirmed
+
+
+def _read_order_cost(
+    http: httpx.Client, session: Session, continuation_uri: str | None
+) -> OrderCost | None:
+    """Reads what Feedr charged for an order that Feedr has placed.
+
+    Returns None when fuelr cannot read what the order cost.
+    """
+    # Feedr has placed the order. A failure to read what the order cost must
+    # therefore not look like a failure to place the order, so every failure
+    # gives None, and `approve` still tells the user that the lunch is ordered.
+    try:
+        # Feedr gives no field for the id of the order. The id is in the
+        # address of the confirmation page that Feedr sends with the status, e.g.
+        # "/order/confirmation/cc?transactionId=12345a678b9".
+        query = urllib.parse.urlsplit(continuation_uri or "").query
+        (transaction_id,) = urllib.parse.parse_qs(query)["transactionId"]
+        order = _call_graphql(
+            http,
+            session,
+            "OrderCost",
+            _ORDER_COST_QUERY,
+            {"transactionId": transaction_id},
+        )["ccOrderByTransaction"]
+        # Feedr gives the amounts of an order in pounds.
+        paid_by_credit_pence = round(order["subsidyCreditsUsed"] * 100)
+        return OrderCost(
+            paid_by_credit_pence=paid_by_credit_pence,
+            paid_by_user_pence=round(order["subtotal"] * 100) - paid_by_credit_pence,
+        )
+    except FeedrError, httpx.HTTPError, KeyError, TypeError, ValueError:
+        return None
+
+
+def _find_error_message(detail: object) -> str | None:
+    """Finds the error message in the `detail` of an order that Feedr did not place.
+
+    `detail` is the `detail` that Feedr returns with the status of the order.
+    Returns None when the `detail` holds no error message.
+    """
+    # Feedr's web app shows the `errorMessage` of the `detail` to the user. The
+    # web app reads the `errorMessage` from a `detail` that is an object, and
+    # from a `detail` that is the text of a JSON object.
+    error = detail
+    if isinstance(detail, str):
+        try:
+            error = json.loads(detail)
+        except ValueError:
+            error = None
+    if isinstance(error, dict) and error.get("errorMessage"):
+        return str(error["errorMessage"])
+    # Without an `errorMessage`, the text of the `detail` is the only error
+    # message that Feedr returns for the order.
+    if isinstance(detail, str) and detail:
+        return detail
+    return None
 
 
 def _find_meal_service(data: dict) -> dict | None:
@@ -405,13 +628,13 @@ def _find_meal_service(data: dict) -> dict | None:
     return (data["me"]["ccMenu"] or {}).get("mealServiceData")
 
 
-def _to_main(item: dict, vendor_name: str) -> Main:
+def _to_main(item: dict, vendor: dict) -> Main:
     declared_allergens = item["liveMenuItem"]["allergens"]
     quantity_remaining = item["quantityRemaining"]
     return Main(
         item_id=item["id"],
         name=item["liveMenuItem"]["name"],
-        vendor_name=vendor_name,
+        vendor_name=vendor["companyName"],
         price_pence=item["liveVariation"]["priceCustomerFacing"],
         # A vendor that declares no allergens enters ["none"]. An empty list
         # means that the vendor entered nothing.
@@ -429,6 +652,11 @@ def _to_main(item: dict, vendor_name: str) -> Main:
         # because the browser recording does not show what Feedr sends for a
         # vendor that sets no limit.
         is_sold_out=quantity_remaining is not None and quantity_remaining <= 0,
+        core_id=item["liveMenuItem"]["_id"],
+        variation_id=item["liveVariation"]["_id"],
+        submenu_id=item["submenuId"],
+        vendor_location_id=item["vendorLocationId"],
+        currency=vendor["currency"],
     )
 
 
@@ -484,7 +712,7 @@ def _call_graphql(
             for error in errors
         ):
             raise SignInRequired(message)
-        raise FeedrError(f"Feedr returned an error: {message}")
+        raise RequestRefused(f"Feedr returned an error: {message}")
     if response.status_code != 200 or payload is None:
         raise FeedrError(
             f"Feedr did not accept the request (HTTP {response.status_code})."

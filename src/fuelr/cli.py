@@ -4,6 +4,7 @@ import argparse
 import getpass
 import os
 import sys
+from datetime import date
 
 import httpx
 import keyring.errors
@@ -33,9 +34,33 @@ def main(argv: list[str] | None = None) -> int:
     commands.add_parser(
         "propose", help="propose a lunch for each day that is open for ordering"
     ).set_defaults(run=propose)
-    args = parser.parse_args(argv)
+    approve_parser = commands.add_parser("approve", help="order the proposed lunches")
+    approve_parser.add_argument(
+        "days_of_month",
+        metavar="day",
+        nargs="*",
+        type=int,
+        help=(
+            "the day of the month of a lunch to order, for example 17; "
+            "with no day, fuelr orders every proposed lunch"
+        ),
+    )
+    approve_parser.set_defaults(run=approve)
+    # Apart from the command and the function that runs the command, what the
+    # parser returns are the arguments of the command.
+    arguments = vars(parser.parse_args(argv))
+    del arguments["command"]
+    run = arguments.pop("run")
     try:
-        args.run()
+        run(**arguments)
+    except core.NoLunchProposalForDay as error:
+        print(
+            "fuelr has no lunch proposal to approve for day "
+            f"{error.day_of_month} of the month. "
+            "Run `fuelr propose` to see the lunch proposals.",
+            file=sys.stderr,
+        )
+        return 1
     except feedr.FeedrError as error:
         print(error, file=sys.stderr)
         return 1
@@ -98,16 +123,34 @@ def propose() -> None:
     )
 
 
+def approve(days_of_month: list[int]) -> None:
+    """Orders the proposed lunches and prints what happened to each lunch."""
+    nothing_was_approved = True
+    # Print what happened to a lunch before the next lunch is ordered. An order
+    # can fail after Feedr has placed the orders before it, for example because
+    # the network goes down, and the user has to know about every order that
+    # Feedr placed.
+    for lunch in core.approve_lunch_proposals(days_of_month):
+        if not nothing_was_approved:
+            print()
+        nothing_was_approved = False
+        if isinstance(lunch, core.OrderedLunch):
+            print(_describe_ordered_lunch(lunch))
+        else:
+            print(_describe_lunch_not_ordered(lunch))
+    if nothing_was_approved:
+        print(
+            "There is nothing to approve. Run `fuelr propose` for new lunch proposals."
+        )
+
+
 def _describe_lunch_proposal(lunch_proposal: picker.LunchProposal) -> str:
     """Describes a lunch proposal in lines of text.
 
     Each kind of information has one style: the day is bold, the vendor is cyan,
     the total against the credit is green, and a day with no lunch is yellow.
     """
-    day = _style_text(
-        f"{lunch_proposal.day:%a} {lunch_proposal.day.day} {lunch_proposal.day:%b}",
-        _BOLD,
-    )
+    day = _name_day(lunch_proposal.day)
     if lunch_proposal.reasons_for_no_main is not None:
         reasons = _explain_reasons_for_no_main(
             lunch_proposal.reasons_for_no_main, lunch_proposal.credit_pence
@@ -116,12 +159,7 @@ def _describe_lunch_proposal(lunch_proposal: picker.LunchProposal) -> str:
         return f"{day}\n  {no_lunch}"
     vendor_name = _style_text(lunch_proposal.picks[0].vendor_name, _CYAN)
     lines = [f"{day} · {vendor_name}"]
-    # Put each price before the name of the item, so that the prices form one
-    # column. A price that came after the name could not be lined up, because
-    # a vendor can put emoji in the name of an item, for example "Mango lassi 🥭",
-    # and terminals do not agree on how wide an emoji is.
-    for pick in lunch_proposal.picks:
-        lines.append(f"{_right_align_price(pick.price_pence)}  {pick.name}")
+    lines.extend(_describe_pick(pick) for pick in lunch_proposal.picks)
     total_pence = sum(pick.price_pence for pick in lunch_proposal.picks)
     total = _style_text(_right_align_price(total_pence), _BOLD_GREEN)
     credit = _style_text(
@@ -131,6 +169,103 @@ def _describe_lunch_proposal(lunch_proposal: picker.LunchProposal) -> str:
     return "\n".join(lines)
 
 
+def _describe_ordered_lunch(lunch: core.OrderedLunch) -> str:
+    """Describes a lunch that Feedr has ordered in lines of text.
+
+    The styles are the styles of a lunch proposal. An amount that Feedr charges
+    to the user is yellow.
+    """
+    vendor_name = _style_text(lunch.picks[0].vendor_name, _CYAN)
+    lines = [f"{_name_day(lunch.day)} · {vendor_name}"]
+    lines.extend(_describe_pick(pick) for pick in lunch.picks)
+    if lunch.cost is None:
+        total_pence = sum(pick.price_pence for pick in lunch.picks)
+        total = _style_text(_right_align_price(total_pence), _BOLD_GREEN)
+        lines.append(f"{total}  {_style_text('ordered', _GREEN)}")
+        could_not_read_cost = _style_text(
+            "fuelr could not read what Feedr charged for the order. "
+            "Look at the order on Feedr's website.",
+            _YELLOW,
+        )
+        lines.append(f"  {could_not_read_cost}")
+        return "\n".join(lines)
+    paid_by_credit = _style_text(
+        _right_align_price(lunch.cost.paid_by_credit_pence), _BOLD_GREEN
+    )
+    lines.append(
+        f"{paid_by_credit}  {_style_text('ordered and paid by your credit', _GREEN)}"
+    )
+    # fuelr never orders a lunch that costs more than the credit of the day.
+    # The credit can still pay less than the whole order, e.g. when the credit
+    # went down between the moment fuelr read the credit and the moment Feedr
+    # placed the order. Feedr then potentially takes the rest from the money
+    # that the user has added to their Feedr wallet.
+    if lunch.cost.paid_by_user_pence > 0:
+        paid_by_user = _right_align_price(lunch.cost.paid_by_user_pence)
+        lines.append(_style_text(f"{paid_by_user}  charged to you", _YELLOW))
+    return "\n".join(lines)
+
+
+def _describe_lunch_not_ordered(lunch: core.LunchNotOrdered) -> str:
+    """Describes in lines of text why a proposed lunch was not ordered."""
+    reason = lunch.reason
+    if reason is core.ReasonLunchIsNotOrdered.FEEDR_DID_NOT_CONFIRM_ORDER:
+        # Feedr could still place the order, so the sentence does not say that
+        # the lunch was not ordered.
+        explanation = (
+            "Feedr has not confirmed the order. Look at your orders on Feedr's "
+            "website before you run `fuelr approve` again."
+        )
+    elif reason is core.ReasonLunchIsNotOrdered.DAY_HAS_ORDER:
+        explanation = "Not ordered, because the day already has an order on Feedr."
+    elif reason is core.ReasonLunchIsNotOrdered.ORDERING_IS_CLOSED:
+        explanation = "Not ordered, because ordering for the day has closed."
+    elif reason is core.ReasonLunchIsNotOrdered.FEEDR_DID_NOT_PLACE_ORDER:
+        explanation = (
+            "Not ordered, because Feedr refused the order. "
+            f"{lunch.error_returned_by_feedr}"
+        )
+    elif lunch.pick_that_cannot_be_proposed is not None:
+        pick = lunch.pick_that_cannot_be_proposed
+        explanation = (
+            f"Not ordered, because {pick.name} "
+            f"{_explain_why_pick_cannot_be_proposed(pick)}. "
+            "Run `fuelr propose` for a new lunch proposal."
+        )
+    else:
+        explanation = (
+            f"Not ordered, because {lunch.name_of_pick_not_on_menu} "
+            "is no longer on the menu. Run `fuelr propose` for a new lunch proposal."
+        )
+    return f"{_name_day(lunch.day)}\n  {_style_text(explanation, _YELLOW)}"
+
+
+def _explain_why_pick_cannot_be_proposed(pick: core.PickThatCannotBeProposed) -> str:
+    """Explains in words why a pick can no longer be proposed, e.g. "is sold out"."""
+    if not pick.reasons.reasons_mains_are_left_out:
+        required_dietary_labels = pick.reasons.required_dietary_labels
+        return f"is not a {_name_mains(required_dietary_labels, 'main')}"
+    # A pick is one main, and a main has one reason, so there is one explanation.
+    (explanation,) = _explain_reasons_mains_are_left_out(
+        pick.reasons, pick.credit_pence
+    )
+    return explanation
+
+
+def _describe_pick(pick: feedr.Main) -> str:
+    """Describes one item of a lunch in a line of text."""
+    # Put the price before the name of the item, so that the prices form one
+    # column. A price that came after the name could not be lined up, because
+    # a vendor can put emoji in the name of an item, for example "Mango lassi 🥭",
+    # and terminals do not agree on how wide an emoji is.
+    return f"{_right_align_price(pick.price_pence)}  {pick.name}"
+
+
+def _name_day(day: date) -> str:
+    """Names a day as fuelr prints the day, e.g. "Thu 17 Dec", in bold."""
+    return _style_text(f"{day:%a} {day.day} {day:%b}", _BOLD)
+
+
 def _explain_reasons_for_no_main(
     reasons_for_no_main: picker.ReasonsForNoMain, credit_pence: int
 ) -> str:
@@ -138,6 +273,22 @@ def _explain_reasons_for_no_main(
     required_dietary_labels = reasons_for_no_main.required_dietary_labels
     if not reasons_for_no_main.reasons_mains_are_left_out:
         return f"the menu has no {_name_mains(required_dietary_labels, 'mains')}"
+    reasons_in_words = _explain_reasons_mains_are_left_out(
+        reasons_for_no_main, credit_pence
+    )
+    return (
+        f"every {_name_mains(required_dietary_labels, 'main')} "
+        f"{_join_in_words(reasons_in_words, 'or')}"
+    )
+
+
+def _explain_reasons_mains_are_left_out(
+    reasons_for_no_main: picker.ReasonsForNoMain, credit_pence: int
+) -> list[str]:
+    """Explains in words each reason that a main is left out, e.g. "is sold out".
+
+    The explanations are in the order in which the picker checks a main.
+    """
     # A reason has one explanation, except `CONTAINS_ALLERGEN_OF_USER`, which has
     # one explanation for each set of the user's allergens that a main contains,
     # e.g. "contains milk" and "contains milk and sesame". One explanation for
@@ -170,16 +321,12 @@ def _explain_reasons_for_no_main(
             "needs you to choose options, which fuelr cannot do yet"
         ],
     }
-    reasons_in_words = [
+    return [
         explanation
         for reason in picker.ReasonMainIsLeftOut
         if reason in reasons_for_no_main.reasons_mains_are_left_out
         for explanation in explanations[reason]
     ]
-    return (
-        f"every {_name_mains(required_dietary_labels, 'main')} "
-        f"{_join_in_words(reasons_in_words, 'or')}"
-    )
 
 
 def _name_mains(required_dietary_labels: frozenset[str], noun: str) -> str:
