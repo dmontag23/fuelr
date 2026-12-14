@@ -42,10 +42,16 @@ class FakeFeedr:
         # The responses to the GraphQL operations `Me` and `LunchDays`.
         self.me = (200, fixture("feedr_me"))
         self.lunch_days = (200, fixture("feedr_lunch_days"))
-        # The responses to the GraphQL operations `DeliverySlots` and `Mains`,
-        # by the day that the request names.
+        # The responses to the GraphQL operations `DeliverySlots` and `Menu`,
+        # by the day that the request names. The menu in the fixtures has three
+        # mains, no sides, and no drinks.
         self.delivery_slots = {MONDAY: (200, fixture("feedr_delivery_slots"))}
-        self.mains = {MONDAY: (200, fixture("feedr_mains"))}
+        self.menus = {MONDAY: (200, fixture("feedr_menu"))}
+        # The responses to the GraphQL operation `OptionGroups`, by the id of
+        # the item that the request names. No item in the fixtures has option
+        # groups until a test calls `add_option_groups`.
+        self.option_groups: dict[str, tuple[int, dict | str]] = {}
+        self._number_of_menu_items = 3
         # The responses to the GraphQL operations `PlaceOrder`, `OrderProgress`,
         # and `OrderCost`. Feedr returns the status "in progress" for
         # `OrderProgress` until Feedr has placed the order, so `order_progress`
@@ -82,8 +88,10 @@ class FakeFeedr:
                 status, body = self.lunch_days
             elif sent["operationName"] == "DeliverySlots":
                 status, body = self.delivery_slots[day]
-            elif sent["operationName"] == "Mains":
-                status, body = self.mains[day]
+            elif sent["operationName"] == "Menu":
+                status, body = self.menus[day]
+            elif sent["operationName"] == "OptionGroups":
+                status, body = self.option_groups[sent["variables"]["itemId"]]
             elif sent["operationName"] == "PlaceOrder":
                 status, body = self.place_order
             elif sent["operationName"] == "OrderProgress":
@@ -137,13 +145,66 @@ class FakeFeedr:
         return self.lunch_days[1]["data"]["me"]
 
     def meal_service(self, day: str = MONDAY) -> dict:
-        """The lunch service of one day in the response to `Mains`."""
-        return self.mains[day][1]["data"]["me"]["ccMenu"]["mealServiceData"]
+        """The lunch service of one day in the response to `Menu`."""
+        return self.menus[day][1]["data"]["me"]["ccMenu"]["mealServiceData"]
 
-    def menu_items(self, day: str = MONDAY) -> list[dict]:
-        """The mains that Feedr lists for one day, in Feedr's own shape."""
+    def menu_items(self, day: str = MONDAY, category: str = "mains") -> list[dict]:
+        """The mains, the sides, or the drinks that Feedr lists for one day.
+
+        `category` is "mains", "sides", or "drinks". The items are in Feedr's
+        own shape.
+        """
         vendor_menu = self.meal_service(day)["timeslots"][0]["vendorMenus"][0]
-        return vendor_menu["menuItems"]["items"]
+        return vendor_menu[category]["items"]
+
+    def add_menu_item(
+        self, category: str, name: str, price_pence: int, day: str = MONDAY
+    ) -> dict:
+        """Adds an item to the mains, the sides, or the drinks of one day.
+
+        The vendor declares no allergens for the item and puts no dietary
+        labels on the item. Returns the item in Feedr's own shape, so that a
+        test can change the item.
+        """
+        self._number_of_menu_items += 1
+        number = self._number_of_menu_items
+        item = {
+            "id": f"menu-item-{number}",
+            "submenuId": "50001",
+            "vendorLocationId": "4001",
+            "quantityRemaining": 120,
+            "liveVariation": {
+                "_id": f"64c0ffee00000000000002{number:02}",
+                "priceCustomerFacing": price_pence,
+            },
+            "liveMenuItem": {
+                "_id": f"64c0ffee00000000000001{number:02}",
+                "name": name,
+                "isActive": True,
+                "dietaries": [],
+                "allergens": ["none"],
+                "options": [],
+            },
+        }
+        self.menu_items(day, category).append(item)
+        return item
+
+    def add_option_groups(self, item: dict) -> list[dict]:
+        """Gives an item the two option groups in the fixtures.
+
+        "Served with" needs one choice and has three choices. "Add a sauce"
+        can be left empty. Returns the option groups in Feedr's own shape, so
+        that a test can change the option groups.
+        """
+        response = fixture("feedr_option_groups")
+        option_groups = response["data"]["vendor"]["liveMenuItem"]["options"]
+        # Feedr's menu gives the minimum quantity of each option group of an
+        # item, and gives the choices only in the response to `OptionGroups`.
+        item["liveMenuItem"]["options"] = [
+            {"minQty": option_group["minQty"]} for option_group in option_groups
+        ]
+        self.option_groups[item["liveMenuItem"]["_id"]] = (200, response)
+        return option_groups
 
     def add_lunch_day(self, day: str, delivery_start: str) -> None:
         """Adds an open lunch day that has the same menu as the fixtures."""
@@ -160,7 +221,7 @@ class FakeFeedr:
         service = slots["data"]["me"]["ccMenu"]["mealServiceData"]
         service["timeslots"][0]["startTime"] = delivery_start
         self.delivery_slots[day] = (200, slots)
-        self.mains[day] = (200, fixture("feedr_mains"))
+        self.menus[day] = (200, fixture("feedr_menu"))
 
 
 class MemoryKeyring(keyring.backend.KeyringBackend):

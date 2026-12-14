@@ -25,7 +25,11 @@ Asks for your Feedr email and password, signs you in, and saves the session.
 fuelr propose
 ```
 
-Proposes a main for each lunch day that is open for ordering and has no order yet. fuelr picks the main that uses the most of your credit, has none of the allergens set in your Feedr profile, and fits every dietary preference set in your Feedr profile. When no main on a day's menu can be proposed, fuelr says why. fuelr saves the proposals and orders nothing.
+Proposes a lunch for each lunch day that is open for ordering and has no order yet. fuelr picks the main that uses the most of your credit. fuelr then fills the credit that the main leaves with sides and drinks: one side and one drink at a time, for as long as another side or drink fits.
+
+Every proposed item has none of the allergens set in your Feedr profile and fits every dietary preference set in your Feedr profile. Where Feedr makes you choose an option for an item, such as a base or a sauce, fuelr takes the first choice that passes the same two checks. fuelr adds no option that Feedr lets you leave out, such as an extra filling.
+
+When no main on a day's menu can be proposed, fuelr says why. fuelr saves the proposals and orders nothing.
 
 ```sh
 fuelr approve
@@ -33,7 +37,7 @@ fuelr approve
 
 Orders every proposed lunch. To order only some of the lunches, name their days of the month: `fuelr approve 17 21` orders the next lunches on the 17th and the 21st.
 
-Before fuelr orders a lunch, fuelr reads the menu of the day again. fuelr does not order a lunch that it would no longer propose, for example because the main has sold out, and does not order for a day that already has an order on Feedr. For each lunch, fuelr says what it ordered and what your credit paid, or why it ordered nothing.
+Before fuelr orders a lunch, fuelr reads the menu of the day again. fuelr does not order a lunch that it would no longer propose, for example because the main has sold out or the lunch now costs more than your credit, and does not order for a day that already has an order on Feedr. For each lunch, fuelr says what it ordered and what your credit paid, or why it ordered nothing.
 
 fuelr cannot cancel an order yet. To cancel an order, use Feedr's website.
 

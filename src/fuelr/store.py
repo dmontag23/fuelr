@@ -56,13 +56,28 @@ _REFRESH_TOKEN_ACCOUNT_NAME = "feedr-refresh-token"
 
 
 @dataclass(frozen=True)
+class SavedOptionChoice:
+    """One option choice for an item of a saved lunch proposal."""
+
+    # The id of the option group and the id of the choice. `approve` finds the
+    # option choice among the option choices that Feedr offers by the two ids.
+    group_id: str
+    choice_id: str
+    group_name: str
+    name: str
+    price_pence: int
+
+
+@dataclass(frozen=True)
 class SavedPick:
     """One item of a saved lunch proposal."""
 
     item_id: str
     name: str
     vendor_name: str
+    # The price of the item without the option choices.
     price_pence: int
+    option_choices: list[SavedOptionChoice]
 
 
 @dataclass(frozen=True)
@@ -149,7 +164,7 @@ def load_lunch_proposals_to_approve(
         SavedLunchProposal(
             day=date.fromisoformat(day),
             feedr_date=feedr_date,
-            picks=[SavedPick(**pick) for pick in json.loads(picks)],
+            picks=[_read_saved_pick(pick) for pick in json.loads(picks)],
         )
         for day, feedr_date, picks in db.execute(
             "SELECT date, feedr_date, picks FROM lunch_proposals"
@@ -171,13 +186,36 @@ def mark_lunch_proposal_as_ordered(
         )
 
 
-def _to_saved_pick(pick: feedr.Main) -> dict:
+def _to_saved_pick(pick: feedr.OrderItem) -> dict:
     return {
-        "item_id": pick.item_id,
-        "name": pick.name,
-        "vendor_name": pick.vendor_name,
-        "price_pence": pick.price_pence,
+        "item_id": pick.item.item_id,
+        "name": pick.item.name,
+        "vendor_name": pick.item.vendor_name,
+        "price_pence": pick.item.price_pence,
+        "option_choices": [
+            {
+                "group_id": choice.group_id,
+                "choice_id": choice.choice_id,
+                "group_name": choice.group_name,
+                "name": choice.name,
+                "price_pence": choice.price_pence,
+            }
+            for choice in pick.option_choices
+        ],
     }
+
+
+def _read_saved_pick(pick: dict) -> SavedPick:
+    return SavedPick(
+        item_id=pick["item_id"],
+        name=pick["name"],
+        vendor_name=pick["vendor_name"],
+        price_pence=pick["price_pence"],
+        option_choices=[
+            SavedOptionChoice(**option_choice)
+            for option_choice in pick["option_choices"]
+        ],
+    )
 
 
 def save_refresh_token(token: str) -> None:

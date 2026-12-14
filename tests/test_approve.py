@@ -26,6 +26,15 @@ BEEF_ORDERED_ON_MONDAY = (
     " £14.95  ordered and paid by your credit\n"
 )
 BEEF_ORDERED_ON_TUESDAY = BEEF_ORDERED_ON_MONDAY.replace("Mon 14 Dec", "Tue 15 Dec")
+# The ids that the fixtures give to the option group "Served with" and to
+# its first choice, "Steamed rice".
+SERVED_WITH_ID = "64c0ffee0000000000000301"
+STEAMED_RICE_ID = "64c0ffee0000000000000401"
+BEEF_NOT_ORDERED_WITH_PROPOSED_OPTIONS = (
+    "Mon 14 Dec\n"
+    "  Not ordered, because Slow-cooked beef with mash can no longer be ordered "
+    "with the proposed options. Run `fuelr propose` for a new lunch proposal.\n"
+)
 NOTHING_TO_APPROVE = (
     "There is nothing to approve. Run `fuelr propose` for new lunch proposals.\n"
 )
@@ -106,7 +115,7 @@ def test_approve_sends_the_requests_feedr_expects(fuelr, fake_feedr):
     # `approve` reads the user's Feedr profile and the menu of the day again.
     assert len(fake_feedr.sent("LunchDays")) == 1
     assert len(fake_feedr.sent("DeliverySlots")) == 1
-    assert len(fake_feedr.sent("Mains")) == 1
+    assert len(fake_feedr.sent("Menu")) == 1
 
     (place_order,) = fake_feedr.sent("PlaceOrder")
     assert "initiateCCOrder(input: $input) { progressId }" in " ".join(
@@ -408,19 +417,279 @@ def test_approve_does_not_order_a_main_that_now_costs_more_than_the_credit(
     assert fake_feedr.sent("PlaceOrder") == []
 
 
+def test_approve_orders_a_lunch_with_a_side_a_drink_and_an_option_choice(
+    fuelr, fake_feedr, db_path
+):
+    fake_feedr.add_option_groups(beef(fake_feedr))
+    fake_feedr.add_menu_item("sides", "Seasonal greens", 175)
+    fake_feedr.add_menu_item("drinks", "Sparkling water", 125)
+    fake_feedr.order_cost[1]["data"]["ccOrderByTransaction"] = {
+        "subsidyCreditsUsed": 17.95,
+        "subtotal": 17.95,
+    }
+    fuelr("propose")
+
+    code, out, err = fuelr("approve")
+
+    assert (code, err) == (0, "")
+    assert out == (
+        "Mon 14 Dec · Example Kitchen\n"
+        " £14.95  Slow-cooked beef with mash\n"
+        "           Served with: Steamed rice\n"
+        "  £1.75  Seasonal greens\n"
+        "  £1.25  Sparkling water\n"
+        " £17.95  ordered and paid by your credit\n"
+    )
+    # The three items go to Feedr in one order.
+    (order,) = fake_feedr.orders()
+    assert order["items"] == [
+        {
+            "coreId": "64c0ffee0000000000000102",
+            "variationId": "64c0ffee0000000000000202",
+            "quantity": 1,
+            "submenuId": "50001",
+            "vendorLocationId": "4001",
+            "options": [
+                {
+                    "optionCategoryId": SERVED_WITH_ID,
+                    "optionItemId": STEAMED_RICE_ID,
+                    "quantity": 1,
+                }
+            ],
+        },
+        {
+            "coreId": "64c0ffee0000000000000104",
+            "variationId": "64c0ffee0000000000000204",
+            "quantity": 1,
+            "submenuId": "50001",
+            "vendorLocationId": "4001",
+            "options": [],
+        },
+        {
+            "coreId": "64c0ffee0000000000000105",
+            "variationId": "64c0ffee0000000000000205",
+            "quantity": 1,
+            "submenuId": "50001",
+            "vendorLocationId": "4001",
+            "options": [],
+        },
+    ]
+    assert saved_lunches(db_path) == [
+        (
+            "2026-12-14",
+            "ordered",
+            ["Slow-cooked beef with mash", "Seasonal greens", "Sparkling water"],
+        )
+    ]
+
+
+def test_approve_reads_the_option_groups_only_of_a_pick_with_option_choices(
+    fuelr, fake_feedr
+):
+    fake_feedr.add_option_groups(beef(fake_feedr))
+    fake_feedr.add_menu_item("sides", "Seasonal greens", 175)
+    fuelr("propose")
+    fake_feedr.requests.clear()
+
+    fuelr("approve")
+
+    (option_groups,) = fake_feedr.sent("OptionGroups")
+    assert json.loads(option_groups.content)["variables"] == {
+        "vendorId": "2001",
+        "itemId": "64c0ffee0000000000000102",
+    }
+
+
+def test_approve_orders_a_proposed_option_choice_that_feedr_no_longer_lists_first(
+    fuelr, fake_feedr
+):
+    served_with, _ = fake_feedr.add_option_groups(beef(fake_feedr))
+    fuelr("propose")
+    # The vendor moves "Steamed rice" from the first place to the last place.
+    served_with["items"].append(served_with["items"].pop(0))
+
+    code, out, _ = fuelr("approve")
+
+    assert code == 0
+    assert "           Served with: Steamed rice\n" in out
+    (order,) = fake_feedr.orders()
+    assert [option["optionItemId"] for option in order["items"][0]["options"]] == [
+        STEAMED_RICE_ID
+    ]
+
+
+def test_approve_orders_an_option_choice_at_the_price_that_feedr_gives_now(
+    fuelr, fake_feedr
+):
+    served_with, _ = fake_feedr.add_option_groups(beef(fake_feedr))
+    fuelr("propose")
+    served_with["items"][0]["price"] = 60
+    fake_feedr.order_cost[1]["data"]["ccOrderByTransaction"] = {
+        "subsidyCreditsUsed": 15.55,
+        "subtotal": 15.55,
+    }
+
+    code, out, _ = fuelr("approve")
+
+    assert code == 0
+    assert out == (
+        "Mon 14 Dec · Example Kitchen\n"
+        " £14.95  Slow-cooked beef with mash\n"
+        "  £0.60    Served with: Steamed rice\n"
+        " £15.55  ordered and paid by your credit\n"
+    )
+
+
+def test_approve_does_not_order_when_feedr_no_longer_offers_a_proposed_option_choice(
+    fuelr, fake_feedr, db_path
+):
+    served_with, _ = fake_feedr.add_option_groups(beef(fake_feedr))
+    fuelr("propose")
+    del served_with["items"][0]
+
+    code, out, _ = fuelr("approve")
+
+    assert code == 0
+    assert out == BEEF_NOT_ORDERED_WITH_PROPOSED_OPTIONS
+    assert fake_feedr.sent("PlaceOrder") == []
+    assert [status for _, status, _ in saved_lunches(db_path)] == ["proposed"]
+
+
+def test_approve_does_not_order_when_a_proposed_option_choice_no_longer_fits_the_user(
+    fuelr, fake_feedr
+):
+    served_with, _ = fake_feedr.add_option_groups(beef(fake_feedr))
+    fuelr("propose")
+    # The user sets sesame as an allergen, and the vendor declares sesame for
+    # "Steamed rice".
+    fake_feedr.user["allergens"]["sesame"] = True
+    served_with["items"][0]["item"]["allergens"] = ["sesame"]
+
+    code, out, _ = fuelr("approve")
+
+    assert (code, out) == (0, BEEF_NOT_ORDERED_WITH_PROPOSED_OPTIONS)
+    assert fake_feedr.sent("PlaceOrder") == []
+
+
+def test_approve_does_not_order_when_an_option_group_now_needs_more_choices(
+    fuelr, fake_feedr
+):
+    served_with, _ = fake_feedr.add_option_groups(beef(fake_feedr))
+    fuelr("propose")
+    served_with["minQty"] = 2
+
+    code, out, _ = fuelr("approve")
+
+    assert (code, out) == (0, BEEF_NOT_ORDERED_WITH_PROPOSED_OPTIONS)
+    assert fake_feedr.sent("PlaceOrder") == []
+
+
 def test_approve_does_not_order_a_main_that_now_needs_an_option_choice(
     fuelr, fake_feedr
 ):
     fuelr("propose")
-    beef(fake_feedr)["liveMenuItem"]["options"] = [{"minQty": 1}]
+    fake_feedr.add_option_groups(beef(fake_feedr))
+
+    code, out, _ = fuelr("approve")
+
+    assert (code, out) == (0, BEEF_NOT_ORDERED_WITH_PROPOSED_OPTIONS)
+    assert fake_feedr.sent("PlaceOrder") == []
+
+
+def test_approve_does_not_order_a_lunch_that_now_costs_more_than_the_credit(
+    fuelr, fake_feedr
+):
+    fake_feedr.add_menu_item("sides", "Seasonal greens", 175)
+    water = fake_feedr.add_menu_item("drinks", "Sparkling water", 125)
+    fuelr("propose")
+    # The lunch cost £17.95 when fuelr proposed it. Each item still costs less
+    # than the credit of £18.00.
+    water["liveVariation"]["priceCustomerFacing"] = 135
 
     code, out, _ = fuelr("approve")
 
     assert code == 0
     assert out == not_ordered(
         "Mon 14 Dec",
-        "Slow-cooked beef with mash needs you to choose options, "
-        "which fuelr cannot do yet. Run `fuelr propose` for a new lunch proposal.",
+        "the lunch costs £18.05, which is more than your credit of £18.00. "
+        "Run `fuelr propose` for a new lunch proposal.",
+    )
+    assert fake_feedr.sent("PlaceOrder") == []
+
+
+def test_approve_counts_the_option_choices_in_the_price_of_the_lunch(fuelr, fake_feedr):
+    served_with, _ = fake_feedr.add_option_groups(beef(fake_feedr))
+    fuelr("propose")
+    fake_feedr.meal_service()["availableSubsidy"] = 15
+    served_with["items"][0]["price"] = 60
+
+    code, out, _ = fuelr("approve")
+
+    assert code == 0
+    assert out == not_ordered(
+        "Mon 14 Dec",
+        "the lunch costs £15.55, which is more than your credit of £15.00. "
+        "Run `fuelr propose` for a new lunch proposal.",
+    )
+    assert fake_feedr.sent("PlaceOrder") == []
+
+
+def test_approve_does_not_order_a_lunch_with_a_side_that_is_no_longer_on_the_menu(
+    fuelr, fake_feedr
+):
+    fake_feedr.add_menu_item("sides", "Seasonal greens", 175)
+    fuelr("propose")
+    fake_feedr.menu_items(category="sides").clear()
+
+    code, out, _ = fuelr("approve")
+
+    assert code == 0
+    assert out == not_ordered(
+        "Mon 14 Dec",
+        "Seasonal greens is no longer on the menu. "
+        "Run `fuelr propose` for a new lunch proposal.",
+    )
+    assert fake_feedr.sent("PlaceOrder") == []
+
+
+@pytest.mark.parametrize(
+    ("category", "name", "why_not"),
+    [
+        ("sides", "Seasonal greens", "Seasonal greens is not a Halal side"),
+        ("drinks", "Sparkling water", "Sparkling water is not a Halal drink"),
+    ],
+)
+def test_approve_does_not_order_a_side_or_a_drink_without_the_label_of_a_preference(
+    fuelr, fake_feedr, category, name, why_not
+):
+    fake_feedr.add_menu_item(category, name, 175)
+    fuelr("propose")
+    # The beef is halal. The vendor has put no dietary labels on the side and
+    # the drink.
+    fake_feedr.user["dietaryPreferences"]["halal"] = True
+
+    code, out, _ = fuelr("approve")
+
+    assert code == 0
+    assert out == not_ordered(
+        "Mon 14 Dec", f"{why_not}. Run `fuelr propose` for a new lunch proposal."
+    )
+    assert fake_feedr.sent("PlaceOrder") == []
+
+
+def test_approve_does_not_order_a_lunch_with_a_drink_that_has_sold_out(
+    fuelr, fake_feedr
+):
+    water = fake_feedr.add_menu_item("drinks", "Sparkling water", 125)
+    fuelr("propose")
+    water["quantityRemaining"] = 0
+
+    code, out, _ = fuelr("approve")
+
+    assert code == 0
+    assert out == not_ordered(
+        "Mon 14 Dec",
+        "Sparkling water is sold out. Run `fuelr propose` for a new lunch proposal.",
     )
     assert fake_feedr.sent("PlaceOrder") == []
 
@@ -682,7 +951,7 @@ def test_approve_prints_an_order_that_feedr_placed_before_a_later_request_fails(
 ):
     fake_feedr.add_lunch_day(TUESDAY, delivery_start="2026-12-15T12:00:00.000Z")
     fuelr("propose")
-    fake_feedr.mains[TUESDAY] = (500, {"errors": [{"message": "Internal error"}]})
+    fake_feedr.menus[TUESDAY] = (500, {"errors": [{"message": "Internal error"}]})
 
     code, out, err = fuelr("approve")
 

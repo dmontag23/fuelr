@@ -157,9 +157,10 @@ def _describe_lunch_proposal(lunch_proposal: picker.LunchProposal) -> str:
         )
         no_lunch = _style_text(f"No lunch proposed, because {reasons}.", _YELLOW)
         return f"{day}\n  {no_lunch}"
-    vendor_name = _style_text(lunch_proposal.picks[0].vendor_name, _CYAN)
+    vendor_name = _style_text(lunch_proposal.picks[0].item.vendor_name, _CYAN)
     lines = [f"{day} · {vendor_name}"]
-    lines.extend(_describe_pick(pick) for pick in lunch_proposal.picks)
+    for pick in lunch_proposal.picks:
+        lines.extend(_describe_pick(pick))
     total_pence = sum(pick.price_pence for pick in lunch_proposal.picks)
     total = _style_text(_right_align_price(total_pence), _BOLD_GREEN)
     credit = _style_text(
@@ -175,9 +176,10 @@ def _describe_ordered_lunch(lunch: core.OrderedLunch) -> str:
     The styles are the styles of a lunch proposal. An amount that Feedr charges
     to the user is yellow.
     """
-    vendor_name = _style_text(lunch.picks[0].vendor_name, _CYAN)
+    vendor_name = _style_text(lunch.picks[0].item.vendor_name, _CYAN)
     lines = [f"{_name_day(lunch.day)} · {vendor_name}"]
-    lines.extend(_describe_pick(pick) for pick in lunch.picks)
+    for pick in lunch.picks:
+        lines.extend(_describe_pick(pick))
     if lunch.cost is None:
         total_pence = sum(pick.price_pence for pick in lunch.picks)
         total = _style_text(_right_align_price(total_pence), _BOLD_GREEN)
@@ -225,40 +227,68 @@ def _describe_lunch_not_ordered(lunch: core.LunchNotOrdered) -> str:
             "Not ordered, because Feedr refused the order. "
             f"{lunch.error_returned_by_feedr}"
         )
-    elif lunch.pick_that_cannot_be_proposed is not None:
-        pick = lunch.pick_that_cannot_be_proposed
-        explanation = (
-            f"Not ordered, because {pick.name} "
-            f"{_explain_why_pick_cannot_be_proposed(pick)}. "
-            "Run `fuelr propose` for a new lunch proposal."
-        )
     else:
+        if lunch.pick_that_cannot_be_proposed is not None:
+            pick = lunch.pick_that_cannot_be_proposed
+            why_not = f"{pick.item.name} {_explain_why_pick_cannot_be_proposed(pick)}"
+        elif lunch.price_above_credit is not None:
+            price_above_credit = lunch.price_above_credit
+            why_not = (
+                f"the lunch costs {_to_pounds(price_above_credit.price_pence)}, "
+                "which is more than your credit of "
+                f"{_to_pounds(price_above_credit.credit_pence)}"
+            )
+        elif reason is core.ReasonLunchIsNotOrdered.PICK_IS_NOT_ON_MENU:
+            why_not = f"{lunch.name_of_pick} is no longer on the menu"
+        else:
+            why_not = (
+                f"{lunch.name_of_pick} can no longer be ordered "
+                "with the proposed options"
+            )
         explanation = (
-            f"Not ordered, because {lunch.name_of_pick_not_on_menu} "
-            "is no longer on the menu. Run `fuelr propose` for a new lunch proposal."
+            f"Not ordered, because {why_not}. "
+            "Run `fuelr propose` for a new lunch proposal."
         )
     return f"{_name_day(lunch.day)}\n  {_style_text(explanation, _YELLOW)}"
 
 
 def _explain_why_pick_cannot_be_proposed(pick: core.PickThatCannotBeProposed) -> str:
     """Explains in words why a pick can no longer be proposed, e.g. "is sold out"."""
-    if not pick.reasons.reasons_mains_are_left_out:
+    if not pick.reasons.reasons_items_are_left_out:
         required_dietary_labels = pick.reasons.required_dietary_labels
-        return f"is not a {_name_mains(required_dietary_labels, 'main')}"
-    # A pick is one main, and a main has one reason, so there is one explanation.
-    (explanation,) = _explain_reasons_mains_are_left_out(
+        # The value of a category is the word for one item of the category,
+        # e.g. "side".
+        category = pick.item.category.value
+        return f"is not a {_name_items(required_dietary_labels, category)}"
+    # A pick is one item, and an item has one reason, so there is one explanation.
+    (explanation,) = _explain_reasons_items_are_left_out(
         pick.reasons, pick.credit_pence
     )
     return explanation
 
 
-def _describe_pick(pick: feedr.Main) -> str:
-    """Describes one item of a lunch in a line of text."""
+def _describe_pick(pick: feedr.OrderItem) -> list[str]:
+    """Describes one item of a lunch in lines of text.
+
+    The first line has the item. Each option choice for the item has a line of
+    its own under the item, e.g. "Served with: Steamed rice".
+    """
     # Put the price before the name of the item, so that the prices form one
     # column. A price that came after the name could not be lined up, because
     # a vendor can put emoji in the name of an item, for example "Mango lassi 🥭",
     # and terminals do not agree on how wide an emoji is.
-    return f"{_right_align_price(pick.price_pence)}  {pick.name}"
+    lines = [f"{_right_align_price(pick.item.price_pence)}  {pick.item.name}"]
+    for choice in pick.option_choices:
+        # An option choice that adds to the price of the item has the amount in
+        # the price column, so that the prices in the column add up to the
+        # total. A free option choice leaves the price column empty.
+        price = (
+            _right_align_price(choice.price_pence)
+            if choice.price_pence
+            else " " * _PRICE_COLUMN_WIDTH
+        )
+        lines.append(f"{price}    {choice.group_name}: {choice.name}")
+    return lines
 
 
 def _name_day(day: date) -> str:
@@ -267,70 +297,75 @@ def _name_day(day: date) -> str:
 
 
 def _explain_reasons_for_no_main(
-    reasons_for_no_main: picker.ReasonsForNoMain, credit_pence: int
+    reasons_for_no_main: picker.ReasonsItemsAreLeftOut, credit_pence: int
 ) -> str:
     """Explains in words why fuelr proposes no main for a day."""
     required_dietary_labels = reasons_for_no_main.required_dietary_labels
-    if not reasons_for_no_main.reasons_mains_are_left_out:
-        return f"the menu has no {_name_mains(required_dietary_labels, 'mains')}"
-    reasons_in_words = _explain_reasons_mains_are_left_out(
+    if not reasons_for_no_main.reasons_items_are_left_out:
+        return f"the menu has no {_name_items(required_dietary_labels, 'mains')}"
+    reasons_in_words = _explain_reasons_items_are_left_out(
         reasons_for_no_main, credit_pence
     )
     return (
-        f"every {_name_mains(required_dietary_labels, 'main')} "
+        f"every {_name_items(required_dietary_labels, 'main')} "
         f"{_join_in_words(reasons_in_words, 'or')}"
     )
 
 
-def _explain_reasons_mains_are_left_out(
-    reasons_for_no_main: picker.ReasonsForNoMain, credit_pence: int
+def _explain_reasons_items_are_left_out(
+    reasons_items_are_left_out: picker.ReasonsItemsAreLeftOut, credit_pence: int
 ) -> list[str]:
-    """Explains in words each reason that a main is left out, e.g. "is sold out".
+    """Explains in words each reason that an item is left out, e.g. "is sold out".
 
-    The explanations are in the order in which the picker checks a main.
+    The explanations are in the order in which the picker checks an item.
     """
     # A reason has one explanation, except `CONTAINS_ALLERGEN_OF_USER`, which has
-    # one explanation for each set of the user's allergens that a main contains,
+    # one explanation for each set of the user's allergens that an item contains,
     # e.g. "contains milk" and "contains milk and sesame". One explanation for
-    # the allergens of all the mains together, e.g. "contains milk or sesame",
-    # would not say whether a main contains milk, sesame, or milk and sesame.
+    # the allergens of all the items together, e.g. "contains milk or sesame",
+    # would not say whether an item contains milk, sesame, or milk and sesame.
     explanations = {
-        picker.ReasonMainIsLeftOut.SOLD_OUT: ["is sold out"],
+        picker.ReasonItemIsLeftOut.SOLD_OUT: ["is sold out"],
         # The sets of allergens are sorted by the number of allergens and then
         # by the names of the allergens, e.g. "contains milk", "contains sesame",
         # and then "contains milk and sesame". The sets of allergens have no
         # order, so without the sort `propose` could print the explanations in
         # a different order on each run.
-        picker.ReasonMainIsLeftOut.CONTAINS_ALLERGEN_OF_USER: [
+        picker.ReasonItemIsLeftOut.CONTAINS_ALLERGEN_OF_USER: [
             f"contains {_name_allergens(allergens)}"
             for allergens in sorted(
-                reasons_for_no_main.allergens_of_user_in_each_main,
+                reasons_items_are_left_out.allergens_of_user_in_each_item,
                 key=lambda allergens: (len(allergens), _name_allergens(allergens)),
             )
         ],
-        picker.ReasonMainIsLeftOut.HAS_NO_ALLERGEN_DATA: [
+        picker.ReasonItemIsLeftOut.HAS_NO_ALLERGEN_DATA: [
             "has no allergen information"
         ],
-        picker.ReasonMainIsLeftOut.HAS_ALLERGEN_NAME_UNKNOWN_TO_FUELR: [
+        picker.ReasonItemIsLeftOut.HAS_ALLERGEN_NAME_UNKNOWN_TO_FUELR: [
             "lists an allergen under a name that fuelr does not know"
         ],
-        picker.ReasonMainIsLeftOut.COSTS_MORE_THAN_CREDIT: [
+        picker.ReasonItemIsLeftOut.COSTS_MORE_THAN_CREDIT: [
             f"costs more than your credit of {_to_pounds(credit_pence)}"
         ],
-        picker.ReasonMainIsLeftOut.NEEDS_OPTION_CHOICE: [
-            "needs you to choose options, which fuelr cannot do yet"
+        # A required option is an option group from which Feedr makes the user
+        # take a choice, e.g. "Served with". A choice fits the user's Feedr
+        # profile when the choice passes the allergen filter and the dietary
+        # filter, which use the allergens and the dietary preferences that the
+        # user has set in their Feedr profile.
+        picker.ReasonItemIsLeftOut.HAS_REQUIRED_OPTION_WITHOUT_FITTING_CHOICE: [
+            "has a required option with no choice that fits your Feedr profile"
         ],
     }
     return [
         explanation
-        for reason in picker.ReasonMainIsLeftOut
-        if reason in reasons_for_no_main.reasons_mains_are_left_out
+        for reason in picker.ReasonItemIsLeftOut
+        if reason in reasons_items_are_left_out.reasons_items_are_left_out
         for explanation in explanations[reason]
     ]
 
 
-def _name_mains(required_dietary_labels: frozenset[str], noun: str) -> str:
-    """Names the mains that have the dietary labels, e.g. "Kosher mains"."""
+def _name_items(required_dietary_labels: frozenset[str], noun: str) -> str:
+    """Names the items that have the dietary labels, e.g. "Kosher mains"."""
     # The names are the names that Feedr's profile page gives to the dietary
     # preferences.
     names = {

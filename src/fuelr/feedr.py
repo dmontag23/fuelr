@@ -4,6 +4,7 @@ Feedr has no public API. These are the requests made by its own web app,
 taken from a browser recording.
 """
 
+import enum
 import json
 import time
 import urllib.parse
@@ -83,12 +84,19 @@ query DeliverySlots($meal: Meal!, $date: DateTime!) {
 }
 """
 
-_MAINS_QUERY = """
-query Mains(
+# Feedr lists the mains, the sides, and the drinks of a menu in three lists.
+# One request can ask for `menuItems` three times only under three names, so
+# the query names the three lists `mains`, `sides`, and `drinks`, as Feedr's web
+# app does. The fragment `MenuItemFields` lists the fields of an item once for
+# the three lists.
+_MENU_QUERY = """
+query Menu(
   $meal: Meal!
   $date: DateTime!
   $timeslotStart: DateTime!
   $mainsFilters: CCMenuItemFilters!
+  $sidesFilters: CCMenuItemFilters!
+  $drinksFilters: CCMenuItemFilters!
   $vendorFilters: CCVendorMenusQueryInput
 ) {
   me {
@@ -99,31 +107,69 @@ query Mains(
           ordersAreOpen
           vendorMenus(input: $vendorFilters) {
             vendor {
+              id
               companyName
               currency
             }
-            menuItems(limit: 200, filters: $mainsFilters) {
+            mains: menuItems(limit: 200, filters: $mainsFilters) {
               items {
-                id
-                submenuId
-                vendorLocationId
-                quantityRemaining
-                liveVariation {
-                  _id
-                  priceCustomerFacing
-                }
-                liveMenuItem {
-                  _id
-                  name
-                  isActive
-                  dietaries
-                  allergens
-                  options {
-                    minQty
-                  }
-                }
+                ...MenuItemFields
               }
             }
+            sides: menuItems(limit: 200, filters: $sidesFilters) {
+              items {
+                ...MenuItemFields
+              }
+            }
+            drinks: menuItems(limit: 200, filters: $drinksFilters) {
+              items {
+                ...MenuItemFields
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+fragment MenuItemFields on CCMenuItem {
+  id
+  submenuId
+  vendorLocationId
+  quantityRemaining
+  liveVariation {
+    _id
+    priceCustomerFacing
+  }
+  liveMenuItem {
+    _id
+    name
+    isActive
+    dietaries
+    allergens
+    options {
+      minQty
+    }
+  }
+}
+"""
+
+_OPTION_GROUPS_QUERY = """
+query OptionGroups($vendorId: ID!, $itemId: ID!) {
+  vendor(id: $vendorId) {
+    liveMenuItem(id: $itemId) {
+      options {
+        _id
+        name
+        minQty
+        items {
+          _id
+          price
+          item {
+            name
+            dietaries
+            allergens
           }
         }
       }
@@ -254,25 +300,48 @@ class CanteenUser:
     lunch_days: list[LunchDay]
 
 
+class ItemCategory(enum.Enum):
+    """The three categories in which Feedr lists the items of a menu.
+
+    The value of a category is the name that Feedr's menu request gives to the
+    category.
+    """
+
+    MAIN = "main"
+    SIDE = "side"
+    DRINK = "drink"
+
+
+# The name under which the menu query asks for the items of each category. The
+# names are the names that Feedr's web app uses.
+_MENU_LIST_NAMES = {
+    ItemCategory.MAIN: "mains",
+    ItemCategory.SIDE: "sides",
+    ItemCategory.DRINK: "drinks",
+}
+
+
 @dataclass(frozen=True)
-class Main:
-    """One main on the menu of a lunch day."""
+class MenuItem:
+    """One main, side, or drink on the menu of a lunch day."""
 
     item_id: str
+    category: ItemCategory
     name: str
     vendor_name: str
+    # The price of the item without option choices.
     price_pence: int
-    # The allergens that the vendor declares for the main. None means that the
-    # vendor entered nothing, so the allergens of the main are not known.
+    # The allergens that the vendor declares for the item. None means that the
+    # vendor entered nothing, so the allergens of the item are not known.
     allergens: frozenset[str] | None
-    # The dietary labels that the vendor has put on the main, e.g. "vegetarian".
+    # The dietary labels that the vendor has put on the item, e.g. "vegetarian".
     dietary_labels: frozenset[str]
     # Whether Feedr makes the user choose an option, such as a base or a
-    # sauce, before the user can order the main.
+    # sauce, before the user can order the item.
     needs_option_choice: bool
-    # Whether the vendor has none of the main left for the day.
+    # Whether the vendor has none of the item left for the day.
     is_sold_out: bool
-    # The four ids with which Feedr's order request names the main, and the
+    # The four ids with which Feedr's order request names the item, and the
     # currency of the vendor's prices, e.g. "GBP", which Feedr's order request
     # names as the currency of the payment.
     core_id: str
@@ -280,6 +349,59 @@ class Main:
     submenu_id: str
     vendor_location_id: str
     currency: str
+    # The id of the vendor. Feedr's request for the option groups of an item
+    # names the vendor and the item.
+    vendor_id: str
+
+
+@dataclass(frozen=True)
+class OptionChoice:
+    """One choice in an option group of a menu item.
+
+    "Steamed rice", for example, is a choice in the option group "Served with".
+    """
+
+    # The id of the option group and the id of the choice, with which Feedr's
+    # order request names the choice.
+    group_id: str
+    choice_id: str
+    group_name: str
+    name: str
+    # What the choice adds to the price of the menu item. 0 for a free choice.
+    price_pence: int
+    # The allergens that the vendor declares for the choice. None means that
+    # the vendor entered nothing, so the allergens of the choice are not known.
+    allergens: frozenset[str] | None
+    # The dietary labels that the vendor has put on the choice.
+    dietary_labels: frozenset[str]
+
+
+@dataclass(frozen=True)
+class OptionGroup:
+    """One group of choices that Feedr offers with a menu item."""
+
+    group_id: str
+    # How many choices Feedr makes the user take from the option group before
+    # the user can order the menu item. 0 for an option group that the user can
+    # leave empty.
+    number_of_required_choices: int
+    # The choices in the order in which Feedr lists the choices.
+    choices: list[OptionChoice]
+
+
+@dataclass(frozen=True)
+class OrderItem:
+    """One item of an order: a menu item with the option choices for the item."""
+
+    item: MenuItem
+    option_choices: list[OptionChoice]
+
+    @property
+    def price_pence(self) -> int:
+        """The price of the menu item with the option choices."""
+        return self.item.price_pence + sum(
+            choice.price_pence for choice in self.option_choices
+        )
 
 
 @dataclass(frozen=True)
@@ -296,10 +418,10 @@ class DayMenu:
     orders_are_open: bool
     # The credit that the user has left for the day.
     credit_pence: int
-    # The mains that Feedr lists as active. A main that is sold out is in the
-    # list, because `propose` tells the user how many mains are sold out when
-    # fuelr proposes nothing for a day.
-    mains: list[Main]
+    # The mains, the sides, and the drinks that Feedr lists as active, in that
+    # order. An item that is sold out is in the list, because `propose` tells
+    # the user that mains are sold out when fuelr proposes nothing for a day.
+    items: list[MenuItem]
 
 
 @dataclass(frozen=True)
@@ -424,7 +546,7 @@ def canteen_user(http: httpx.Client, session: Session) -> CanteenUser:
 def day_menu(
     http: httpx.Client, session: Session, lunch_day: LunchDay
 ) -> DayMenu | None:
-    """Reads the credit and the mains for one lunch day.
+    """Reads the credit, the mains, the sides, and the drinks for one lunch day.
 
     Returns None when Feedr has no delivery slot for the day.
     """
@@ -443,21 +565,20 @@ def day_menu(
         menu = _call_graphql(
             http,
             session,
-            "Mains",
-            _MAINS_QUERY,
-            # Apart from asking for mains only, these are the filters that
-            # Feedr's web app sends. The filters are empty, so Feedr returns
-            # every main, and fuelr applies the user's allergens and dietary
-            # preferences itself.
+            "Menu",
+            _MENU_QUERY,
+            # These are the filters that Feedr's web app sends. The filters
+            # are empty, so Feedr returns every main, side, and drink, and fuelr
+            # applies the user's allergens and dietary preferences itself.
             day
+            | {"timeslotStart": delivery_start, "vendorFilters": {}}
             | {
-                "timeslotStart": delivery_start,
-                "mainsFilters": {
-                    "menuItemType": ["main"],
+                f"{list_name}Filters": {
+                    "menuItemType": [category.value],
                     "dietaries": [],
                     "allergens": [],
-                },
-                "vendorFilters": {},
+                }
+                for category, list_name in _MENU_LIST_NAMES.items()
             },
         )
         service = _find_meal_service(menu)
@@ -471,10 +592,11 @@ def day_menu(
             orders_are_open=slot["ordersAreOpen"],
             # Feedr gives the credit in pounds and the prices in pence.
             credit_pence=round(service["availableSubsidy"] * 100),
-            mains=[
-                _to_main(item, vendor_menu["vendor"])
+            items=[
+                _to_menu_item(item, category, vendor_menu["vendor"])
                 for vendor_menu in slot["vendorMenus"]
-                for item in vendor_menu["menuItems"]["items"]
+                for category, list_name in _MENU_LIST_NAMES.items()
+                for item in vendor_menu[list_name]["items"]
                 if item["liveMenuItem"]["isActive"]
             ],
         )
@@ -482,10 +604,45 @@ def day_menu(
         raise _unreadable_response() from error
 
 
+def option_groups(
+    http: httpx.Client, session: Session, item: MenuItem
+) -> list[OptionGroup]:
+    """Reads the option groups of a menu item, with the choices of each group."""
+    data = _call_graphql(
+        http,
+        session,
+        "OptionGroups",
+        _OPTION_GROUPS_QUERY,
+        {"vendorId": item.vendor_id, "itemId": item.core_id},
+    )
+    try:
+        return [
+            OptionGroup(
+                group_id=group["_id"],
+                number_of_required_choices=group["minQty"] or 0,
+                choices=[
+                    OptionChoice(
+                        group_id=group["_id"],
+                        choice_id=choice["_id"],
+                        group_name=group["name"],
+                        name=choice["item"]["name"],
+                        price_pence=choice["price"] or 0,
+                        allergens=_to_allergens(choice["item"]["allergens"]),
+                        dietary_labels=frozenset(choice["item"]["dietaries"] or []),
+                    )
+                    for choice in group["items"]
+                ],
+            )
+            for group in data["vendor"]["liveMenuItem"]["options"]
+        ]
+    except (KeyError, TypeError) as error:
+        raise _unreadable_response() from error
+
+
 def place_order(
-    http: httpx.Client, session: Session, menu: DayMenu, mains: list[Main]
+    http: httpx.Client, session: Session, menu: DayMenu, order_items: list[OrderItem]
 ) -> OrderCost | None:
-    """Places one order for the mains and waits until Feedr has placed the order.
+    """Places one order for the items and waits until Feedr has placed the order.
 
     Returns what the order cost. Returns None when Feedr placed the order and
     fuelr could not read what the order cost. Raises `OrderNotPlaced` when Feedr
@@ -499,18 +656,26 @@ def place_order(
         "date": menu.lunch_day.date.replace(".000Z", "Z"),
         "meal": "lunch",
         "timeslotStart": menu.timeslot_start,
-        "paymentCurrency": mains[0].currency,
+        "paymentCurrency": order_items[0].item.currency,
         "items": [
             {
-                "coreId": main.core_id,
-                "variationId": main.variation_id,
+                "coreId": order_item.item.core_id,
+                "variationId": order_item.item.variation_id,
                 "quantity": 1,
-                "submenuId": main.submenu_id,
-                "vendorLocationId": main.vendor_location_id,
-                # `approve` orders only mains that need no option choice.
-                "options": [],
+                "submenuId": order_item.item.submenu_id,
+                "vendorLocationId": order_item.item.vendor_location_id,
+                "options": [
+                    {
+                        "optionCategoryId": choice.group_id,
+                        "optionItemId": choice.choice_id,
+                        # Feedr's web app sends every option choice with a
+                        # quantity of 1.
+                        "quantity": 1,
+                    }
+                    for choice in order_item.option_choices
+                ],
             }
-            for main in mains
+            for order_item in order_items
         ],
         # Feedr's web app sends "WEB", which is the only value in the browser
         # recording. The other values that Feedr accepts are not known.
@@ -628,19 +793,15 @@ def _find_meal_service(data: dict) -> dict | None:
     return (data["me"]["ccMenu"] or {}).get("mealServiceData")
 
 
-def _to_main(item: dict, vendor: dict) -> Main:
-    declared_allergens = item["liveMenuItem"]["allergens"]
+def _to_menu_item(item: dict, category: ItemCategory, vendor: dict) -> MenuItem:
     quantity_remaining = item["quantityRemaining"]
-    return Main(
+    return MenuItem(
         item_id=item["id"],
+        category=category,
         name=item["liveMenuItem"]["name"],
         vendor_name=vendor["companyName"],
         price_pence=item["liveVariation"]["priceCustomerFacing"],
-        # A vendor that declares no allergens enters ["none"]. An empty list
-        # means that the vendor entered nothing.
-        allergens=(
-            frozenset(declared_allergens) - {"none"} if declared_allergens else None
-        ),
+        allergens=_to_allergens(item["liveMenuItem"]["allergens"]),
         dietary_labels=frozenset(item["liveMenuItem"]["dietaries"] or []),
         # Feedr makes the user choose from an option group when the option
         # group has a minimum quantity of 1 or more.
@@ -648,7 +809,7 @@ def _to_main(item: dict, vendor: dict) -> Main:
             (option["minQty"] or 0) >= 1
             for option in item["liveMenuItem"]["options"] or []
         ),
-        # A main for which Feedr gives no quantity is treated as in stock,
+        # An item for which Feedr gives no quantity is treated as in stock,
         # because the browser recording does not show what Feedr sends for a
         # vendor that sets no limit.
         is_sold_out=quantity_remaining is not None and quantity_remaining <= 0,
@@ -657,7 +818,20 @@ def _to_main(item: dict, vendor: dict) -> Main:
         submenu_id=item["submenuId"],
         vendor_location_id=item["vendorLocationId"],
         currency=vendor["currency"],
+        vendor_id=vendor["id"],
     )
+
+
+def _to_allergens(declared_allergens: list[str] | None) -> frozenset[str] | None:
+    """Reads the allergens that a vendor declares for an item or for a choice.
+
+    Returns None when the vendor entered nothing.
+    """
+    # A vendor that declares no allergens enters ["none"]. An empty list means
+    # that the vendor entered nothing.
+    if not declared_allergens:
+        return None
+    return frozenset(declared_allergens) - {"none"}
 
 
 def _unreadable_response() -> FeedrError:

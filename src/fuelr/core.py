@@ -9,6 +9,7 @@ from collections.abc import Collection, Iterator
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import date
+from functools import partial
 
 import httpx
 
@@ -22,6 +23,8 @@ class ReasonLunchIsNotOrdered(enum.Enum):
     ORDERING_IS_CLOSED = enum.auto()
     PICK_IS_NOT_ON_MENU = enum.auto()
     PICK_CANNOT_BE_PROPOSED = enum.auto()
+    PICK_CANNOT_BE_ORDERED_WITH_PROPOSED_OPTIONS = enum.auto()
+    LUNCH_COSTS_MORE_THAN_CREDIT = enum.auto()
     FEEDR_DID_NOT_PLACE_ORDER = enum.auto()
     FEEDR_DID_NOT_CONFIRM_ORDER = enum.auto()
 
@@ -32,7 +35,7 @@ class OrderedLunch:
 
     day: date
     # The items that Feedr ordered, with the prices at the time of the order.
-    picks: list[feedr.Main]
+    picks: list[feedr.OrderItem]
     # What Feedr charged for the order. None when Feedr placed the order and
     # fuelr could not read what the order cost.
     cost: feedr.OrderCost | None
@@ -42,10 +45,18 @@ class OrderedLunch:
 class PickThatCannotBeProposed:
     """A pick of a proposed lunch that `propose` would no longer propose."""
 
-    name: str
-    reasons: picker.ReasonsForNoMain
+    item: feedr.MenuItem
+    reasons: picker.ReasonsItemsAreLeftOut
     # The credit of the day, which the explanation "costs more than your
     # credit" needs.
+    credit_pence: int
+
+
+@dataclass(frozen=True)
+class PriceAboveCredit:
+    """The price of a proposed lunch that costs more than the credit of the day."""
+
+    price_pence: int
     credit_pence: int
 
 
@@ -55,11 +66,14 @@ class LunchNotOrdered:
 
     day: date
     reason: ReasonLunchIsNotOrdered
-    # The name of the pick that is no longer on the menu of the day. None
-    # unless the reason is `PICK_IS_NOT_ON_MENU`.
-    name_of_pick_not_on_menu: str | None = None
+    # The name of the pick that kept the lunch from being ordered. None unless
+    # the reason is `PICK_IS_NOT_ON_MENU` or
+    # `PICK_CANNOT_BE_ORDERED_WITH_PROPOSED_OPTIONS`.
+    name_of_pick: str | None = None
     # None unless the reason is `PICK_CANNOT_BE_PROPOSED`.
     pick_that_cannot_be_proposed: PickThatCannotBeProposed | None = None
+    # None unless the reason is `LUNCH_COSTS_MORE_THAN_CREDIT`.
+    price_above_credit: PriceAboveCredit | None = None
     # The error that Feedr returned for the order. None unless the reason is
     # `FEEDR_DID_NOT_PLACE_ORDER`.
     error_returned_by_feedr: str | None = None
@@ -74,7 +88,7 @@ class NoLunchProposalForDay(Exception):
 
 
 def propose_lunches() -> list[picker.LunchProposal]:
-    """Proposes a main for each lunch day that is open and has no order yet.
+    """Proposes a lunch for each lunch day that is open and has no order yet.
 
     Saves the lunch proposals and returns the lunch proposals in the order of
     the days.
@@ -89,7 +103,11 @@ def propose_lunches() -> list[picker.LunchProposal]:
             menu = feedr.day_menu(http, session, lunch_day)
             if menu is None or not menu.orders_are_open:
                 continue
-            lunch_proposals.append(picker.propose_lunch(menu, user))
+            lunch_proposals.append(
+                picker.propose_lunch(
+                    menu, user, partial(feedr.option_groups, http, session)
+                )
+            )
     with closing(store.connect()) as db:
         store.save_lunch_proposals(
             db,
@@ -181,35 +199,56 @@ def _approve_lunch_proposal(
     # Read the menu of the day again, because the menu, the user's Feedr
     # profile, and the credit can all change between the proposal and the
     # order. Every pick has to pass the checks of `propose` again with what
-    # Feedr says now, so that `approve` never orders a main that `propose`
+    # Feedr says now, so that `approve` never orders an item that `propose`
     # would no longer propose, such as a main that has since sold out.
     menu = feedr.day_menu(http, session, lunch_day)
     if menu is None or not menu.orders_are_open:
         return LunchNotOrdered(day, ReasonLunchIsNotOrdered.ORDERING_IS_CLOSED)
-    mains_by_item_id = {main.item_id: main for main in menu.mains}
-    mains = []
+    items_by_item_id = {item.item_id: item for item in menu.items}
+    order_items = []
     for pick in lunch_proposal.picks:
-        main = mains_by_item_id.get(pick.item_id)
-        if main is None:
+        item = items_by_item_id.get(pick.item_id)
+        if item is None:
             return LunchNotOrdered(
-                day,
-                ReasonLunchIsNotOrdered.PICK_IS_NOT_ON_MENU,
-                name_of_pick_not_on_menu=pick.name,
+                day, ReasonLunchIsNotOrdered.PICK_IS_NOT_ON_MENU, name_of_pick=pick.name
             )
-        reasons = picker.find_reasons_main_cannot_be_proposed(
-            main, user, menu.credit_pence
+        reasons = picker.find_reasons_item_cannot_be_proposed(
+            item, user, menu.credit_pence
         )
         if reasons is not None:
             return LunchNotOrdered(
                 day,
                 ReasonLunchIsNotOrdered.PICK_CANNOT_BE_PROPOSED,
                 pick_that_cannot_be_proposed=PickThatCannotBeProposed(
-                    main.name, reasons, menu.credit_pence
+                    item, reasons, menu.credit_pence
                 ),
             )
-        mains.append(main)
+        option_choices = picker.find_proposed_option_choices(
+            item,
+            [(choice.group_id, choice.choice_id) for choice in pick.option_choices],
+            user,
+            partial(feedr.option_groups, http, session),
+        )
+        if option_choices is None:
+            return LunchNotOrdered(
+                day,
+                ReasonLunchIsNotOrdered.PICK_CANNOT_BE_ORDERED_WITH_PROPOSED_OPTIONS,
+                name_of_pick=item.name,
+            )
+        order_items.append(feedr.OrderItem(item, option_choices))
+    # An order above the credit is charged to the user. Each pick costs no
+    # more than the credit, but the picks can together cost more than the
+    # credit, because a price or the credit can change between the proposal and
+    # the order.
+    price_pence = sum(order_item.price_pence for order_item in order_items)
+    if price_pence > menu.credit_pence:
+        return LunchNotOrdered(
+            day,
+            ReasonLunchIsNotOrdered.LUNCH_COSTS_MORE_THAN_CREDIT,
+            price_above_credit=PriceAboveCredit(price_pence, menu.credit_pence),
+        )
     try:
-        cost = feedr.place_order(http, session, menu, mains)
+        cost = feedr.place_order(http, session, menu, order_items)
     except feedr.OrderNotConfirmed:
         return LunchNotOrdered(day, ReasonLunchIsNotOrdered.FEEDR_DID_NOT_CONFIRM_ORDER)
     except feedr.OrderNotPlaced as error:
@@ -219,7 +258,7 @@ def _approve_lunch_proposal(
             error_returned_by_feedr=str(error),
         )
     store.mark_lunch_proposal_as_ordered(db, user.user_id, day)
-    return OrderedLunch(day, mains, cost)
+    return OrderedLunch(day, order_items, cost)
 
 
 def _renew_saved_session(http: httpx.Client) -> feedr.Session:

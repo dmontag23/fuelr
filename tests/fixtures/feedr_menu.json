@@ -10,10 +10,11 @@
               "vendorMenus": [
                 {
                   "vendor": {
+                    "id": "2001",
                     "companyName": "Example Kitchen",
                     "currency": "GBP"
                   },
-                  "menuItems": {
+                  "mains": {
                     "items": [
                       {
                         "id": "menu-item-chicken",
@@ -74,6 +75,12 @@
                         }
                       }
                     ]
+                  },
+                  "sides": {
+                    "items": []
+                  },
+                  "drinks": {
+                    "items": []
                   }
                 }
               ]
