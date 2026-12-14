@@ -1,0 +1,812 @@
+"""`fuelr propose`, run end to end against fake Cognito, Feedr, and Keychain
+dependencies.
+"""
+
+import json
+import sqlite3
+import sys
+from collections.abc import Callable
+from pathlib import Path
+
+import keyring.errors
+import pytest
+
+from fuelr import cli
+
+# The lunch day in the fixtures, and the day after it, as Feedr names the days.
+MONDAY = "2026-12-14T00:00:00.000Z"
+TUESDAY = "2026-12-15T00:00:00.000Z"
+SAVED_TOKEN = ("fuelr", "feedr-refresh-token")
+
+# What `propose` prints for the lunch day in the fixtures. The beef is the most
+# expensive of the three mains, and the credit of £18.00 covers the beef. A test
+# reads the output through pytest, which is not a terminal, so the output has
+# no styles.
+BEEF_ON_MONDAY = (
+    "Mon 14 Dec · Example Kitchen\n"
+    " £14.95  Slow-cooked beef with mash\n"
+    " £14.95  of your £18.00 credit\n"
+)
+CHICKEN_ON_MONDAY = (
+    "Mon 14 Dec · Example Kitchen\n"
+    " £11.95  Roast chicken with rice and greens\n"
+    " £11.95  of your £18.00 credit\n"
+)
+SALAD_ON_MONDAY = (
+    "Mon 14 Dec · Example Kitchen\n"
+    "  £8.95  Roast squash and lentil salad\n"
+    "  £8.95  of your £18.00 credit\n"
+)
+NOTHING_TO_PROPOSE = (
+    "There is nothing to propose. No lunch day is open for ordering, "
+    "or every open lunch day already has an order.\n"
+)
+
+
+@pytest.fixture
+def propose(
+    capsys, fake_feedr, keychain, db_path
+) -> Callable[[], tuple[int, str, str]]:
+    """Runs `fuelr propose` for a user who has signed in.
+
+    Returns (exit code, stdout, stderr).
+    """
+    keychain[SAVED_TOKEN] = "refresh-token-1"
+
+    def run() -> tuple[int, str, str]:
+        code = cli.main(["propose"])
+        captured = capsys.readouterr()
+        return code, captured.out, captured.err
+
+    return run
+
+
+def lunch_proposals(db_path: Path) -> list[tuple]:
+    """The saved lunch proposals, with the picks read from JSON."""
+    db = sqlite3.connect(db_path)
+    try:
+        return [
+            (user_id, date, credit_pence, json.loads(picks))
+            for user_id, date, credit_pence, picks in db.execute(
+                "SELECT * FROM lunch_proposals ORDER BY date"
+            )
+        ]
+    finally:
+        db.close()
+
+
+def chicken(fake_feedr) -> dict:
+    return fake_feedr.menu_items()[0]
+
+
+def beef(fake_feedr) -> dict:
+    return fake_feedr.menu_items()[1]
+
+
+def salad(fake_feedr) -> dict:
+    return fake_feedr.menu_items()[2]
+
+
+def test_propose_picks_the_main_that_uses_the_most_credit(propose, db_path):
+    code, out, err = propose()
+
+    assert (code, out, err) == (0, BEEF_ON_MONDAY, "")
+    assert lunch_proposals(db_path) == [
+        (
+            "10001",
+            "2026-12-14",
+            1800,
+            [
+                {
+                    "item_id": "menu-item-beef",
+                    "name": "Slow-cooked beef with mash",
+                    "vendor_name": "Example Kitchen",
+                    "price_pence": 1495,
+                }
+            ],
+        )
+    ]
+
+
+def test_propose_sends_the_requests_feedr_expects(propose, fake_feedr):
+    propose()
+
+    assert fake_feedr.sent("InitiateAuth") == []
+    (renewal,) = fake_feedr.sent("GetTokensFromRefreshToken")
+    assert json.loads(renewal.content)["RefreshToken"] == "refresh-token-1"
+
+    (lunch_days,) = fake_feedr.sent("LunchDays")
+    assert lunch_days.headers["Cookie"] == (
+        "cognitoIdTokenProd=id-token-renewed; "
+        "cognitoAccessTokenProd=access-token-renewed"
+    )
+    query = json.loads(lunch_days.content)["query"]
+    assert "allergens { celery cereals crustaceans eggs fish lupin milk" in query
+    assert "dietaryPreferences { vegan vegetarian halal kosher refinedSugar }" in query
+    assert "upcomingCcMenus { date lunch { menuIsPublished" in query
+
+    (delivery_slots,) = fake_feedr.sent("DeliverySlots")
+    assert json.loads(delivery_slots.content)["variables"] == {
+        "meal": "lunch",
+        "date": MONDAY,
+    }
+
+    (mains,) = fake_feedr.sent("Mains")
+    assert json.loads(mains.content)["variables"] == {
+        "meal": "lunch",
+        "date": MONDAY,
+        "timeslotStart": "2026-12-14T12:00:00.000Z",
+        "mainsFilters": {"menuItemType": ["main"], "dietaries": [], "allergens": []},
+        "vendorFilters": {},
+    }
+    assert "liveMenuItem { name isActive dietaries allergens" in " ".join(
+        json.loads(mains.content)["query"].split()
+    )
+
+    assert all(
+        r.headers["User-Agent"].startswith("fuelr/") for r in fake_feedr.requests
+    )
+
+
+def test_propose_makes_a_lunch_proposal_for_each_open_lunch_day(
+    propose, fake_feedr, db_path
+):
+    fake_feedr.add_lunch_day(TUESDAY, delivery_start="2026-12-15T12:00:00.000Z")
+    fake_feedr.meal_service(TUESDAY)["availableSubsidy"] = 9.5
+
+    code, out, _ = propose()
+
+    assert code == 0
+    assert out == (
+        BEEF_ON_MONDAY + "\n"
+        "Tue 15 Dec · Example Kitchen\n"
+        "  £8.95  Roast squash and lentil salad\n"
+        "  £8.95  of your £9.50 credit\n"
+    )
+    assert [(date, credit) for _, date, credit, _ in lunch_proposals(db_path)] == [
+        ("2026-12-14", 1800),
+        ("2026-12-15", 950),
+    ]
+
+
+def test_propose_styles_its_output_for_a_terminal(propose, fake_feedr, monkeypatch):
+    # The credit of the second lunch day covers no main, so the output has one
+    # lunch proposal and one day with no lunch.
+    fake_feedr.add_lunch_day(TUESDAY, delivery_start="2026-12-15T12:00:00.000Z")
+    fake_feedr.meal_service(TUESDAY)["availableSubsidy"] = 1.55
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+    monkeypatch.delenv("NO_COLOR", raising=False)
+
+    code, out, _ = propose()
+
+    bold, bold_green, green = "\x1b[1m", "\x1b[1;32m", "\x1b[32m"
+    yellow, cyan, end = "\x1b[33m", "\x1b[36m", "\x1b[0m"
+    assert code == 0
+    assert out == (
+        f"{bold}Mon 14 Dec{end} · {cyan}Example Kitchen{end}\n"
+        " £14.95  Slow-cooked beef with mash\n"
+        f"{bold_green} £14.95{end}  {green}of your £18.00 credit{end}\n"
+        "\n"
+        f"{bold}Tue 15 Dec{end}\n"
+        f"  {yellow}No lunch proposed, "
+        f"because every main costs more than your credit of £1.55.{end}\n"
+    )
+
+
+def test_propose_prints_plain_text_in_a_terminal_for_a_user_who_set_no_color(
+    propose, monkeypatch
+):
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+    monkeypatch.setenv("NO_COLOR", "1")
+
+    code, out, _ = propose()
+
+    assert (code, out) == (0, BEEF_ON_MONDAY)
+
+
+def test_a_main_with_one_of_the_users_allergens_is_left_out(propose, fake_feedr):
+    fake_feedr.user["allergens"]["mustard"] = True
+
+    code, out, _ = propose()
+
+    assert (code, out) == (0, CHICKEN_ON_MONDAY)
+
+
+def test_a_main_with_no_allergen_data_is_left_out_for_a_user_with_allergens(
+    propose, fake_feedr
+):
+    fake_feedr.user["allergens"]["fish"] = True
+    beef(fake_feedr)["liveMenuItem"]["allergens"] = []
+
+    code, out, _ = propose()
+
+    assert (code, out) == (0, CHICKEN_ON_MONDAY)
+
+
+def test_a_main_with_an_unknown_allergen_name_is_left_out_for_a_user_with_allergens(
+    propose, fake_feedr
+):
+    fake_feedr.user["allergens"]["fish"] = True
+    beef(fake_feedr)["liveMenuItem"]["allergens"] = ["gluten"]
+
+    code, out, _ = propose()
+
+    assert (code, out) == (0, CHICKEN_ON_MONDAY)
+
+
+def test_a_main_with_no_allergen_data_can_be_proposed_to_a_user_without_allergens(
+    propose, fake_feedr
+):
+    beef(fake_feedr)["liveMenuItem"]["allergens"] = []
+
+    code, out, _ = propose()
+
+    assert (code, out) == (0, BEEF_ON_MONDAY)
+
+
+def test_a_main_without_the_label_of_a_dietary_preference_is_left_out(
+    propose, fake_feedr
+):
+    fake_feedr.user["dietaryPreferences"]["vegetarian"] = True
+
+    code, out, _ = propose()
+
+    assert (code, out) == (0, SALAD_ON_MONDAY)
+
+
+def test_the_refined_sugar_preference_needs_the_label_no_refined_sugar(
+    propose, fake_feedr
+):
+    fake_feedr.user["dietaryPreferences"]["refinedSugar"] = True
+    chicken(fake_feedr)["liveMenuItem"]["dietaries"].append("noRefinedSugar")
+
+    code, out, _ = propose()
+
+    assert (code, out) == (0, CHICKEN_ON_MONDAY)
+
+
+def test_a_main_needs_the_label_of_every_dietary_preference_of_the_user(
+    propose, fake_feedr
+):
+    # The chicken and the beef are halal and not vegetarian. The salad is
+    # vegetarian and not halal.
+    fake_feedr.user["dietaryPreferences"]["halal"] = True
+    fake_feedr.user["dietaryPreferences"]["vegetarian"] = True
+
+    code, out, _ = propose()
+
+    assert code == 0
+    assert out == (
+        "Mon 14 Dec\n"
+        "  No lunch proposed, because the menu has no Vegetarian and Halal mains.\n"
+    )
+
+
+def test_a_main_with_no_dietary_labels_can_be_proposed_to_a_user_without_preferences(
+    propose, fake_feedr
+):
+    beef(fake_feedr)["liveMenuItem"]["dietaries"] = []
+
+    code, out, _ = propose()
+
+    assert (code, out) == (0, BEEF_ON_MONDAY)
+
+
+def test_a_main_that_needs_an_option_choice_is_left_out(propose, fake_feedr):
+    beef(fake_feedr)["liveMenuItem"]["options"] = [{"minQty": 0}, {"minQty": 1}]
+
+    code, out, _ = propose()
+
+    assert (code, out) == (0, CHICKEN_ON_MONDAY)
+
+
+def test_a_main_that_costs_more_than_the_credit_is_left_out(propose, fake_feedr):
+    fake_feedr.meal_service()["availableSubsidy"] = 11.95
+
+    code, out, _ = propose()
+
+    assert code == 0
+    assert out == (
+        "Mon 14 Dec · Example Kitchen\n"
+        " £11.95  Roast chicken with rice and greens\n"
+        " £11.95  of your £11.95 credit\n"
+    )
+
+
+def test_a_main_that_is_sold_out_or_not_active_is_left_out(propose, fake_feedr):
+    beef(fake_feedr)["quantityRemaining"] = 0
+    chicken(fake_feedr)["liveMenuItem"]["isActive"] = False
+
+    code, out, _ = propose()
+
+    assert (code, out) == (0, SALAD_ON_MONDAY)
+
+
+def test_the_main_listed_first_is_picked_when_two_mains_cost_the_same(
+    propose, fake_feedr
+):
+    chicken(fake_feedr)["liveVariation"]["priceCustomerFacing"] = 1495
+
+    code, out, _ = propose()
+
+    assert code == 0
+    assert " £14.95  Roast chicken with rice and greens\n" in out
+
+
+@pytest.mark.parametrize(
+    ("dietary_preferences", "mains_in_words"),
+    [
+        (["kosher"], "Kosher mains"),
+        (["vegetarian", "halal"], "Vegetarian and Halal mains"),
+        (["vegan", "vegetarian", "kosher"], "Vegan, Vegetarian, and Kosher mains"),
+        (["refinedSugar"], "mains with no added refined sugar"),
+        (["halal", "refinedSugar"], "Halal mains with no added refined sugar"),
+    ],
+)
+def test_propose_says_which_mains_the_menu_does_not_have(
+    propose, fake_feedr, db_path, dietary_preferences, mains_in_words
+):
+    for dietary_preference in dietary_preferences:
+        fake_feedr.user["dietaryPreferences"][dietary_preference] = True
+
+    code, out, err = propose()
+
+    assert (code, err) == (0, "")
+    assert out == (
+        f"Mon 14 Dec\n  No lunch proposed, because the menu has no {mains_in_words}.\n"
+    )
+    assert lunch_proposals(db_path) == []
+
+
+def test_propose_says_so_when_every_main_costs_more_than_the_credit(
+    propose, fake_feedr
+):
+    fake_feedr.meal_service()["availableSubsidy"] = 1.55
+
+    code, out, _ = propose()
+
+    assert code == 0
+    assert out == (
+        "Mon 14 Dec\n"
+        "  No lunch proposed, "
+        "because every main costs more than your credit of £1.55.\n"
+    )
+
+
+def test_propose_says_so_when_every_main_needs_an_option_choice(propose, fake_feedr):
+    for item in fake_feedr.menu_items():
+        item["liveMenuItem"]["options"] = [{"minQty": 1}]
+
+    code, out, _ = propose()
+
+    assert code == 0
+    assert out == (
+        "Mon 14 Dec\n"
+        "  No lunch proposed, because every main "
+        "needs you to choose options, which fuelr cannot do yet.\n"
+    )
+
+
+def test_propose_gives_the_reasons_for_the_mains_that_fit_the_dietary_preferences(
+    propose, fake_feedr
+):
+    # The salad is the only vegetarian main. The chicken and the beef are in
+    # stock, and they are not what keeps a lunch from the user.
+    fake_feedr.user["dietaryPreferences"]["vegetarian"] = True
+    salad(fake_feedr)["quantityRemaining"] = 0
+
+    code, out, _ = propose()
+
+    assert code == 0
+    assert out == (
+        "Mon 14 Dec\n  No lunch proposed, because every Vegetarian main is sold out.\n"
+    )
+
+
+def test_propose_gives_every_reason_that_leaves_a_main_out(propose, fake_feedr):
+    fake_feedr.user["allergens"]["celery"] = True
+    # The beef is sold out. The chicken and the salad list celery.
+    beef(fake_feedr)["quantityRemaining"] = 0
+    salad(fake_feedr)["liveMenuItem"]["allergens"] = ["celery"]
+
+    code, out, _ = propose()
+
+    assert code == 0
+    assert out == (
+        "Mon 14 Dec\n"
+        "  No lunch proposed, because every main is sold out or contains celery.\n"
+    )
+
+
+def test_propose_says_which_allergens_of_the_user_each_main_contains(
+    propose, fake_feedr
+):
+    # Of the user's allergens, the chicken lists milk, the beef lists milk and
+    # sesame, and the salad lists sesame.
+    fake_feedr.user["allergens"]["milk"] = True
+    fake_feedr.user["allergens"]["sesame"] = True
+    beef(fake_feedr)["liveMenuItem"]["allergens"] = ["milk", "sesame"]
+    salad(fake_feedr)["liveMenuItem"]["allergens"] = ["sesame"]
+
+    code, out, _ = propose()
+
+    assert code == 0
+    assert out == (
+        "Mon 14 Dec\n"
+        "  No lunch proposed, because every main "
+        "contains milk, contains sesame, or contains milk and sesame.\n"
+    )
+
+
+def test_propose_names_three_allergens_of_the_user_that_one_main_contains(
+    propose, fake_feedr
+):
+    for allergen in ("celery", "milk", "sesame"):
+        fake_feedr.user["allergens"][allergen] = True
+    for item in fake_feedr.menu_items():
+        item["liveMenuItem"]["allergens"] = ["sesame", "milk", "celery"]
+
+    code, out, _ = propose()
+
+    assert code == 0
+    assert out == (
+        "Mon 14 Dec\n"
+        "  No lunch proposed, because every main contains celery, milk, and sesame.\n"
+    )
+
+
+def test_propose_separates_the_reasons_with_semicolons_when_a_reason_has_commas(
+    propose, fake_feedr
+):
+    # The chicken lists celery and milk, the beef lists celery, milk, and
+    # sesame, and the salad needs an option choice.
+    for allergen in ("celery", "milk", "sesame"):
+        fake_feedr.user["allergens"][allergen] = True
+    beef(fake_feedr)["liveMenuItem"]["allergens"] = ["celery", "milk", "sesame"]
+    salad(fake_feedr)["liveMenuItem"]["options"] = [{"minQty": 1}]
+
+    code, out, _ = propose()
+
+    assert code == 0
+    assert out == (
+        "Mon 14 Dec\n"
+        "  No lunch proposed, because every main contains celery and milk; "
+        "contains celery, milk, and sesame; "
+        "or needs you to choose options, which fuelr cannot do yet.\n"
+    )
+
+
+def test_propose_names_only_the_allergens_of_the_user_that_a_main_contains(
+    propose, fake_feedr
+):
+    # The chicken lists celery and milk. The beef lists cereals, mustard, and
+    # soybeans, and soybeans is not one of the user's allergens. No main lists
+    # fish, which is one of the user's allergens.
+    for allergen in ("celery", "cereals", "fish", "milk", "mustard", "sesame"):
+        fake_feedr.user["allergens"][allergen] = True
+    salad(fake_feedr)["liveMenuItem"]["allergens"] = ["sesame"]
+
+    code, out, _ = propose()
+
+    assert code == 0
+    assert out == (
+        "Mon 14 Dec\n"
+        "  No lunch proposed, because every main contains sesame, "
+        "contains celery and milk, or contains cereals containing gluten and mustard.\n"
+    )
+
+
+def test_propose_does_not_name_the_allergens_of_a_main_that_is_sold_out(
+    propose, fake_feedr
+):
+    # The beef is sold out and lists mustard. The chicken and the salad list
+    # celery.
+    fake_feedr.user["allergens"]["celery"] = True
+    fake_feedr.user["allergens"]["mustard"] = True
+    beef(fake_feedr)["quantityRemaining"] = 0
+    salad(fake_feedr)["liveMenuItem"]["allergens"] = ["celery"]
+
+    code, out, _ = propose()
+
+    assert code == 0
+    assert out == (
+        "Mon 14 Dec\n"
+        "  No lunch proposed, because every main is sold out or contains celery.\n"
+    )
+
+
+@pytest.mark.parametrize(
+    ("allergen", "allergen_in_words"),
+    [
+        ("milk", "milk"),
+        ("cereals", "cereals containing gluten"),
+        ("nuts", "tree nuts"),
+        ("sulphur", "sulphites"),
+    ],
+)
+def test_propose_names_an_allergen_as_the_feedr_web_app_names_the_allergen(
+    propose, fake_feedr, allergen, allergen_in_words
+):
+    fake_feedr.user["allergens"][allergen] = True
+    for item in fake_feedr.menu_items():
+        item["liveMenuItem"]["allergens"] = [allergen]
+
+    code, out, _ = propose()
+
+    assert code == 0
+    assert out == (
+        "Mon 14 Dec\n"
+        f"  No lunch proposed, because every main contains {allergen_in_words}.\n"
+    )
+
+
+def test_propose_names_the_allergen_of_a_main_that_also_lists_an_unknown_allergen_name(
+    propose, fake_feedr
+):
+    fake_feedr.user["allergens"]["milk"] = True
+    for item in fake_feedr.menu_items():
+        item["liveMenuItem"]["allergens"] = ["gluten", "milk"]
+
+    code, out, _ = propose()
+
+    assert code == 0
+    assert out == "Mon 14 Dec\n  No lunch proposed, because every main contains milk.\n"
+
+
+def test_propose_gives_the_three_reasons_about_allergens_in_the_order_of_the_checks(
+    propose, fake_feedr
+):
+    # The chicken lists milk. The beef has no allergen data. The salad lists
+    # "gluten", which is not one of Feedr's names for the fourteen allergens.
+    fake_feedr.user["allergens"]["milk"] = True
+    beef(fake_feedr)["liveMenuItem"]["allergens"] = []
+    salad(fake_feedr)["liveMenuItem"]["allergens"] = ["gluten"]
+
+    code, out, _ = propose()
+
+    assert code == 0
+    assert out == (
+        "Mon 14 Dec\n"
+        "  No lunch proposed, because every main contains milk, "
+        "has no allergen information, "
+        "or lists an allergen under a name that fuelr does not know.\n"
+    )
+
+
+def test_propose_gives_three_reasons_in_the_order_of_the_checks(propose, fake_feedr):
+    # The beef is sold out. The chicken costs more than the credit. The salad
+    # needs an option choice.
+    beef(fake_feedr)["quantityRemaining"] = 0
+    fake_feedr.meal_service()["availableSubsidy"] = 9
+    salad(fake_feedr)["liveMenuItem"]["options"] = [{"minQty": 1}]
+
+    code, out, _ = propose()
+
+    assert code == 0
+    assert out == (
+        "Mon 14 Dec\n"
+        "  No lunch proposed, because every main is sold out, "
+        "costs more than your credit of £9.00, "
+        "or needs you to choose options, which fuelr cannot do yet.\n"
+    )
+
+
+def test_propose_says_so_when_the_menu_has_no_mains(propose, fake_feedr):
+    for item in fake_feedr.menu_items():
+        item["liveMenuItem"]["isActive"] = False
+
+    code, out, _ = propose()
+
+    assert (code, out) == (
+        0,
+        "Mon 14 Dec\n  No lunch proposed, because the menu has no mains.\n",
+    )
+
+
+def test_a_day_that_already_has_an_order_is_skipped(propose, fake_feedr, db_path):
+    lunch = fake_feedr.user["upcomingCcMenus"][0]["lunch"]
+    lunch["orderedItems"]["orderPlaced"] = True
+
+    code, out, _ = propose()
+
+    assert (code, out) == (0, NOTHING_TO_PROPOSE)
+    assert fake_feedr.sent("DeliverySlots") == []
+    assert fake_feedr.sent("Mains") == []
+    assert lunch_proposals(db_path) == []
+
+
+def test_a_day_whose_menu_is_not_published_is_skipped(propose, fake_feedr):
+    fake_feedr.user["upcomingCcMenus"][0]["lunch"]["menuIsPublished"] = False
+
+    code, out, _ = propose()
+
+    assert (code, out) == (0, NOTHING_TO_PROPOSE)
+    assert fake_feedr.sent("Mains") == []
+
+
+def test_a_day_with_no_lunch_is_skipped(propose, fake_feedr):
+    fake_feedr.user["upcomingCcMenus"][0]["lunch"] = None
+
+    code, out, _ = propose()
+
+    assert (code, out) == (0, NOTHING_TO_PROPOSE)
+
+
+def test_a_day_with_no_delivery_slot_is_skipped(propose, fake_feedr):
+    fake_feedr.delivery_slots[MONDAY] = (200, {"data": {"me": {"ccMenu": None}}})
+
+    code, out, _ = propose()
+
+    assert (code, out) == (0, NOTHING_TO_PROPOSE)
+    assert fake_feedr.sent("Mains") == []
+
+
+def test_a_day_that_is_closed_for_ordering_is_skipped(propose, fake_feedr):
+    fake_feedr.meal_service()["timeslots"][0]["ordersAreOpen"] = False
+
+    code, out, _ = propose()
+
+    assert (code, out) == (0, NOTHING_TO_PROPOSE)
+
+
+def test_the_delivery_day_is_the_day_at_the_users_office(propose, fake_feedr, db_path):
+    # A lunch at 12:00 on Tuesday in Auckland starts at 23:00 on Monday in UTC.
+    fake_feedr.user["accountLocation"]["timezone"] = "Pacific/Auckland"
+    slots = fake_feedr.delivery_slots[MONDAY][1]
+    service = slots["data"]["me"]["ccMenu"]["mealServiceData"]
+    service["timeslots"][0]["startTime"] = "2026-12-14T23:00:00.000Z"
+
+    code, out, _ = propose()
+
+    assert code == 0
+    assert out.startswith("Tue 15 Dec · Example Kitchen\n")
+    assert [date for _, date, _, _ in lunch_proposals(db_path)] == ["2026-12-15"]
+
+
+def test_propose_replaces_the_lunch_proposals_of_an_earlier_run(
+    propose, fake_feedr, db_path
+):
+    fake_feedr.add_lunch_day(TUESDAY, delivery_start="2026-12-15T12:00:00.000Z")
+    propose()
+    # Between the two runs, the user orders Monday's lunch on Feedr's website,
+    # and Tuesday's credit goes down.
+    monday, _ = fake_feedr.user["upcomingCcMenus"]
+    monday["lunch"]["orderedItems"]["orderPlaced"] = True
+    fake_feedr.meal_service(TUESDAY)["availableSubsidy"] = 12
+
+    code, _, _ = propose()
+
+    assert code == 0
+    assert [
+        (date, credit, [pick["name"] for pick in picks])
+        for _, date, credit, picks in lunch_proposals(db_path)
+    ] == [("2026-12-15", 1200, ["Roast chicken with rice and greens"])]
+
+
+def test_a_failed_run_keeps_the_lunch_proposals_of_the_earlier_run(
+    propose, fake_feedr, db_path
+):
+    propose()
+    saved = lunch_proposals(db_path)
+    fake_feedr.mains[MONDAY] = (500, {"errors": [{"message": "Internal error"}]})
+
+    code, _, err = propose()
+
+    assert code == 1
+    assert err == "Feedr returned an error: Internal error\n"
+    assert lunch_proposals(db_path) == saved
+
+
+def test_propose_stops_when_feedr_sends_no_allergens(propose, fake_feedr, db_path):
+    fake_feedr.user["allergens"] = None
+
+    code, out, err = propose()
+
+    assert (code, out) == (1, "")
+    assert err == "fuelr could not read the response sent by Feedr.\n"
+    assert fake_feedr.sent("Mains") == []
+    assert not db_path.exists()
+
+
+def test_propose_stops_when_feedr_sends_no_dietary_preferences(
+    propose, fake_feedr, db_path
+):
+    fake_feedr.user["dietaryPreferences"] = None
+
+    code, out, err = propose()
+
+    assert (code, out) == (1, "")
+    assert err == "fuelr could not read the response sent by Feedr.\n"
+    assert fake_feedr.sent("Mains") == []
+    assert not db_path.exists()
+
+
+def test_a_menu_that_fuelr_cannot_read_is_reported(propose, fake_feedr, db_path):
+    del chicken(fake_feedr)["liveVariation"]
+
+    code, out, err = propose()
+
+    assert (code, out) == (1, "")
+    assert err == "fuelr could not read the response sent by Feedr.\n"
+    assert not db_path.exists()
+
+
+def test_feedr_blocking_the_request_is_reported_with_its_status(propose, fake_feedr):
+    fake_feedr.lunch_days = (403, "<html><title>Just a moment...</title></html>")
+
+    code, _, err = propose()
+
+    assert code == 1
+    assert err == "Feedr did not accept the request (HTTP 403).\n"
+
+
+def test_no_network_is_reported(propose, fake_feedr):
+    fake_feedr.offline = True
+
+    code, _, err = propose()
+
+    assert code == 1
+    assert err == "Could not reach Feedr. Check your connection and try again.\n"
+
+
+def test_propose_saves_the_replacement_when_cognito_replaces_the_refresh_token(
+    propose, fake_feedr, keychain
+):
+    fake_feedr.renewal[1]["AuthenticationResult"]["RefreshToken"] = "refresh-token-2"
+
+    code, _, _ = propose()
+
+    assert code == 0
+    assert keychain[SAVED_TOKEN] == "refresh-token-2"
+
+
+def test_propose_tells_a_user_who_has_not_signed_in_to_run_login(
+    propose, fake_feedr, keychain, db_path
+):
+    del keychain[SAVED_TOKEN]
+
+    code, out, err = propose()
+
+    assert (code, out) == (1, "")
+    assert err == "You are not signed in to Feedr. Run `fuelr login`.\n"
+    assert fake_feedr.requests == []
+    assert not db_path.exists()
+
+
+def test_propose_tells_a_user_whose_session_has_ended_to_run_login(propose, fake_feedr):
+    fake_feedr.renewal = (
+        400,
+        {"__type": "NotAuthorizedException", "message": "Refresh Token has expired"},
+    )
+
+    code, _, err = propose()
+
+    assert code == 1
+    assert err == "Your Feedr session has ended. Run `fuelr login`.\n"
+    assert fake_feedr.sent("LunchDays") == []
+
+
+def test_propose_tells_a_user_whom_feedr_does_not_recognise_to_run_login(
+    propose, fake_feedr
+):
+    fake_feedr.lunch_days = (200, {"data": {"me": None}})
+
+    code, _, err = propose()
+
+    assert code == 1
+    assert err == "Your Feedr session has ended. Run `fuelr login`.\n"
+
+
+def test_a_keychain_that_refuses_access_is_reported(propose, monkeypatch):
+    def refuse(service: str, account: str) -> str:
+        raise keyring.errors.KeyringLocked("Can't get password from keychain")
+
+    monkeypatch.setattr("keyring.get_password", refuse)
+
+    code, out, err = propose()
+
+    assert (code, out) == (1, "")
+    assert err == (
+        "fuelr could not use the macOS Keychain. "
+        "If macOS asks whether Python can use the item, choose Always Allow.\n"
+    )

@@ -20,6 +20,9 @@ from fuelr import feedr, store
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
+# The lunch day in the fixtures, as Feedr names the day.
+MONDAY = "2026-12-14T00:00:00.000Z"
+
 
 def fixture(name: str) -> dict:
     return json.loads((FIXTURES / f"{name}.json").read_text())
@@ -36,7 +39,13 @@ class FakeFeedr:
         self.requests: list[httpx.Request] = []
         self.sign_in = (200, fixture("cognito_initiate_auth"))
         self.renewal = (200, fixture("cognito_renewed_tokens"))
-        self.graphql = (200, fixture("feedr_me"))
+        # The responses to the GraphQL operations `Me` and `LunchDays`.
+        self.me = (200, fixture("feedr_me"))
+        self.lunch_days = (200, fixture("feedr_lunch_days"))
+        # The responses to the GraphQL operations `DeliverySlots` and `Mains`,
+        # by the day that the request names.
+        self.delivery_slots = {MONDAY: (200, fixture("feedr_delivery_slots"))}
+        self.mains = {MONDAY: (200, fixture("feedr_mains"))}
         self.offline = False
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
@@ -50,22 +59,65 @@ class FakeFeedr:
                 "GetTokensFromRefreshToken": self.renewal,
             }[operation]
         elif str(request.url) == feedr.GRAPHQL_URL:
-            status, body = self.graphql
+            sent = json.loads(request.content)
+            day = sent["variables"].get("date")
+            if sent["operationName"] == "Me":
+                status, body = self.me
+            elif sent["operationName"] == "LunchDays":
+                status, body = self.lunch_days
+            elif sent["operationName"] == "DeliverySlots":
+                status, body = self.delivery_slots[day]
+            else:
+                assert sent["operationName"] == "Mains"
+                status, body = self.mains[day]
         else:
             raise AssertionError(f"unexpected request to {request.url}")
         if isinstance(body, str):
             return httpx.Response(status, text=body)
         return httpx.Response(status, json=body)
 
-    def sent(self, target: str) -> list[httpx.Request]:
-        """The recorded requests for one Cognito operation, or "graphql"."""
-        if target == "graphql":
-            return [r for r in self.requests if str(r.url) == feedr.GRAPHQL_URL]
+    def sent(self, operation: str) -> list[httpx.Request]:
+        """The recorded requests for one Cognito or GraphQL operation."""
         return [
             r
             for r in self.requests
-            if r.headers.get("X-Amz-Target", "").endswith(f".{target}")
+            if r.headers.get("X-Amz-Target", "").endswith(f".{operation}")
+            or (
+                str(r.url) == feedr.GRAPHQL_URL
+                and json.loads(r.content)["operationName"] == operation
+            )
         ]
+
+    @property
+    def user(self) -> dict:
+        """The user in the response to `LunchDays`, in Feedr's own shape."""
+        return self.lunch_days[1]["data"]["me"]
+
+    def meal_service(self, day: str = MONDAY) -> dict:
+        """The lunch service of one day in the response to `Mains`."""
+        return self.mains[day][1]["data"]["me"]["ccMenu"]["mealServiceData"]
+
+    def menu_items(self, day: str = MONDAY) -> list[dict]:
+        """The mains that Feedr lists for one day, in Feedr's own shape."""
+        vendor_menu = self.meal_service(day)["timeslots"][0]["vendorMenus"][0]
+        return vendor_menu["menuItems"]["items"]
+
+    def add_lunch_day(self, day: str, delivery_start: str) -> None:
+        """Adds an open lunch day that has the same menu as the fixtures."""
+        self.user["upcomingCcMenus"].append(
+            {
+                "date": day,
+                "lunch": {
+                    "menuIsPublished": True,
+                    "orderedItems": {"orderPlaced": False},
+                },
+            }
+        )
+        slots = fixture("feedr_delivery_slots")
+        service = slots["data"]["me"]["ccMenu"]["mealServiceData"]
+        service["timeslots"][0]["startTime"] = delivery_start
+        self.delivery_slots[day] = (200, slots)
+        self.mains[day] = (200, fixture("feedr_mains"))
 
 
 class MemoryKeyring(keyring.backend.KeyringBackend):
