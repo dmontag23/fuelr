@@ -128,7 +128,11 @@ def login() -> None:
 
 
 def propose() -> None:
-    """Proposes a lunch for each open lunch day and prints the lunch proposals."""
+    """Proposes a lunch for each open lunch day and prints the lunch proposals.
+
+    Also prints each day whose order has items that fuelr did not order and that
+    the user has not answered about, with the items.
+    """
     lunch_proposals = core.propose_lunches()
     if not lunch_proposals:
         print(
@@ -139,6 +143,8 @@ def propose() -> None:
     print(
         "\n\n".join(
             _describe_lunch_proposal(lunch_proposal)
+            if isinstance(lunch_proposal, picker.LunchProposal)
+            else _describe_items_not_ordered_by_fuelr(lunch_proposal)
             for lunch_proposal in lunch_proposals
         )
     )
@@ -152,7 +158,19 @@ def ask(message: list[str]) -> None:
     """
     # The words of a message that the user typed without quotes reach fuelr as
     # separate arguments, e.g. `fuelr ask no drink on Tuesday`.
-    reply = core.respond_to_message(" ".join(message))
+    text = " ".join(message)
+    reply = core.respond_to_message(text)
+    # `ask` asks whether to keep each item of the day's order that fuelr did not
+    # order before `ask` handles the message, because the answer decides what
+    # the lunch has, e.g. whether a drink that the user added on Feedr's
+    # website counts for "another drink". The order can have another such item
+    # by the time that the user has answered, which gets its own question.
+    while isinstance(reply, core.ItemsNotOrderedByFuelr):
+        answers = _ask_whether_to_keep_items(reply)
+        if answers is None:
+            print(_describe_items_not_ordered_by_fuelr(reply))
+            return
+        reply = core.respond_to_message(text, answers)
     if isinstance(reply, core.DayIsUnclear):
         print(_ask_which_day(reply))
         return
@@ -206,7 +224,16 @@ def approve(days_of_month: list[int]) -> None:
         if not nothing_was_approved:
             print()
         nothing_was_approved = False
-        if isinstance(lunch, core.OrderedLunch):
+        # `approve` asks whether to keep each item of the day's order that fuelr
+        # did not order before `approve` changes the order of the day.
+        while isinstance(lunch, core.ItemsNotOrderedByFuelr):
+            answers = _ask_whether_to_keep_items(lunch)
+            if answers is None:
+                break
+            lunch = core.approve_lunch_proposal_after_answers(answers)
+        if isinstance(lunch, core.ItemsNotOrderedByFuelr):
+            print(_describe_items_not_ordered_by_fuelr(lunch))
+        elif isinstance(lunch, core.OrderedLunch):
             print(_describe_ordered_lunch(lunch))
         else:
             print(_describe_lunch_not_ordered(lunch))
@@ -226,20 +253,29 @@ def _describe_lunch_proposal(lunch_proposal: picker.LunchProposal) -> str:
     if lunch_proposal.overrides.no_lunch:
         return f"{day}\n  {_style_text('No lunch, as you asked.', _YELLOW)}"
     if lunch_proposal.reasons_for_no_main is not None:
+        # The mains had to fit the credit that the items that the user keeps
+        # leave, e.g. after a drink that the user ordered on Feedr's website.
         reasons = _explain_reasons_for_no_main(
-            lunch_proposal.reasons_for_no_main, lunch_proposal.credit_pence
+            lunch_proposal.reasons_for_no_main,
+            lunch_proposal.credit_pence - lunch_proposal.credit_used_pence,
         )
         lines = [
             day,
             f"  {_style_text(f'No lunch proposed, because {reasons}.', _YELLOW)}",
         ]
     else:
-        vendor_name = _style_text(lunch_proposal.picks[0].item.vendor_name, _CYAN)
-        lines = [f"{day} · {vendor_name}"]
+        # A lunch whose main the user ordered on Feedr's website can have no
+        # item that fuelr proposes, and the day is then named without a vendor.
+        lines = [_name_day_with_vendor(lunch_proposal.day, lunch_proposal.picks)]
         for pick in lunch_proposal.picks:
             lines.extend(_describe_pick(pick))
-        total_pence = sum(pick.price_pence for pick in lunch_proposal.picks)
-        total = _style_text(_right_align_price(total_pence), _BOLD_GREEN)
+        lines.extend(
+            _describe_item_kept_by_user(item)
+            for item in lunch_proposal.items_kept_by_user
+        )
+        total = _style_text(
+            _right_align_price(lunch_proposal.credit_used_pence), _BOLD_GREEN
+        )
         credit = _style_text(
             f"of your {_to_pounds(lunch_proposal.credit_pence)} credit", _GREEN
         )
@@ -292,16 +328,21 @@ def _describe_reply_about_day(reply: core.ReplyAboutDay) -> list[str]:
 
 
 def _remind_to_approve(reply: core.ReplyAboutDay) -> str | None:
-    """Tells the user to run `approve` when a changed lunch changes an order that
-    fuelr placed. Returns None when the user does not need to run `approve`.
+    """Tells the user to run `approve` when a changed lunch changes the order
+    that the day has on Feedr. Returns None when the user does not need to run
+    `approve`.
     """
-    # Feedr keeps the order that fuelr placed for the day until `approve`
-    # changes the order, so the user has to run `approve` for the change. A
-    # changed lunch with no items, e.g. after the user asked for no lunch on the
-    # day, cancels the order.
-    if not reply.changes_order_by_fuelr or reply.lunch_proposal is None:
+    # Feedr keeps the order of the day, e.g. the order that fuelr placed, until
+    # `approve` changes the order, so the user has to run `approve` for the
+    # change. A changed lunch with no items, e.g. after the user asked for no
+    # lunch on the day, cancels the order.
+    if not reply.changes_order_on_feedr or reply.lunch_proposal is None:
         return None
-    change = "change it" if reply.lunch_proposal.picks else "cancel it"
+    change = (
+        "change it"
+        if reply.lunch_proposal.picks or reply.lunch_proposal.items_kept_by_user
+        else "cancel it"
+    )
     return (
         "Your order on Feedr has not changed yet. "
         f"Run `fuelr approve {reply.day.day}` to {change}."
@@ -317,9 +358,7 @@ def _ask_whether_to_add_sides_and_drinks(lunch_proposal: picker.LunchProposal) -
     no answer at all, e.g. when the user presses Ctrl-D, because fuelr adds no
     item that the user does not ask for.
     """
-    credit_left_pence = lunch_proposal.credit_pence - sum(
-        pick.price_pence for pick in lunch_proposal.picks
-    )
+    credit_left_pence = lunch_proposal.credit_pence - lunch_proposal.credit_used_pence
     sides_and_drinks = _join_in_words(
         [
             f"{_name_with_quantity(order_item.item.name, order_item.quantity)} "
@@ -423,9 +462,7 @@ def _suggest_sides_and_drinks(lunch_proposal: picker.LunchProposal) -> str:
     lunch that the user has changed leaves, e.g. "£2.49 of your credit is left,
     enough for Spicy Edamame (£2.00), which fuelr adds if you ask."
     """
-    credit_left_pence = lunch_proposal.credit_pence - sum(
-        pick.price_pence for pick in lunch_proposal.picks
-    )
+    credit_left_pence = lunch_proposal.credit_pence - lunch_proposal.credit_used_pence
     sides_and_drinks = _join_in_words(
         [
             f"{_name_with_quantity(order_item.item.name, order_item.quantity)} "
@@ -478,13 +515,15 @@ def _describe_ordered_lunch(lunch: core.OrderedLunch) -> str:
     # `approve` can have cancelled every item of the order of the day, e.g.
     # after the user asked for no lunch on the day, or left out the main and no
     # other main could be proposed.
-    if not lunch.picks:
+    if not lunch.picks and not lunch.items_kept_by_user:
         lines = [_name_day(lunch.day)]
     else:
-        vendor_name = _style_text(lunch.picks[0].vendor_name, _CYAN)
-        lines = [f"{_name_day(lunch.day)} · {vendor_name}"]
+        lines = [_name_day_with_vendor(lunch.day, lunch.picks)]
         for pick in lunch.picks:
             lines.extend(_describe_pick(pick))
+        lines.extend(
+            _describe_item_kept_by_user(item) for item in lunch.items_kept_by_user
+        )
         lines.extend(_describe_cost_of_ordered_lunch(lunch))
     for cancelled_item in lunch.cancelled_items:
         lines.append(f"  {_describe_cancelled_item(cancelled_item)}")
@@ -496,7 +535,9 @@ def _describe_cost_of_ordered_lunch(lunch: core.OrderedLunch) -> list[str]:
     user.
     """
     if lunch.cost is None:
-        total_pence = sum(pick.total_price_pence for pick in lunch.picks)
+        total_pence = sum(pick.total_price_pence for pick in lunch.picks) + sum(
+            item.paid_by_credit_pence for item in lunch.items_kept_by_user
+        )
         total = _style_text(_right_align_price(total_pence), _BOLD_GREEN)
         could_not_read_cost = _style_text(
             "fuelr could not read what Feedr charged for the order. "
@@ -522,6 +563,83 @@ def _describe_cost_of_ordered_lunch(lunch: core.OrderedLunch) -> list[str]:
         paid_by_user = _right_align_price(lunch.cost.paid_by_user_pence)
         lines.append(_style_text(f"{paid_by_user}  charged to you", _YELLOW))
     return lines
+
+
+def _ask_whether_to_keep_items(
+    items: core.ItemsNotOrderedByFuelr,
+) -> core.AnswersAboutItemsNotOrderedByFuelr | None:
+    """Asks the user whether to keep each item of a day's order that fuelr did
+    not order, e.g. "Your order on Feedr for Thu 17 Dec has Coke 330ml, which
+    fuelr did not order. Keep it? [Y/n]".
+
+    Every answer but no keeps the item, and so does pressing Enter, because the
+    user ordered the item, and keeping the item changes nothing on Feedr.
+    Returns None when the user cannot answer, e.g. when a script runs fuelr
+    with its input from a file, or when the user presses Ctrl-D.
+    """
+    if not sys.stdin.isatty():
+        return None
+    keep_by_order_item_id = {}
+    for item in items.items:
+        try:
+            answer = input(
+                f"Your order on Feedr for {_name_day(items.day)} has "
+                f"{_name_ordered_item(item)}, which fuelr did not order. "
+                "Keep it? [Y/n] "
+            )
+        except EOFError:
+            # The terminal shows no new line after Ctrl-D, so print one to end
+            # the line of the question.
+            print()
+            return None
+        keep_by_order_item_id[item.order_item_id] = answer.strip().lower() not in (
+            "n",
+            "no",
+        )
+    return core.AnswersAboutItemsNotOrderedByFuelr(items.day, keep_by_order_item_id)
+
+
+def _describe_items_not_ordered_by_fuelr(items: core.ItemsNotOrderedByFuelr) -> str:
+    """Describes in lines of text the items of a day's order that fuelr did not
+    order and that the user has not answered about, and how the user answers.
+    """
+    explanation = (
+        f"Your order on Feedr also has {_name_ordered_items(items.items)}, which "
+        f"fuelr did not order. `fuelr approve {items.day.day}` asks whether to "
+        f"keep {_refer_to_items(items.items)}."
+    )
+    return f"{_name_day(items.day)}\n  {_style_text(explanation, _YELLOW)}"
+
+
+def _describe_item_kept_by_user(item: feedr.OrderedItem) -> str:
+    """Describes in a line of text an item of a lunch that the user ordered on
+    Feedr's website and keeps, e.g. " £2.35  Coke 330ml, which you ordered on
+    Feedr's website".
+
+    The price is the credit that the item used.
+    """
+    return (
+        f"{_right_align_price(item.paid_by_credit_pence)}  "
+        f"{_name_ordered_item(item)}, which you ordered on Feedr's website"
+    )
+
+
+def _name_day_with_vendor(
+    day: date, picks: list[feedr.OrderItem] | list[store.SavedPick]
+) -> str:
+    """Names the day of a lunch with the vendor of the lunch, e.g. "Thu 17 Dec ·
+    Example Kitchen". Names the day alone when the lunch has no item that fuelr
+    proposes.
+    """
+    if not picks:
+        return _name_day(day)
+    first_pick = picks[0]
+    vendor_name = (
+        first_pick.item.vendor_name
+        if isinstance(first_pick, feedr.OrderItem)
+        else first_pick.vendor_name
+    )
+    return f"{_name_day(day)} · {_style_text(vendor_name, _CYAN)}"
 
 
 def _describe_cancelled_item(cancelled_item: feedr.OrderedItem) -> str:
@@ -558,28 +676,20 @@ def _explain_why_lunch_was_not_ordered(lunch: core.LunchNotOrdered) -> str:
             "website before you run `fuelr approve` again."
         )
     # The sentence starts with what happened to the order of the day. For a day
-    # whose lunch fuelr ordered, Feedr keeps that order, or the part of that
-    # order that `approve` did not cancel.
+    # that has an order on Feedr, e.g. a lunch that fuelr ordered, Feedr keeps
+    # that order, or the part of that order that `approve` did not cancel.
     if lunch.cancelled_items:
         outcome = "The rest of the change was not made"
-    elif lunch.changes_order_by_fuelr:
+    elif lunch.changes_order_on_feedr:
         outcome = "Your order was not changed"
     else:
         outcome = "Not ordered"
+    # The user ordered the lunch of the day on Feedr's website, so the sentence
+    # does not tell the user to cancel the lunch.
     if reason is core.ReasonLunchIsNotOrdered.DAY_HAS_ITEMS_NOT_ORDERED_BY_FUELR:
-        items = lunch.items_not_ordered_by_fuelr
-        if lunch.changes_order_by_fuelr:
-            return (
-                f"{outcome}, because your order on Feedr also has "
-                f"{_name_ordered_items(items)}, which fuelr did not order. To "
-                f"change the order, cancel {_refer_to_items(items)} on Feedr's "
-                "website and run `fuelr approve` again."
-            )
-        # The user ordered the lunch of the day on Feedr's website, so the
-        # sentence does not tell the user to cancel the lunch.
         return (
             f"{outcome}, because the day already has an order on Feedr: "
-            f"{_name_ordered_items(items)}."
+            f"{_name_ordered_items(lunch.items_not_ordered_by_fuelr)}."
         )
     if reason is core.ReasonLunchIsNotOrdered.ORDERING_IS_CLOSED:
         return f"{outcome}, because ordering for the day has closed."

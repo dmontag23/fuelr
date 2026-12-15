@@ -62,6 +62,18 @@ CREATE TABLE IF NOT EXISTS users (
 -- `picks`, e.g. after the user asked `ask` for two still waters in place of a
 -- lemonade, to find the items to cancel and the items to order.
 --
+-- `kept_order_item_ids` and `order_item_ids_to_cancel` hold the user's
+-- answers about the items of the day's order that fuelr did not order, e.g. a
+-- drink that the user added on Feedr's website to a lunch that fuelr ordered.
+-- `ask` and `approve` ask the user whether to keep each such item, and fuelr
+-- saves the answer by Feedr's id for the item, so that fuelr asks once for each
+-- item. `approve` keeps the items of `kept_order_item_ids` and cancels the
+-- items of `order_item_ids_to_cancel`. An item whose id is in neither list has
+-- no answer yet. The answers are saved apart from `overrides`, because "go
+-- back to the original lunch" forgets the changes of `overrides`, and an
+-- answer is about an item of Feedr's order, not a change to the lunch that
+-- fuelr proposes.
+--
 -- `status` is 'ordered' when Feedr's order for the day is the lunch in
 -- `picks`. `status` is 'unconfirmed' when fuelr has sent an order for the
 -- lunch and has not read Feedr's confirmation of the order, e.g. because the
@@ -70,15 +82,17 @@ CREATE TABLE IF NOT EXISTS users (
 -- item that Feedr lists and that is an item of the lunch as an item that fuelr
 -- ordered. `status` is 'proposed' otherwise.
 CREATE TABLE IF NOT EXISTS lunch_proposals (
-  user_id         TEXT NOT NULL,      -- Feedr user id
-  date            TEXT NOT NULL,      -- delivery day, e.g. 2026-12-14
-  feedr_date      TEXT NOT NULL,      -- the day as Feedr names it
-  status          TEXT NOT NULL
-                  CHECK (status IN ('proposed', 'unconfirmed', 'ordered')),
-  credit_pence    INTEGER NOT NULL,   -- the credit of the day without fuelr's order
-  picks           TEXT NOT NULL,      -- JSON list of the proposed items
-  overrides       TEXT,               -- JSON object; NULL means no change
-  order_item_ids  TEXT,               -- JSON list; NULL means fuelr ordered nothing
+  user_id                   TEXT NOT NULL,    -- Feedr user id
+  date                      TEXT NOT NULL,    -- delivery day, e.g. 2026-12-14
+  feedr_date                TEXT NOT NULL,    -- the day as Feedr names it
+  status                    TEXT NOT NULL
+    CHECK (status IN ('proposed', 'unconfirmed', 'ordered')),
+  credit_pence              INTEGER NOT NULL, -- the credit of the day without its order
+  picks                     TEXT NOT NULL,    -- JSON list of the proposed items
+  overrides                 TEXT,             -- JSON object; NULL means no change
+  order_item_ids            TEXT,             -- JSON list; NULL means none
+  kept_order_item_ids       TEXT,             -- JSON list; NULL means none
+  order_item_ids_to_cancel  TEXT,             -- JSON list; NULL means none
   PRIMARY KEY (user_id, date)
 );
 
@@ -194,6 +208,12 @@ class SavedLunchProposal:
     # Feedr's ids for the items that fuelr has ordered for the day. The list is
     # empty when fuelr has ordered nothing for the day.
     order_item_ids: list[int]
+    # Feedr's ids for the items of the day's order that fuelr did not order and
+    # that the user keeps, e.g. a drink that the user added on Feedr's website.
+    kept_order_item_ids: list[int]
+    # Feedr's ids for the items of the day's order that fuelr did not order and
+    # that the user asked fuelr to cancel. The next `approve` cancels them.
+    order_item_ids_to_cancel: list[int]
 
 
 @dataclass(frozen=True)
@@ -290,9 +310,21 @@ def load_lunch_proposals(
             picks=[_read_saved_pick(pick) for pick in json.loads(picks)],
             overrides=_read_overrides(overrides),
             order_item_ids=json.loads(order_item_ids or "[]"),
+            kept_order_item_ids=json.loads(kept_order_item_ids or "[]"),
+            order_item_ids_to_cancel=json.loads(order_item_ids_to_cancel or "[]"),
         )
-        for day, feedr_date, status, picks, overrides, order_item_ids in db.execute(
-            "SELECT date, feedr_date, status, picks, overrides, order_item_ids"
+        for (
+            day,
+            feedr_date,
+            status,
+            picks,
+            overrides,
+            order_item_ids,
+            kept_order_item_ids,
+            order_item_ids_to_cancel,
+        ) in db.execute(
+            "SELECT date, feedr_date, status, picks, overrides, order_item_ids,"
+            " kept_order_item_ids, order_item_ids_to_cancel"
             " FROM lunch_proposals WHERE user_id = ? ORDER BY date",
             (user_id,),
         )
@@ -319,6 +351,45 @@ def save_order_item_ids(
                 user_id,
                 day.isoformat(),
             ),
+        )
+
+
+def save_answers_about_items_not_ordered_by_fuelr(
+    db: sqlite3.Connection,
+    user_id: str,
+    day: date,
+    kept_order_item_ids: list[int],
+    order_item_ids_to_cancel: list[int],
+) -> None:
+    """Records the user's answers about the items of a day's order that fuelr did
+    not order: Feedr's ids for the items that the user keeps, and for the items
+    that the user asked fuelr to cancel.
+    """
+    with db:
+        db.execute(
+            "UPDATE lunch_proposals SET kept_order_item_ids = ?,"
+            " order_item_ids_to_cancel = ? WHERE user_id = ? AND date = ?",
+            (
+                json.dumps(kept_order_item_ids) if kept_order_item_ids else None,
+                json.dumps(order_item_ids_to_cancel)
+                if order_item_ids_to_cancel
+                else None,
+                user_id,
+                day.isoformat(),
+            ),
+        )
+
+
+def save_overrides(
+    db: sqlite3.Connection, user_id: str, day: date, overrides: picker.LunchOverrides
+) -> None:
+    """Records the changes of a day's lunch, and leaves the saved picks of the
+    lunch as they are.
+    """
+    with db:
+        db.execute(
+            "UPDATE lunch_proposals SET overrides = ? WHERE user_id = ? AND date = ?",
+            (_overrides_to_json(overrides), user_id, day.isoformat()),
         )
 
 
@@ -357,7 +428,9 @@ def save_side_judgements(
 # earlier lunch proposal of the same day, so that `ask` can save a changed
 # lunch with the same statement as `propose`. The statement keeps the
 # `order_item_ids` of the earlier lunch proposal, because `propose` and `ask`
-# do not change what fuelr has ordered on Feedr.
+# do not change what fuelr has ordered on Feedr. The statement also keeps the
+# user's answers about the items that fuelr did not order, which
+# `save_answers_about_items_not_ordered_by_fuelr` records.
 _SAVE_LUNCH_PROPOSAL = (
     "INSERT INTO lunch_proposals"
     " (user_id, date, feedr_date, status, credit_pence, picks, overrides)"
@@ -372,7 +445,6 @@ _SAVE_LUNCH_PROPOSAL = (
 def _to_saved_lunch_proposal(
     user_id: str, lunch_proposal: picker.LunchProposal
 ) -> tuple[str, str, str, int, str, str | None]:
-    overrides = lunch_proposal.overrides
     return (
         user_id,
         lunch_proposal.day.isoformat(),
@@ -390,41 +462,49 @@ def _to_saved_lunch_proposal(
             ],
             ensure_ascii=False,
         ),
-        None
-        if overrides == picker.LunchOverrides()
-        else json.dumps(
-            {
-                "included_items": [
-                    {
-                        "core_id": included_item.core_id,
-                        "name": included_item.name,
-                        "category": included_item.category.value,
-                        "quantity": included_item.quantity,
-                        "option_groups": [
-                            {
-                                "group_id": option_group.group_id,
-                                "group_name": option_group.group_name,
-                                "choices": [
-                                    {"choice_id": choice.choice_id, "name": choice.name}
-                                    for choice in option_group.choices
-                                ],
-                            }
-                            for option_group in included_item.option_groups
-                        ],
-                        "picked_by_fuelr": included_item.picked_by_fuelr,
-                    }
-                    for included_item in overrides.included_items
-                ],
-                "left_out_items": [
-                    {"core_id": left_out_item.core_id, "name": left_out_item.name}
-                    for left_out_item in overrides.left_out_items
-                ],
-                "number_of_sides": overrides.number_of_sides,
-                "number_of_drinks": overrides.number_of_drinks,
-                "no_lunch": overrides.no_lunch,
-            },
-            ensure_ascii=False,
-        ),
+        _overrides_to_json(lunch_proposal.overrides),
+    )
+
+
+def _overrides_to_json(overrides: picker.LunchOverrides) -> str | None:
+    """The JSON in which the database saves the changes of a day's lunch.
+
+    None when the user has asked for no change.
+    """
+    if overrides == picker.LunchOverrides():
+        return None
+    return json.dumps(
+        {
+            "included_items": [
+                {
+                    "core_id": included_item.core_id,
+                    "name": included_item.name,
+                    "category": included_item.category.value,
+                    "quantity": included_item.quantity,
+                    "option_groups": [
+                        {
+                            "group_id": option_group.group_id,
+                            "group_name": option_group.group_name,
+                            "choices": [
+                                {"choice_id": choice.choice_id, "name": choice.name}
+                                for choice in option_group.choices
+                            ],
+                        }
+                        for option_group in included_item.option_groups
+                    ],
+                    "picked_by_fuelr": included_item.picked_by_fuelr,
+                }
+                for included_item in overrides.included_items
+            ],
+            "left_out_items": [
+                {"core_id": left_out_item.core_id, "name": left_out_item.name}
+                for left_out_item in overrides.left_out_items
+            ],
+            "number_of_sides": overrides.number_of_sides,
+            "number_of_drinks": overrides.number_of_drinks,
+            "no_lunch": overrides.no_lunch,
+        },
+        ensure_ascii=False,
     )
 
 

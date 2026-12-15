@@ -11,8 +11,10 @@ response from OpenAI was taken from OpenAI's API reference.
 
 import contextlib
 import copy
+import io
 import json
-from collections.abc import Iterator
+import sys
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import httpx
@@ -589,6 +591,25 @@ class FakeOpenAI:
         )
 
 
+class Terminal(io.StringIO):
+    """What the user types into a terminal, as `sys.stdin`.
+
+    `on_answer` runs when fuelr reads the answer, e.g. to change the menu while
+    the user thinks about the question.
+    """
+
+    def __init__(self, text: str, on_answer: Callable[[], object] = lambda: None):
+        super().__init__(text)
+        self.on_answer = on_answer
+
+    def isatty(self) -> bool:
+        return True
+
+    def readline(self, size: int = -1, /) -> str:
+        self.on_answer()
+        return super().readline(size)
+
+
 class MemoryKeyring(keyring.backend.KeyringBackend):
     priority = 1
 
@@ -638,6 +659,20 @@ def fake_feedr(monkeypatch: pytest.MonkeyPatch, fake_openai: FakeOpenAI) -> Fake
     # wait.
     monkeypatch.setattr(feedr.time, "sleep", lambda seconds: None)
     return fake
+
+
+@pytest.fixture
+def type_into_terminal(monkeypatch: pytest.MonkeyPatch) -> Callable[..., None]:
+    """Makes fuelr read from a terminal into which the user types `text`, e.g.
+    "y\\n" for a yes to a question that fuelr asks.
+
+    `on_answer` runs when fuelr reads each answer.
+    """
+
+    def type_text(text: str, on_answer: Callable[[], object] = lambda: None) -> None:
+        monkeypatch.setattr(sys, "stdin", Terminal(text, on_answer))
+
+    return type_text
 
 
 @pytest.fixture

@@ -7,7 +7,7 @@ import enum
 import json
 import sqlite3
 from collections import Counter
-from collections.abc import Collection, Iterator
+from collections.abc import Collection, Iterator, Mapping
 from contextlib import closing
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime
@@ -73,9 +73,11 @@ costs more than the credit.
 the allergens that the vendor declares, which are null when the vendor gives \
 no allergen information, the dietary labels, whether the item is sold out, \
 and whether the item has options, such as a choice of base.
-- lunch: the items of the lunch that the app proposes now, by key, each with \
-a quantity and the options chosen for the item. The list is empty when the \
-app proposes no lunch.
+- lunch: the items of the lunch now, by key, each with a quantity, the \
+options chosen for the item, and whether the user ordered the item on Feedr's \
+website. The app keeps an item that the user ordered on Feedr's website \
+unless the user asks to remove it, and then cancels it. The list is empty \
+when the lunch has no items.
 - earlier_changes: the changes that the user asked for earlier for this day, \
 in the form of your answer.
 - options: only when you opened items, the options of those items. Each \
@@ -144,8 +146,9 @@ _UNREADABLE_ANSWER = "fuelr could not read the response sent by OpenAI."
 class ReasonLunchIsNotOrdered(enum.Enum):
     """Why `approve` did not order a proposed lunch."""
 
-    # The order of the day on Feedr has items that fuelr did not order, e.g.
-    # items that the user ordered on Feedr's website.
+    # The order of the day on Feedr has only items that fuelr did not order,
+    # e.g. a lunch that the user ordered on Feedr's website, and the user has
+    # not answered about any of the items. fuelr leaves such an order as it is.
     DAY_HAS_ITEMS_NOT_ORDERED_BY_FUELR = enum.auto()
     ORDERING_IS_CLOSED = enum.auto()
     PICK_IS_NOT_ON_MENU = enum.auto()
@@ -169,8 +172,12 @@ class OrderedLunch:
     # time that fuelr proposed each item. The list is empty when `approve`
     # cancelled every item of the order of the day.
     picks: list[store.SavedPick]
+    # The items of the day's order that fuelr did not order and that the user
+    # keeps, e.g. a drink that the user added on Feedr's website.
+    items_kept_by_user: list[feedr.OrderedItem]
     # The items of the day's order that `approve` cancelled, because the user
-    # changed the lunch through `ask` after fuelr had ordered the lunch.
+    # changed the lunch through `ask` after fuelr had ordered the lunch, or
+    # asked fuelr to cancel an item that fuelr did not order.
     cancelled_items: list[feedr.OrderedItem]
     # What the lunch cost the credit of the day and the user. None when Feedr
     # placed an order and fuelr could not read Feedr's confirmation of the
@@ -203,10 +210,10 @@ class LunchNotOrdered:
 
     day: date
     reason: ReasonLunchIsNotOrdered
-    # Whether the lunch proposal changes an order that fuelr placed for the day.
-    # Feedr keeps that order, or the part of that order that `approve` did not
-    # cancel.
-    changes_order_by_fuelr: bool = False
+    # Whether the lunch proposal changes the order that the day has on Feedr,
+    # e.g. an order that fuelr placed for the day. Feedr keeps that order, or
+    # the part of that order that `approve` did not cancel.
+    changes_order_on_feedr: bool = False
     # The items of the day's order that `approve` cancelled before `approve`
     # stopped, e.g. because Feedr then refused to order the new items.
     cancelled_items: list[feedr.OrderedItem] = field(default_factory=list)
@@ -228,6 +235,33 @@ class LunchNotOrdered:
 
 
 @dataclass(frozen=True)
+class ItemsNotOrderedByFuelr:
+    """Items of the order of a day that fuelr did not order and that the user
+    has not said whether to keep, e.g. a drink that the user added on Feedr's
+    website to a lunch that fuelr ordered.
+
+    `ask` and `approve` return the items before they change the day, and change
+    nothing, so that the caller asks the user whether to keep each item and
+    calls `ask` or `approve` again with the answers. `propose` returns the
+    items in place of a lunch proposal for the day, because `propose` runs in
+    the daily scheduled job, which runs without user interaction.
+    """
+
+    day: date
+    items: list[feedr.OrderedItem]
+
+
+@dataclass(frozen=True)
+class AnswersAboutItemsNotOrderedByFuelr:
+    """The user's answers about the items of `ItemsNotOrderedByFuelr`."""
+
+    day: date
+    # Whether the user keeps each item, by Feedr's id for the item of the order.
+    # `approve` cancels each item that the user does not keep.
+    keep_by_order_item_id: Mapping[int, bool]
+
+
+@dataclass(frozen=True)
 class DayIsUnclear:
     """A message to `ask` for which fuelr cannot tell which lunch day the message
     is about.
@@ -245,8 +279,9 @@ class ReasonLunchIsNotChanged(enum.Enum):
     """Why `ask` did not change the lunch of a day."""
 
     MENU_IS_NOT_AVAILABLE = enum.auto()
-    # The order of the day on Feedr has items that fuelr did not order, e.g.
-    # items that the user ordered on Feedr's website.
+    # The order of the day on Feedr has only items that fuelr did not order,
+    # e.g. a lunch that the user ordered on Feedr's website, and the user has
+    # not answered about any of the items. fuelr leaves such an order as it is.
     DAY_HAS_ITEMS_NOT_ORDERED_BY_FUELR = enum.auto()
     ORDERING_IS_CLOSED = enum.auto()
 
@@ -267,10 +302,12 @@ class ReplyAboutDay:
     # Why the lunch was not changed. None when the lunch was changed or the
     # message asks for no change.
     reason_lunch_is_not_changed: ReasonLunchIsNotChanged | None
-    # Whether the changed lunch proposal changes an order that fuelr placed for
-    # the day. Feedr keeps that order until `approve` changes the order.
-    changes_order_by_fuelr: bool = False
-    # The items of the day's order that fuelr did not order. Empty unless the
+    # Whether `approve` has to change the order of the day on Feedr for the
+    # changed lunch proposal, e.g. to cancel an item of the order that fuelr
+    # placed, or an item that the user asked fuelr to cancel. Feedr keeps the
+    # order until `approve` changes the order.
+    changes_order_on_feedr: bool = False
+    # The items of the day's order, which fuelr did not order. Empty unless the
     # reason is `DAY_HAS_ITEMS_NOT_ORDERED_BY_FUELR`.
     items_not_ordered_by_fuelr: list[feedr.OrderedItem] = field(default_factory=list)
 
@@ -291,14 +328,58 @@ class _ChangeToLunch:
     no_lunch: bool | None
 
 
+# A change that changes nothing in the lunch. `ask` makes it when the user has
+# answered whether to keep items that fuelr did not order and the message asks
+# only a question, so that the lunch is made again with the answers.
+_NO_CHANGE_TO_LUNCH = _ChangeToLunch(
+    included_items=[],
+    left_out_items=[],
+    number_of_sides=None,
+    number_of_drinks=None,
+    forget_earlier_changes=False,
+    no_lunch=None,
+)
+
+
 @dataclass(frozen=True)
 class _OrderOfDay:
-    """The items that Feedr lists as ordered for one day, by who ordered them."""
+    """The items that Feedr lists as ordered for one day, by who ordered them.
+
+    The items that fuelr did not order, e.g. items that the user ordered on
+    Feedr's website, are split by the user's answer about each item.
+    """
 
     items_ordered_by_fuelr: list[feedr.OrderedItem]
-    # The items that fuelr did not order, e.g. items that the user ordered on
-    # Feedr's website.
-    items_not_ordered_by_fuelr: list[feedr.OrderedItem]
+    # The items that the user keeps, which are part of the lunch.
+    items_kept_by_user: list[feedr.OrderedItem]
+    # The items that the user asked fuelr to cancel. `approve` cancels them.
+    items_user_asked_to_cancel: list[feedr.OrderedItem]
+    # The items that the user has not answered about yet.
+    items_without_answer: list[feedr.OrderedItem]
+
+    @property
+    def is_users_own_order(self) -> bool:
+        """Whether the order is the user's alone: Feedr lists no item that fuelr
+        ordered, and the user has answered about none of the items.
+
+        fuelr leaves such an order as it is, because the user chose the lunch of
+        the day on Feedr's website.
+        """
+        return (
+            not self.items_ordered_by_fuelr
+            and not self.items_kept_by_user
+            and not self.items_user_asked_to_cancel
+            and bool(self.items_without_answer)
+        )
+
+
+# The order of a day that has no order on Feedr.
+_NO_ORDER_OF_DAY = _OrderOfDay(
+    items_ordered_by_fuelr=[],
+    items_kept_by_user=[],
+    items_user_asked_to_cancel=[],
+    items_without_answer=[],
+)
 
 
 @dataclass(frozen=True)
@@ -307,11 +388,11 @@ class _DayToChange:
 
     # The lunch proposal of the day as saved.
     lunch_proposal: store.SavedLunchProposal
-    # The menu of the day. For a day whose order has only items that fuelr
-    # ordered, the menu has the credit and the stock that fuelr's order holds.
-    # A changed lunch can use them, because `approve` cancels the items of
-    # fuelr's order that the changed lunch no longer has before `approve`
-    # orders the new items.
+    # The menu of the day. For a day whose order is not the user's alone, the
+    # menu has the credit and the stock that the order holds. A changed lunch
+    # can use them, because `approve` cancels the items of the order that the
+    # changed lunch no longer has before `approve` orders the new items, and
+    # the items that the user keeps are part of the lunch.
     menu: feedr.DayMenu
     order_of_day: _OrderOfDay
 
@@ -329,15 +410,20 @@ class _ChangeToOrder:
     # The lunch that Feedr has ordered once `approve` has made the change, in
     # the order of the lunch proposal.
     lunch: list[store.SavedPick]
-    # The items that fuelr has ordered and that the order keeps.
+    # The items of the order that fuelr did not order and that the user keeps.
+    # `approve` does not change them.
+    items_kept_by_user: list[feedr.OrderedItem]
+    # The items that fuelr has ordered and that the order keeps, with the items
+    # that the user asked fuelr to cancel and then asked for again.
     kept_items: list[feedr.OrderedItem]
-    # The items that fuelr has ordered and that `approve` cancels.
+    # The items that `approve` cancels: items that fuelr has ordered, and items
+    # that the user asked fuelr to cancel.
     items_to_cancel: list[feedr.OrderedItem]
     # The items that `approve` orders.
     order_items: list[feedr.OrderItem]
-    # Whether Feedr has an order that fuelr placed for the day, which the change
-    # changes.
-    changes_order_by_fuelr: bool
+    # Whether the change changes the order that the day has on Feedr, e.g. an
+    # order that fuelr placed for the day.
+    changes_order_on_feedr: bool
 
 
 class NoLunchProposalForDay(Exception):
@@ -348,12 +434,18 @@ class NoLunchProposalForDay(Exception):
         self.day_of_month = day_of_month
 
 
-def propose_lunches() -> list[picker.LunchProposal]:
+def propose_lunches() -> list[picker.LunchProposal | ItemsNotOrderedByFuelr]:
     """Proposes a lunch for each lunch day that is open and has no order yet.
 
     Also proposes a lunch again for a day whose lunch fuelr ordered and the user
     has since changed through `ask`. Saves the lunch proposals and returns the
     lunch proposals in the order of the days.
+
+    For a day whose lunch fuelr ordered and whose order has items that fuelr
+    did not order and that the user has not answered about, e.g. a drink that
+    the user added on Feedr's website, returns the items in place of a lunch
+    proposal and leaves the lunch as it is, because `propose` cannot ask the
+    user whether to keep the items.
     """
     # Read the OpenAI API key before anything else, so that a missing key is
     # reported at once. Otherwise a missing key would be reported only when a
@@ -364,6 +456,11 @@ def propose_lunches() -> list[picker.LunchProposal]:
         session = _renew_saved_session(http)
         user = feedr.canteen_user(http, session)
         menus_by_feedr_date = {}
+        # The order of each day whose lunch fuelr ordered and proposes again.
+        orders_of_days_by_feedr_date: dict[str, _OrderOfDay] = {}
+        # The items that the user has not answered about, for each day of an
+        # order that fuelr placed and that has such items.
+        items_without_answer_by_feedr_date: dict[str, ItemsNotOrderedByFuelr] = {}
         lunch_days_with_order = []
         for lunch_day in user.lunch_days:
             if not lunch_day.menu_is_published:
@@ -391,15 +488,13 @@ def propose_lunches() -> list[picker.LunchProposal]:
                 # menu, as the lunch proposal of a day without an order does,
                 # e.g. when an item that the user asked for sells out. The order
                 # of a day with an unconfirmed order is read too, so that fuelr
-                # finds the items that Feedr placed.
-                if (
-                    saved_lunch_proposal is None
-                    or saved_lunch_proposal.status is store.LunchProposalStatus.ORDERED
-                    or (
-                        not saved_lunch_proposal.order_item_ids
-                        and saved_lunch_proposal.status
-                        is not store.LunchProposalStatus.UNCONFIRMED
-                    )
+                # finds the items that Feedr placed. The order of a day whose
+                # lunch fuelr ordered is read too, so that fuelr finds the items
+                # that the user has added on Feedr's website since.
+                if saved_lunch_proposal is None or (
+                    not saved_lunch_proposal.order_item_ids
+                    and saved_lunch_proposal.status
+                    is not store.LunchProposalStatus.UNCONFIRMED
                 ):
                     continue
                 menu = feedr.day_menu(http, session, lunch_day)
@@ -408,18 +503,35 @@ def propose_lunches() -> list[picker.LunchProposal]:
                 order_of_day, saved_lunch_proposal = _read_order_of_day(
                     db, user.user_id, saved_lunch_proposal, menu
                 )
-                # Make no lunch proposal for a day whose order on Feedr has
-                # items that fuelr did not order, e.g. items that the user
-                # ordered on Feedr's website. `approve` does not change such an
-                # order, so the lunch proposal could not be ordered.
-                if (
-                    saved_lunch_proposal.status is store.LunchProposalStatus.ORDERED
-                    or order_of_day.items_not_ordered_by_fuelr
-                ):
+                # Make no lunch proposal for a day whose order on Feedr has only
+                # items that fuelr did not order, e.g. a lunch that the user
+                # ordered on Feedr's website. The order is the user's.
+                if order_of_day.is_users_own_order:
                     continue
-                menus_by_feedr_date[lunch_day.date] = _menu_without_order_by_fuelr(
-                    menu, order_of_day.items_ordered_by_fuelr
+                # `propose` cannot ask whether to keep an item that fuelr did not
+                # order, so the lunch stays as it is, and `approve` asks. The
+                # lunch proposal is set to `proposed`, so that `fuelr approve`
+                # with no day finds the day.
+                if order_of_day.items_without_answer:
+                    store.save_order_item_ids(
+                        db,
+                        user.user_id,
+                        saved_lunch_proposal.day,
+                        saved_lunch_proposal.order_item_ids,
+                        store.LunchProposalStatus.PROPOSED,
+                    )
+                    items_without_answer_by_feedr_date[lunch_day.date] = (
+                        ItemsNotOrderedByFuelr(
+                            saved_lunch_proposal.day, order_of_day.items_without_answer
+                        )
+                    )
+                    continue
+                if saved_lunch_proposal.status is store.LunchProposalStatus.ORDERED:
+                    continue
+                menus_by_feedr_date[lunch_day.date] = _menu_for_lunch(
+                    menu, order_of_day
                 )
+                orders_of_days_by_feedr_date[lunch_day.date] = order_of_day
             menus = [
                 menus_by_feedr_date[lunch_day.date]
                 for lunch_day in user.lunch_days
@@ -437,36 +549,58 @@ def propose_lunches() -> list[picker.LunchProposal]:
             # Make each lunch with the changes that the user asked for to the
             # lunch of the day through `ask`, so that a change stays when
             # `propose` runs again.
-            lunch_proposals = [
-                picker.propose_lunch(
-                    menu,
-                    user,
-                    partial(feedr.option_groups, http, session),
-                    core_ids_of_sides_not_eaten_on_their_own,
-                    saved_lunch_proposals[menu.lunch_day.date].overrides
-                    if menu.lunch_day.date in saved_lunch_proposals
-                    else picker.LunchOverrides(),
+            lunch_proposals = []
+            for menu in menus:
+                order_of_day = orders_of_days_by_feedr_date.get(
+                    menu.lunch_day.date, _NO_ORDER_OF_DAY
                 )
-                for menu in menus
-            ]
+                lunch_proposals.append(
+                    picker.propose_lunch(
+                        menu,
+                        user,
+                        partial(feedr.option_groups, http, session),
+                        core_ids_of_sides_not_eaten_on_their_own,
+                        saved_lunch_proposals[menu.lunch_day.date].overrides
+                        if menu.lunch_day.date in saved_lunch_proposals
+                        else picker.LunchOverrides(),
+                        order_of_day.items_kept_by_user,
+                        order_of_day.items_user_asked_to_cancel,
+                    )
+                )
             store.save_lunch_proposals(
                 db,
                 user.user_id,
                 lunch_proposals,
                 [lunch_day for lunch_day in user.lunch_days if lunch_day.has_order],
             )
-    return lunch_proposals
+    lunch_proposals_by_feedr_date = {
+        lunch_proposal.lunch_day.date: lunch_proposal
+        for lunch_proposal in lunch_proposals
+    }
+    return [
+        lunch_proposals_by_feedr_date.get(lunch_day.date)
+        or items_without_answer_by_feedr_date[lunch_day.date]
+        for lunch_day in user.lunch_days
+        if lunch_day.date in lunch_proposals_by_feedr_date
+        or lunch_day.date in items_without_answer_by_feedr_date
+    ]
 
 
 def approve_lunch_proposals(
     days_of_month: Collection[int] = (),
-) -> Iterator[OrderedLunch | LunchNotOrdered]:
+) -> Iterator[OrderedLunch | LunchNotOrdered | ItemsNotOrderedByFuelr]:
     """Orders the lunch proposals that the user has not approved yet.
 
     For a day whose lunch fuelr ordered and the user has since changed through
     `ask`, makes Feedr's order of the day match the changed lunch: cancels the
     items that the changed lunch no longer has, and orders the items that the
-    changed lunch adds.
+    changed lunch adds. Also cancels the items of the order that fuelr did not
+    order and that the user asked fuelr to cancel.
+
+    For a day whose lunch fuelr ordered and whose order has items that fuelr
+    did not order and that the user has not answered about, gives the items and
+    changes nothing for the day. The caller asks the user whether to keep each
+    item, and calls `approve_lunch_proposal_after_answers` with the answers.
 
     Orders only the lunch proposals for the given days of the month, e.g. 17
     for the next lunch on the 17th. Orders every lunch proposal when no day is
@@ -487,11 +621,17 @@ def approve_lunch_proposals(
                 [
                     lunch_proposal
                     for lunch_proposal in store.load_lunch_proposals(db, user.user_id)
+                    # A day that the user names is approved also when the lunch
+                    # is ordered, so that `approve` asks whether to keep an item
+                    # that the user has added on Feedr's website since.
+                    if (
+                        lunch_proposal.status is not store.LunchProposalStatus.ORDERED
+                        or lunch_proposal.day.day in days_of_month
+                    )
                     # A lunch proposal with no picks has nothing to order,
                     # unless fuelr has ordered items for the day that the
                     # changed lunch no longer has, e.g. after the user asked for
                     # no lunch on the day.
-                    if lunch_proposal.status is not store.LunchProposalStatus.ORDERED
                     and (lunch_proposal.picks or lunch_proposal.order_item_ids)
                 ],
                 days_of_month,
@@ -505,6 +645,49 @@ def approve_lunch_proposals(
                     lunch_days.get(lunch_proposal.feedr_date),
                     lunch_proposal,
                 )
+
+
+def approve_lunch_proposal_after_answers(
+    answers: AnswersAboutItemsNotOrderedByFuelr,
+) -> OrderedLunch | LunchNotOrdered | ItemsNotOrderedByFuelr:
+    """Saves the user's answers about the items of a day's order that fuelr did
+    not order, and then makes the order of the day match the lunch proposal of
+    the day, as `approve_lunch_proposals` does.
+
+    `approve` calls this after `approve_lunch_proposals` gave the items and the
+    user answered whether to keep each item. Gives the items again when the
+    order has an item that the user has not answered about, e.g. an item that
+    the user ordered on Feedr's website while fuelr asked.
+    """
+    with feedr.client() as http:
+        session = _renew_saved_session(http)
+        user = feedr.canteen_user(http, session)
+        lunch_days = {lunch_day.date: lunch_day for lunch_day in user.lunch_days}
+        with closing(store.connect()) as db:
+            lunch_proposal = next(
+                (
+                    lunch_proposal
+                    for lunch_proposal in store.load_lunch_proposals(db, user.user_id)
+                    if lunch_proposal.day == answers.day
+                ),
+                None,
+            )
+            # The lunch proposal of the day can be gone, e.g. after a run of
+            # `propose` in the daily scheduled job removed the lunch proposal of
+            # a day that has passed.
+            if lunch_proposal is None:
+                return LunchNotOrdered(
+                    answers.day, ReasonLunchIsNotOrdered.ORDERING_IS_CLOSED
+                )
+            return _approve_lunch_proposal(
+                http,
+                session,
+                db,
+                user,
+                lunch_days.get(lunch_proposal.feedr_date),
+                lunch_proposal,
+                answers,
+            )
 
 
 def _select_lunch_proposals(
@@ -538,21 +721,26 @@ def _approve_lunch_proposal(
     user: feedr.CanteenUser,
     lunch_day: feedr.LunchDay | None,
     lunch_proposal: store.SavedLunchProposal,
-) -> OrderedLunch | LunchNotOrdered:
+    answers: AnswersAboutItemsNotOrderedByFuelr | None = None,
+) -> OrderedLunch | LunchNotOrdered | ItemsNotOrderedByFuelr:
     """Orders one lunch proposal, unless the lunch can no longer be ordered.
 
     For a day whose lunch fuelr has ordered, cancels the items of the order that
     the lunch proposal no longer has, and orders the items that the lunch
-    proposal adds.
+    proposal adds. Cancels the items of the order that fuelr did not order and
+    that the user asked fuelr to cancel, and keeps the items that the user
+    keeps. Gives the items that the user has not answered about, and changes
+    nothing, when the order has such items.
 
     `lunch_day` is the day of the lunch proposal in Feedr's list of lunch days,
-    and None when Feedr no longer lists the day.
+    and None when Feedr no longer lists the day. `answers` are the user's
+    answers about items that fuelr did not order, which are saved first.
     """
     day = lunch_proposal.day
-    changes_order_by_fuelr = bool(lunch_proposal.order_item_ids)
+    changes_order_on_feedr = bool(lunch_proposal.order_item_ids)
     if lunch_day is None or not lunch_day.menu_is_published:
         return LunchNotOrdered(
-            day, ReasonLunchIsNotOrdered.ORDERING_IS_CLOSED, changes_order_by_fuelr
+            day, ReasonLunchIsNotOrdered.ORDERING_IS_CLOSED, changes_order_on_feedr
         )
     # Read the menu of the day again, because the menu, the user's Feedr
     # profile, and the credit can all change between the proposal and the
@@ -562,45 +750,98 @@ def _approve_lunch_proposal(
     menu = feedr.day_menu(http, session, lunch_day)
     if menu is None or not menu.orders_are_open:
         return LunchNotOrdered(
-            day, ReasonLunchIsNotOrdered.ORDERING_IS_CLOSED, changes_order_by_fuelr
+            day, ReasonLunchIsNotOrdered.ORDERING_IS_CLOSED, changes_order_on_feedr
         )
     order_of_day, lunch_proposal = _read_order_of_day(
         db, user.user_id, lunch_proposal, menu
     )
-    changes_order_by_fuelr = bool(order_of_day.items_ordered_by_fuelr)
+    if answers is not None:
+        order_of_day, lunch_proposal = _save_answers_about_items_not_ordered_by_fuelr(
+            db,
+            user.user_id,
+            lunch_proposal,
+            order_of_day,
+            answers.keep_by_order_item_id,
+        )
+        # The answers change the lunch of the day, so the lunch stays as the user
+        # saw the lunch, as after a change through `ask`. Without this, a later
+        # run of `propose` could pick the lunch of the day again, and replace a
+        # main that fuelr has ordered, e.g. when `approve` then fails to cancel
+        # an item that the user does not keep.
+        lunch_proposal = replace(
+            lunch_proposal,
+            overrides=_keep_lunch(lunch_proposal.overrides, lunch_proposal.picks),
+        )
+        store.save_overrides(
+            db, user.user_id, lunch_proposal.day, lunch_proposal.overrides
+        )
+    # `approve` never cancels an item of an order that is the user's alone, e.g.
+    # a lunch that the user ordered on Feedr's website, and never adds a lunch
+    # to such an order.
+    if order_of_day.is_users_own_order:
+        return LunchNotOrdered(
+            day,
+            ReasonLunchIsNotOrdered.DAY_HAS_ITEMS_NOT_ORDERED_BY_FUELR,
+            items_not_ordered_by_fuelr=order_of_day.items_without_answer,
+        )
+    if order_of_day.items_without_answer:
+        return ItemsNotOrderedByFuelr(day, order_of_day.items_without_answer)
+    # The items that the user keeps stay ordered, unless the user asked for no
+    # lunch on the day, which cancels them too.
+    items_kept_by_user = (
+        [] if lunch_proposal.overrides.no_lunch else order_of_day.items_kept_by_user
+    )
+    items_kept_by_user_to_cancel = (
+        order_of_day.items_kept_by_user if lunch_proposal.overrides.no_lunch else []
+    )
     # An unconfirmed order that Feedr placed is the lunch, so the order of the
-    # day needs no change, also when the order has items that fuelr did not
-    # order.
-    if lunch_proposal.status is store.LunchProposalStatus.ORDERED:
+    # day needs no change, unless the user asked fuelr to cancel an item that
+    # fuelr did not order.
+    if (
+        lunch_proposal.status is store.LunchProposalStatus.ORDERED
+        and not order_of_day.items_user_asked_to_cancel
+        and not items_kept_by_user_to_cancel
+    ):
         return OrderedLunch(
             day,
             lunch_proposal.picks,
+            items_kept_by_user,
             [],
             feedr.OrderCost(
                 paid_by_credit_pence=sum(
                     item.paid_by_credit_pence
-                    for item in order_of_day.items_ordered_by_fuelr
+                    for item in order_of_day.items_ordered_by_fuelr + items_kept_by_user
                 ),
                 paid_by_user_pence=0,
             ),
         )
-    # `approve` changes only an order whose items fuelr ordered, so that
-    # `approve` never cancels an item that the user ordered on Feedr's website,
-    # and never adds a lunch to a lunch that the user ordered there.
-    if order_of_day.items_not_ordered_by_fuelr:
-        return LunchNotOrdered(
-            day,
-            ReasonLunchIsNotOrdered.DAY_HAS_ITEMS_NOT_ORDERED_BY_FUELR,
-            changes_order_by_fuelr,
-            items_not_ordered_by_fuelr=order_of_day.items_not_ordered_by_fuelr,
-        )
-    menu = _menu_without_order_by_fuelr(menu, order_of_day.items_ordered_by_fuelr)
+    changes_order_on_feedr = bool(
+        order_of_day.items_ordered_by_fuelr
+        or order_of_day.items_user_asked_to_cancel
+        or items_kept_by_user_to_cancel
+    )
+    # The credit for the items of the order that `approve` keeps or orders: the
+    # credit of the day without the items that the user keeps, which stay
+    # ordered.
+    menu = _menu_for_lunch(menu, order_of_day)
+    menu = replace(
+        menu,
+        credit_pence=menu.credit_pence
+        - sum(item.paid_by_credit_pence for item in items_kept_by_user),
+    )
     # An item that fuelr has ordered stays ordered when the lunch proposal has
     # the same item, with the same quantity and the same option choices. Every
     # other item that fuelr has ordered is cancelled, e.g. a lemonade after the
     # user asked for two still waters in place of the lemonade, and every other
-    # pick is ordered.
-    items_to_cancel = list(order_of_day.items_ordered_by_fuelr)
+    # pick is ordered. The same holds for an item that the user asked fuelr to
+    # cancel: when the user then asked for the item again, e.g. "keep the Coke
+    # after all", the order keeps the item, which becomes an item that fuelr
+    # ordered.
+    items_to_cancel = (
+        order_of_day.items_ordered_by_fuelr
+        + order_of_day.items_user_asked_to_cancel
+        + items_kept_by_user_to_cancel
+    )
     # The lunch that Feedr has ordered once `approve` has made the order match
     # the lunch proposal, in the order of the lunch proposal.
     lunch: list[store.SavedPick] = []
@@ -626,7 +867,7 @@ def _approve_lunch_proposal(
             return LunchNotOrdered(
                 day,
                 ReasonLunchIsNotOrdered.PICK_IS_NOT_ON_MENU,
-                changes_order_by_fuelr,
+                changes_order_on_feedr,
                 name_of_pick=pick.name,
             )
         reasons = picker.find_reasons_item_cannot_be_proposed(
@@ -636,7 +877,7 @@ def _approve_lunch_proposal(
             return LunchNotOrdered(
                 day,
                 ReasonLunchIsNotOrdered.PICK_CANNOT_BE_PROPOSED,
-                changes_order_by_fuelr,
+                changes_order_on_feedr,
                 pick_that_cannot_be_proposed=PickThatCannotBeProposed(
                     item, reasons, menu.credit_pence
                 ),
@@ -651,7 +892,7 @@ def _approve_lunch_proposal(
             return LunchNotOrdered(
                 day,
                 ReasonLunchIsNotOrdered.PICK_CANNOT_BE_ORDERED_WITH_PROPOSED_OPTIONS,
-                changes_order_by_fuelr,
+                changes_order_on_feedr,
                 name_of_pick=item.name,
             )
         order_item = feedr.OrderItem(item, option_choices, pick.quantity)
@@ -664,7 +905,7 @@ def _approve_lunch_proposal(
             return LunchNotOrdered(
                 day,
                 ReasonLunchIsNotOrdered.ORDERED_ITEM_CANNOT_BE_CANCELLED,
-                changes_order_by_fuelr,
+                changes_order_on_feedr,
                 name_of_pick=ordered_item.name,
             )
     # An order above the credit is charged to the user. Each pick costs no
@@ -680,7 +921,7 @@ def _approve_lunch_proposal(
         return LunchNotOrdered(
             day,
             ReasonLunchIsNotOrdered.LUNCH_COSTS_MORE_THAN_CREDIT,
-            changes_order_by_fuelr,
+            changes_order_on_feedr,
             price_above_credit=PriceAboveCredit(price_pence, menu.credit_pence),
         )
     return _change_order_of_day(
@@ -692,10 +933,11 @@ def _approve_lunch_proposal(
             day,
             menu,
             lunch,
+            items_kept_by_user,
             kept_items,
             items_to_cancel,
             order_items,
-            changes_order_by_fuelr,
+            changes_order_on_feedr,
         ),
     )
 
@@ -744,7 +986,7 @@ def _change_order_of_day(
             return LunchNotOrdered(
                 day,
                 ReasonLunchIsNotOrdered.FEEDR_DID_NOT_CANCEL_ORDERED_ITEM,
-                change.changes_order_by_fuelr,
+                change.changes_order_on_feedr,
                 cancelled_items,
                 name_of_pick=ordered_item.name,
                 error_returned_by_feedr=str(error)
@@ -752,9 +994,11 @@ def _change_order_of_day(
                 else "Feedr did not answer.",
             )
         cancelled_items.append(ordered_item)
-    # The credit that the items that the order keeps used.
+    # The credit that the items that the order keeps used, the items that the
+    # user keeps included.
     paid_by_credit_for_kept_items_pence = sum(
-        item.paid_by_credit_pence for item in change.kept_items
+        item.paid_by_credit_pence
+        for item in change.kept_items + change.items_kept_by_user
     )
     if not change.order_items:
         store.save_order_item_ids(
@@ -763,6 +1007,7 @@ def _change_order_of_day(
         return OrderedLunch(
             day,
             change.lunch,
+            change.items_kept_by_user,
             cancelled_items,
             feedr.OrderCost(
                 paid_by_credit_pence=paid_by_credit_for_kept_items_pence,
@@ -790,7 +1035,7 @@ def _change_order_of_day(
         return LunchNotOrdered(
             day,
             ReasonLunchIsNotOrdered.FEEDR_DID_NOT_CONFIRM_ORDER,
-            change.changes_order_by_fuelr,
+            change.changes_order_on_feedr,
             cancelled_items,
         )
     except feedr.OrderNotPlaced as error:
@@ -800,12 +1045,14 @@ def _change_order_of_day(
         return LunchNotOrdered(
             day,
             ReasonLunchIsNotOrdered.FEEDR_DID_NOT_PLACE_ORDER,
-            change.changes_order_by_fuelr,
+            change.changes_order_on_feedr,
             cancelled_items,
             error_returned_by_feedr=str(error),
         )
     if confirmation is None:
-        return OrderedLunch(day, change.lunch, cancelled_items, None)
+        return OrderedLunch(
+            day, change.lunch, change.items_kept_by_user, cancelled_items, None
+        )
     # Feedr has placed the order. A confirmation that does not give one id for
     # each item of the order does not tell which items of the order are which,
     # so the order stays unconfirmed until a later read of the order of the day
@@ -821,6 +1068,7 @@ def _change_order_of_day(
     return OrderedLunch(
         day,
         change.lunch,
+        change.items_kept_by_user,
         cancelled_items,
         feedr.OrderCost(
             paid_by_credit_pence=paid_by_credit_for_kept_items_pence
@@ -842,7 +1090,8 @@ def _read_order_of_day(
     fuelr ordered an item when the lunch proposal holds Feedr's id for the item.
     For an unconfirmed order, also takes each other item that is an item of the
     lunch as an item that fuelr ordered, and saves the ids of those items.
-    Returns the lunch proposal as saved.
+    Splits the other items by the user's answer about each item. Returns the
+    lunch proposal as saved.
     """
     items_ordered_by_fuelr = [
         item
@@ -856,17 +1105,27 @@ def _read_order_of_day(
     ]
     if lunch_proposal.status is not store.LunchProposalStatus.UNCONFIRMED:
         return (
-            _OrderOfDay(items_ordered_by_fuelr, items_not_ordered_by_fuelr),
+            _split_order_of_day(
+                items_ordered_by_fuelr, items_not_ordered_by_fuelr, lunch_proposal
+            ),
             lunch_proposal,
         )
     # fuelr sent an order for the items of the lunch that the items that fuelr
     # had ordered did not cover. An item that Feedr lists and that is one of
-    # those items is an item of that order, which Feedr placed.
+    # those items is an item of that order, which Feedr placed. An item that
+    # the user has answered about is not, because Feedr listed the item before
+    # fuelr sent the order, e.g. a Coke that the user ordered on Feedr's
+    # website and keeps, on a day for which fuelr sent an order with a Coke.
     keys_of_items_sent = [_key_of_pick(pick) for pick in lunch_proposal.picks]
     for ordered_item in items_ordered_by_fuelr:
         if _key_of_ordered_item(ordered_item) in keys_of_items_sent:
             keys_of_items_sent.remove(_key_of_ordered_item(ordered_item))
+    ids_of_items_with_answer = set(
+        lunch_proposal.kept_order_item_ids + lunch_proposal.order_item_ids_to_cancel
+    )
     for ordered_item in list(items_not_ordered_by_fuelr):
+        if ordered_item.order_item_id in ids_of_items_with_answer:
+            continue
         if _key_of_ordered_item(ordered_item) in keys_of_items_sent:
             keys_of_items_sent.remove(_key_of_ordered_item(ordered_item))
             items_not_ordered_by_fuelr.remove(ordered_item)
@@ -881,31 +1140,132 @@ def _read_order_of_day(
     )
     order_item_ids = [item.order_item_id for item in items_ordered_by_fuelr]
     store.save_order_item_ids(db, user_id, lunch_proposal.day, order_item_ids, status)
+    lunch_proposal = replace(
+        lunch_proposal, status=status, order_item_ids=order_item_ids
+    )
     return (
-        _OrderOfDay(items_ordered_by_fuelr, items_not_ordered_by_fuelr),
-        replace(lunch_proposal, status=status, order_item_ids=order_item_ids),
+        _split_order_of_day(
+            items_ordered_by_fuelr, items_not_ordered_by_fuelr, lunch_proposal
+        ),
+        lunch_proposal,
     )
 
 
-def _menu_without_order_by_fuelr(
-    menu: feedr.DayMenu, items_ordered_by_fuelr: list[feedr.OrderedItem]
-) -> feedr.DayMenu:
-    """The menu of a day as the user could order from the menu if fuelr cancelled
-    the items that fuelr ordered for the day.
-
-    The credit is the credit that Feedr gives, plus the credit that the items
-    that fuelr ordered used, which cancelling the items gives back. An item that
-    fuelr ordered is not sold out, e.g. when the vendor can serve no more
-    lunches that day, because cancelling the item frees the item for the user.
+def _split_order_of_day(
+    items_ordered_by_fuelr: list[feedr.OrderedItem],
+    items_not_ordered_by_fuelr: list[feedr.OrderedItem],
+    lunch_proposal: store.SavedLunchProposal,
+) -> _OrderOfDay:
+    """Splits the items that fuelr did not order by the user's answers that the
+    lunch proposal holds.
     """
-    core_ids_ordered_by_fuelr = {item.core_id for item in items_ordered_by_fuelr}
+    return _OrderOfDay(
+        items_ordered_by_fuelr=items_ordered_by_fuelr,
+        items_kept_by_user=[
+            item
+            for item in items_not_ordered_by_fuelr
+            if item.order_item_id in lunch_proposal.kept_order_item_ids
+        ],
+        items_user_asked_to_cancel=[
+            item
+            for item in items_not_ordered_by_fuelr
+            if item.order_item_id in lunch_proposal.order_item_ids_to_cancel
+        ],
+        items_without_answer=[
+            item
+            for item in items_not_ordered_by_fuelr
+            if item.order_item_id not in lunch_proposal.kept_order_item_ids
+            and item.order_item_id not in lunch_proposal.order_item_ids_to_cancel
+        ],
+    )
+
+
+def _save_answers_about_items_not_ordered_by_fuelr(
+    db: sqlite3.Connection,
+    user_id: str,
+    lunch_proposal: store.SavedLunchProposal,
+    order_of_day: _OrderOfDay,
+    keep_by_order_item_id: Mapping[int, bool],
+) -> tuple[_OrderOfDay, store.SavedLunchProposal]:
+    """Saves the user's answers about the items of the order of a day that fuelr
+    did not order.
+
+    An answer replaces an earlier answer about the same item. An answer about an
+    item that Feedr no longer lists is not saved. Returns the order of the day,
+    split by the answers, and the lunch proposal as saved.
+    """
+    ids_of_items_not_ordered_by_fuelr = {
+        item.order_item_id
+        for item in order_of_day.items_kept_by_user
+        + order_of_day.items_user_asked_to_cancel
+        + order_of_day.items_without_answer
+    }
+    answers = {
+        order_item_id: keep
+        for order_item_id, keep in keep_by_order_item_id.items()
+        if order_item_id in ids_of_items_not_ordered_by_fuelr
+    }
+    kept_order_item_ids = [
+        order_item_id
+        for order_item_id in lunch_proposal.kept_order_item_ids
+        if order_item_id not in answers
+    ] + [order_item_id for order_item_id, keep in answers.items() if keep]
+    order_item_ids_to_cancel = [
+        order_item_id
+        for order_item_id in lunch_proposal.order_item_ids_to_cancel
+        if order_item_id not in answers
+    ] + [order_item_id for order_item_id, keep in answers.items() if not keep]
+    store.save_answers_about_items_not_ordered_by_fuelr(
+        db,
+        user_id,
+        lunch_proposal.day,
+        kept_order_item_ids,
+        order_item_ids_to_cancel,
+    )
+    lunch_proposal = replace(
+        lunch_proposal,
+        kept_order_item_ids=kept_order_item_ids,
+        order_item_ids_to_cancel=order_item_ids_to_cancel,
+    )
+    return (
+        _split_order_of_day(
+            order_of_day.items_ordered_by_fuelr,
+            order_of_day.items_kept_by_user
+            + order_of_day.items_user_asked_to_cancel
+            + order_of_day.items_without_answer,
+            lunch_proposal,
+        ),
+        lunch_proposal,
+    )
+
+
+def _menu_for_lunch(menu: feedr.DayMenu, order_of_day: _OrderOfDay) -> feedr.DayMenu:
+    """The menu of a day for the lunch of the day: the menu as the user could
+    order from the menu if the order of the day had none of the items that fuelr
+    ordered, that the user keeps, or that the user asked fuelr to cancel.
+
+    The credit is the credit that Feedr gives, plus the credit that those items
+    used. Cancelling an item that fuelr ordered or that the user asked fuelr to
+    cancel gives the credit of the item back, and an item that the user keeps
+    is part of the lunch, which uses the credit of the day. An item that fuelr
+    ordered or that the user asked fuelr to cancel is not sold out, e.g. when
+    the vendor can serve no more lunches that day, because cancelling the item
+    frees the item for the user.
+    """
+    items_to_free = (
+        order_of_day.items_ordered_by_fuelr + order_of_day.items_user_asked_to_cancel
+    )
+    core_ids_to_free = {item.core_id for item in items_to_free}
     return replace(
         menu,
         credit_pence=menu.credit_pence
-        + sum(item.paid_by_credit_pence for item in items_ordered_by_fuelr),
+        + sum(
+            item.paid_by_credit_pence
+            for item in items_to_free + order_of_day.items_kept_by_user
+        ),
         items=[
             replace(item, is_sold_out=False)
-            if item.core_id in core_ids_ordered_by_fuelr
+            if item.core_id in core_ids_to_free
             else item
             for item in menu.items
         ],
@@ -948,7 +1308,9 @@ def _order_matches_lunch(
     )
 
 
-def respond_to_message(message: str) -> DayIsUnclear | ReplyAboutDay:
+def respond_to_message(
+    message: str, answers: AnswersAboutItemsNotOrderedByFuelr | None = None
+) -> DayIsUnclear | ItemsNotOrderedByFuelr | ReplyAboutDay:
     """Answers a message about the lunch of one day, and makes the change that the
     message asks for.
 
@@ -956,6 +1318,14 @@ def respond_to_message(message: str) -> DayIsUnclear | ReplyAboutDay:
     an answer and changes nothing. A change is saved with the earlier changes
     of the day, and the lunch of the day is made again from the menu with the
     changes.
+
+    When the order of the day has items that fuelr did not order and that the
+    user has not answered about, e.g. a drink that the user added on Feedr's
+    website, gives the items and changes nothing. The caller asks the user
+    whether to keep each item and calls this again with the same message and
+    `answers`, which name the day that the first call found. The answers are
+    saved, and the lunch is made again with them, also for a message that asks
+    only a question.
     """
     openai_api_key = _load_openai_api_key()
     with feedr.client() as http:
@@ -983,13 +1353,18 @@ def respond_to_message(message: str) -> DayIsUnclear | ReplyAboutDay:
             ]
             if not lunch_proposals:
                 return DayIsUnclear([], [])
-            days = _ask_model_to_find_days(
-                http,
-                openai_api_key,
-                message,
-                datetime.now(user.timezone).date(),
-                days_to_ask_about,
-            )
+            if answers is None:
+                days = _ask_model_to_find_days(
+                    http,
+                    openai_api_key,
+                    message,
+                    datetime.now(user.timezone).date(),
+                    days_to_ask_about,
+                )
+            # The first call found the day of the message, so the model is not
+            # asked again, and the answers are saved for that day.
+            else:
+                days = [answers.day] if answers.day in days_to_ask_about else []
             # The model never picks a day for the user. A message that names no
             # day, or that could mean two days, e.g. "Tuesday" when Feedr lists
             # two Tuesdays, gets the question "which day?".
@@ -1007,6 +1382,7 @@ def respond_to_message(message: str) -> DayIsUnclear | ReplyAboutDay:
                 user.user_id,
                 lunch_proposal,
                 published_lunch_days[lunch_proposal.feedr_date],
+                answers,
             )
             if day_to_change is None:
                 return ReplyAboutDay(
@@ -1015,6 +1391,14 @@ def respond_to_message(message: str) -> DayIsUnclear | ReplyAboutDay:
                     None,
                     ReasonLunchIsNotChanged.MENU_IS_NOT_AVAILABLE,
                 )
+            order_of_day = day_to_change.order_of_day
+            if (
+                order_of_day.items_without_answer
+                and not order_of_day.is_users_own_order
+            ):
+                return ItemsNotOrderedByFuelr(
+                    lunch_proposal.day, order_of_day.items_without_answer
+                )
             answer, change = _ask_model_about_day(
                 http,
                 session,
@@ -1022,9 +1406,12 @@ def respond_to_message(message: str) -> DayIsUnclear | ReplyAboutDay:
                 message,
                 day_to_change.menu,
                 day_to_change.lunch_proposal,
+                order_of_day.items_kept_by_user,
             )
             if change is None:
-                return ReplyAboutDay(lunch_proposal.day, answer, None, None)
+                if answers is None:
+                    return ReplyAboutDay(lunch_proposal.day, answer, None, None)
+                change = _NO_CHANGE_TO_LUNCH
             return _change_lunch_of_day(
                 http, session, db, user, openai_api_key, day_to_change, change, answer
             )
@@ -1105,17 +1492,24 @@ def _read_day_to_change(
     user_id: str,
     lunch_proposal: store.SavedLunchProposal,
     lunch_day: feedr.LunchDay,
+    answers: AnswersAboutItemsNotOrderedByFuelr | None = None,
 ) -> _DayToChange | None:
     """Reads the menu and the order of the day of a lunch proposal from Feedr.
 
-    Returns None when Feedr has no menu for the day.
+    Saves the user's answers about the items of the order that fuelr did not
+    order first, when there are answers. Returns None when Feedr has no menu
+    for the day.
     """
     menu = feedr.day_menu(http, session, lunch_day)
     if menu is None:
         return None
     order_of_day, lunch_proposal = _read_order_of_day(db, user_id, lunch_proposal, menu)
-    if not order_of_day.items_not_ordered_by_fuelr:
-        menu = _menu_without_order_by_fuelr(menu, order_of_day.items_ordered_by_fuelr)
+    if answers is not None:
+        order_of_day, lunch_proposal = _save_answers_about_items_not_ordered_by_fuelr(
+            db, user_id, lunch_proposal, order_of_day, answers.keep_by_order_item_id
+        )
+    if not order_of_day.is_users_own_order:
+        menu = _menu_for_lunch(menu, order_of_day)
     return _DayToChange(lunch_proposal, menu, order_of_day)
 
 
@@ -1136,16 +1530,17 @@ def _change_lunch_of_day(
     menu = day_to_change.menu
     order_of_day = day_to_change.order_of_day
     day = lunch_proposal.day
-    # `approve` changes only an order whose items fuelr ordered, so a changed
-    # lunch for a day whose order has other items could not be ordered. A
-    # second order for the day would give the user two lunches.
-    if order_of_day.items_not_ordered_by_fuelr:
+    # `approve` never changes an order that is the user's alone, e.g. a lunch
+    # that the user ordered on Feedr's website, so a changed lunch for such a
+    # day could not be ordered. A second order for the day would give the user
+    # two lunches.
+    if order_of_day.is_users_own_order:
         return ReplyAboutDay(
             day,
             answer,
             None,
             ReasonLunchIsNotChanged.DAY_HAS_ITEMS_NOT_ORDERED_BY_FUELR,
-            items_not_ordered_by_fuelr=order_of_day.items_not_ordered_by_fuelr,
+            items_not_ordered_by_fuelr=order_of_day.items_without_answer,
         )
     if not menu.orders_are_open:
         return ReplyAboutDay(
@@ -1177,18 +1572,38 @@ def _change_lunch_of_day(
                 read_option_groups,
                 core_ids_of_sides_not_eaten_on_their_own,
                 picker.LunchOverrides(),
+                order_of_day.items_kept_by_user,
+                order_of_day.items_user_asked_to_cancel,
             )
             lunch = [
                 store.SavedPick.from_order_item(pick)
                 for pick in original_lunch_proposal.picks
             ]
-    overrides = _apply_change(lunch_proposal.overrides, change, lunch)
+    overrides, items_kept_by_user_to_cancel = _apply_change(
+        lunch_proposal.overrides, change, lunch, order_of_day.items_kept_by_user, menu
+    )
+    # A change can remove an item that the user keeps, e.g. "cancel the Coke",
+    # or "no drink" for a lunch whose drink the user ordered on Feedr's
+    # website. fuelr saves the change as the user's answer to cancel the item,
+    # so that the next `approve` cancels the item. "Go back to the original
+    # lunch" then does not bring the item back, as for an item that the user
+    # did not keep when fuelr asked.
+    if items_kept_by_user_to_cancel:
+        order_of_day, lunch_proposal = _save_answers_about_items_not_ordered_by_fuelr(
+            db,
+            user.user_id,
+            lunch_proposal,
+            order_of_day,
+            {item.order_item_id: False for item in items_kept_by_user_to_cancel},
+        )
     changed_lunch_proposal = picker.propose_lunch(
         menu,
         user,
         read_option_groups,
         core_ids_of_sides_not_eaten_on_their_own,
         overrides,
+        order_of_day.items_kept_by_user,
+        order_of_day.items_user_asked_to_cancel,
     )
     # Keep the lunch that `ask` shows the user, so that the lunch stays as the
     # user sees the lunch now, e.g. with the main that fuelr picks after "not
@@ -1207,14 +1622,26 @@ def _change_lunch_of_day(
             ),
         )
     store.save_lunch_proposal(db, user.user_id, changed_lunch_proposal)
-    changes_order_by_fuelr = bool(order_of_day.items_ordered_by_fuelr)
+    # The items of the order that `approve` cancels, other than items that fuelr
+    # ordered: the items that the user asked fuelr to cancel, and, on a day with
+    # no lunch, the items that the user keeps.
+    items_to_cancel_for_user = order_of_day.items_user_asked_to_cancel + (
+        order_of_day.items_kept_by_user if overrides.no_lunch else []
+    )
+    changes_order_on_feedr = bool(
+        order_of_day.items_ordered_by_fuelr or items_to_cancel_for_user
+    )
     # The changed lunch can be the lunch that fuelr has ordered, e.g. after "go
     # back to the original lunch", or after a change that the picker cannot
     # make, such as a side that has sold out. Feedr's order then needs no
     # change, so the lunch proposal stays ordered, and `ask` does not tell the
     # user to run `approve`, which would change nothing.
-    if changes_order_by_fuelr and _order_matches_lunch(
-        order_of_day.items_ordered_by_fuelr, changed_lunch_proposal.picks
+    if (
+        changes_order_on_feedr
+        and not items_to_cancel_for_user
+        and _order_matches_lunch(
+            order_of_day.items_ordered_by_fuelr, changed_lunch_proposal.picks
+        )
     ):
         store.save_order_item_ids(
             db,
@@ -1223,13 +1650,13 @@ def _change_lunch_of_day(
             [item.order_item_id for item in order_of_day.items_ordered_by_fuelr],
             store.LunchProposalStatus.ORDERED,
         )
-        changes_order_by_fuelr = False
+        changes_order_on_feedr = False
     return ReplyAboutDay(
         day,
         answer,
         changed_lunch_proposal,
         None,
-        changes_order_by_fuelr=changes_order_by_fuelr,
+        changes_order_on_feedr=changes_order_on_feedr,
     )
 
 
@@ -1290,8 +1717,12 @@ def _ask_model_about_day(
     message: str,
     menu: feedr.DayMenu,
     lunch_proposal: store.SavedLunchProposal,
+    items_kept_by_user: list[feedr.OrderedItem],
 ) -> tuple[str, _ChangeToLunch | None]:
     """Asks the model to answer a message about the lunch of one day.
+
+    `items_kept_by_user` are the items of the day's order that fuelr did not
+    order and that the user keeps, which are part of the lunch.
 
     Returns the model's answer to a question in the message, which is empty
     when the message asks no question, and the change that the message asks
@@ -1338,7 +1769,12 @@ def _ask_model_about_day(
             }
             for key, item in items_by_key.items()
         ],
-        # An item that the menu no longer lists has no key, so the model is not
+        # The lunch has the items that the user keeps too, e.g. a drink that
+        # the user added on Feedr's website, so that the model can answer a
+        # question about the lunch, count the drinks of the lunch for "another
+        # drink", and leave the drink out for "cancel the Coke". Feedr names the
+        # option choices of an ordered item without their option groups. An
+        # item that the menu no longer lists has no key, so the model is not
         # told about the item.
         "lunch": [
             {
@@ -1348,9 +1784,20 @@ def _ask_model_about_day(
                     f"{choice.group_name}: {choice.name}"
                     for choice in pick.option_choices
                 ],
+                "ordered_on_feedr_website": False,
             }
             for pick in lunch_proposal.picks
             if pick.core_id in keys_by_core_id
+        ]
+        + [
+            {
+                "item": keys_by_core_id[item.core_id],
+                "quantity": item.quantity,
+                "options": item.option_choice_names,
+                "ordered_on_feedr_website": True,
+            }
+            for item in items_kept_by_user
+            if item.core_id in keys_by_core_id
         ],
         "earlier_changes": {
             "included_items": [
@@ -1649,7 +2096,9 @@ def _apply_change(
     overrides: picker.LunchOverrides,
     change: _ChangeToLunch,
     lunch: list[store.SavedPick],
-) -> picker.LunchOverrides:
+    items_kept_by_user: list[feedr.OrderedItem],
+    menu: feedr.DayMenu,
+) -> tuple[picker.LunchOverrides, list[feedr.OrderedItem]]:
     """Adds a change that the user asked for to the earlier changes of the day.
 
     `lunch` is the lunch of the day before the change, which the user has seen.
@@ -1661,9 +2110,55 @@ def _apply_change(
     applies to the sides or the drinks that the lunch keeps. An item that the
     user asks for on a day with no lunch brings the lunch back, because the
     user wants the item.
+
+    `items_kept_by_user` are the items of the day's order that fuelr did not
+    order and that the user keeps. They are part of the lunch too, so the
+    change can remove them, e.g. "cancel the Coke". Returns the changes of the
+    day with the change, and the items that the user keeps and that the change
+    removes, which the user then asks fuelr to cancel.
     """
     if change.forget_earlier_changes:
         overrides = picker.LunchOverrides()
+    items_kept_by_user = list(items_kept_by_user)
+    items_kept_by_user_to_cancel: list[feedr.OrderedItem] = []
+
+    def cancel_items_kept_by_user(core_id: str) -> None:
+        for item in list(items_kept_by_user):
+            if item.core_id == core_id:
+                items_kept_by_user.remove(item)
+                items_kept_by_user_to_cancel.append(item)
+
+    # The model gives the number of an item that the lunch should have, and the
+    # items that the user keeps are part of the lunch. "Another Coke" for a
+    # lunch with a Coke that the user keeps therefore asks for two Cokes, and
+    # fuelr adds one Coke. A change to the option choices of an item that the
+    # user keeps, or fewer of the item than the user keeps, cancels the kept
+    # item, and fuelr orders the item as the change asks for it, because Feedr
+    # cannot change an item of an order.
+    included_items_of_change = []
+    for included_item in change.included_items:
+        quantity_kept_by_user = sum(
+            item.quantity
+            for item in items_kept_by_user
+            if item.core_id == included_item.core_id
+        )
+        if not quantity_kept_by_user:
+            included_items_of_change.append(included_item)
+        elif (
+            included_item.option_groups
+            or included_item.quantity < quantity_kept_by_user
+        ):
+            cancel_items_kept_by_user(included_item.core_id)
+            included_items_of_change.append(included_item)
+        elif included_item.quantity > quantity_kept_by_user:
+            included_items_of_change.append(
+                replace(
+                    included_item,
+                    quantity=included_item.quantity - quantity_kept_by_user,
+                )
+            )
+    for left_out_item in change.left_out_items:
+        cancel_items_kept_by_user(left_out_item.core_id)
     # Keep the lunch that the user has seen, so that a change changes only what
     # the user asks for. Without this, the picker would pick the main, the
     # sides, and the drinks again, and "no drink" would replace the Smacked
@@ -1683,7 +2178,7 @@ def _apply_change(
         left_out_item.core_id: left_out_item
         for left_out_item in overrides.left_out_items
     }
-    for included_item in change.included_items:
+    for included_item in included_items_of_change:
         left_out_items.pop(included_item.core_id, None)
         earlier_included_item = included_items.get(included_item.core_id)
         if earlier_included_item is not None:
@@ -1711,10 +2206,14 @@ def _apply_change(
     # Fanta" would keep the Fanta. "Only one drink" after "two lemonades" keeps
     # one lemonade, and "another drink" after "one lemonade" keeps the
     # lemonade. The items that the change asks for stay as the change asks for
-    # them, e.g. the Coke of "a Coke and no other drink".
+    # them, e.g. the Coke of "a Coke and no other drink". The items that the
+    # user keeps count before the other items of the lunch, because the user
+    # ordered them, and the number cancels a kept item that does not fit it,
+    # e.g. a drink that the user ordered on Feedr's website after "no drink".
     core_ids_in_change = {
-        included_item.core_id for included_item in change.included_items
+        included_item.core_id for included_item in included_items_of_change
     }
+    categories_by_core_id = {item.core_id: item.category for item in menu.items}
     for category, number in (
         (feedr.ItemCategory.SIDE, change.number_of_sides),
         (feedr.ItemCategory.DRINK, change.number_of_drinks),
@@ -1723,9 +2222,17 @@ def _apply_change(
             continue
         number_left = number - sum(
             included_item.quantity
-            for included_item in change.included_items
+            for included_item in included_items_of_change
             if included_item.category is category
         )
+        for item in list(items_kept_by_user):
+            if categories_by_core_id.get(item.core_id) is not category:
+                continue
+            if item.quantity <= number_left:
+                number_left -= item.quantity
+            else:
+                items_kept_by_user.remove(item)
+                items_kept_by_user_to_cancel.append(item)
         items_to_limit = sorted(
             (
                 included_item
@@ -1745,18 +2252,21 @@ def _apply_change(
                 included_items[included_item.core_id] = replace(
                     included_item, quantity=quantity
                 )
-    return picker.LunchOverrides(
-        included_items=tuple(included_items.values()),
-        left_out_items=tuple(left_out_items.values()),
-        number_of_sides=overrides.number_of_sides
-        if change.number_of_sides is None
-        else change.number_of_sides,
-        number_of_drinks=overrides.number_of_drinks
-        if change.number_of_drinks is None
-        else change.number_of_drinks,
-        no_lunch=change.no_lunch
-        if change.no_lunch is not None
-        else overrides.no_lunch and not change.included_items,
+    return (
+        picker.LunchOverrides(
+            included_items=tuple(included_items.values()),
+            left_out_items=tuple(left_out_items.values()),
+            number_of_sides=overrides.number_of_sides
+            if change.number_of_sides is None
+            else change.number_of_sides,
+            number_of_drinks=overrides.number_of_drinks
+            if change.number_of_drinks is None
+            else change.number_of_drinks,
+            no_lunch=change.no_lunch
+            if change.no_lunch is not None
+            else overrides.no_lunch and not change.included_items,
+        ),
+        items_kept_by_user_to_cancel,
     )
 
 
