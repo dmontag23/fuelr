@@ -131,9 +131,10 @@ def test_propose_picks_the_main_that_uses_the_most_credit(propose, db_path):
             1800,
             [
                 {
-                    "item_id": "menu-item-beef",
+                    "core_id": "64c0ffee0000000000000102",
                     "name": "Slow-cooked beef with mash",
                     "vendor_name": "Example Kitchen",
+                    "category": "main",
                     "price_pence": 1495,
                     "option_choices": [],
                     "quantity": 1,
@@ -185,9 +186,16 @@ def test_propose_sends_the_requests_feedr_expects(propose, fake_feedr):
         ) in query
     assert (
         "fragment MenuItemFields on CCMenuItem "
-        "{ id submenuId vendorLocationId quantityRemaining"
+        "{ submenuId vendorLocationId quantityRemaining"
     ) in query
     assert "liveVariation { _id priceCustomerFacing }" in query
+    # The menu request also reads the items that the user has ordered for the
+    # day, with the argument that Feedr's web app sends.
+    assert (
+        "orderedItems(input: {acrossAllLocations: true}) "
+        "{ items { id name qty amountSubsidised canCancel options { items { name } } "
+        "liveMenuItem { coreLiveItem { _id } } } }"
+    ) in query
     assert (
         "liveMenuItem { _id name shortDescription isActive dietaries allergens" in query
     )
@@ -366,9 +374,10 @@ def test_propose_makes_the_option_choice_that_a_main_needs(
     ((*_, picks),) = lunch_proposals(db_path)
     assert picks == [
         {
-            "item_id": "menu-item-beef",
+            "core_id": "64c0ffee0000000000000102",
             "name": "Slow-cooked beef with mash",
             "vendor_name": "Example Kitchen",
+            "category": "main",
             "price_pence": 1495,
             "option_choices": [
                 {
@@ -1304,8 +1313,7 @@ def test_propose_says_so_when_the_menu_has_no_mains(propose, fake_feedr):
 
 
 def test_a_day_that_already_has_an_order_is_skipped(propose, fake_feedr, db_path):
-    lunch = fake_feedr.user["upcomingCcMenus"][0]["lunch"]
-    lunch["orderedItems"]["orderPlaced"] = True
+    fake_feedr.order_on_website(chicken(fake_feedr))
 
     code, out, _ = propose()
 
@@ -1372,8 +1380,7 @@ def test_propose_replaces_the_lunch_proposals_of_an_earlier_run(
     propose()
     # Between the two runs, the user orders Monday's lunch on Feedr's website,
     # and Tuesday's credit goes down.
-    monday, _ = fake_feedr.user["upcomingCcMenus"]
-    monday["lunch"]["orderedItems"]["orderPlaced"] = True
+    fake_feedr.order_on_website(chicken(fake_feedr))
     fake_feedr.meal_service(TUESDAY)["availableSubsidy"] = 12
 
     code, _, _ = propose()
@@ -1395,7 +1402,7 @@ def test_a_failed_run_keeps_the_lunch_proposals_of_the_earlier_run(
     code, _, err = propose()
 
     assert code == 1
-    assert err == "Feedr returned an error: Internal error\n"
+    assert err == "Feedr returned an error: Internal error. Try again in a minute.\n"
     assert lunch_proposals(db_path) == saved
 
 
@@ -1439,7 +1446,9 @@ def test_feedr_blocking_the_request_is_reported_with_its_status(propose, fake_fe
     code, _, err = propose()
 
     assert code == 1
-    assert err == "Feedr did not accept the request (HTTP 403).\n"
+    assert err == (
+        "Feedr did not accept the request (HTTP 403). Try again in a minute.\n"
+    )
 
 
 def test_no_network_is_reported(propose, fake_feedr):

@@ -4,6 +4,7 @@ import argparse
 import getpass
 import os
 import sys
+from dataclasses import replace
 from datetime import date
 
 import httpx
@@ -73,6 +74,14 @@ def main(argv: list[str] | None = None) -> int:
             file=sys.stderr,
         )
         return 1
+    # A request to Feedr's API can fail once and then work when fuelr sends the
+    # same request again, e.g. a request that failed with "HTTP fetch failed
+    # from 'menu-manager': 502: Bad Gateway". Tell the user to try again,
+    # because sending the request again is the only thing that the user can do
+    # about the error.
+    except feedr.RequestFailed as error:
+        print(f"{error} Try again in a minute.", file=sys.stderr)
+        return 1
     except (feedr.FeedrError, llm.LLMError) as error:
         print(error, file=sys.stderr)
         return 1
@@ -136,26 +145,54 @@ def propose() -> None:
 
 
 def ask(message: list[str]) -> None:
-    """Answers a message about the lunch of one day and prints the reply."""
+    """Answers a message about the lunch of one day and prints the reply.
+
+    When the changed lunch leaves credit, asks whether to add the sides and
+    drinks that fuelr suggests for the credit.
+    """
     # The words of a message that the user typed without quotes reach fuelr as
     # separate arguments, e.g. `fuelr ask no drink on Tuesday`.
     reply = core.respond_to_message(" ".join(message))
     if isinstance(reply, core.DayIsUnclear):
         print(_ask_which_day(reply))
         return
-    parts = []
-    if reply.answer:
-        parts.append(reply.answer)
-    if reply.reason_lunch_is_not_changed is not None:
-        parts.append(_explain_why_lunch_is_not_changed(reply))
-    if reply.lunch_proposal is not None:
-        parts.append(_describe_lunch_proposal(reply.lunch_proposal))
-    if not parts:
-        parts.append(
-            "fuelr found no question and no change about "
-            f"{_name_day(reply.day)} in your message."
-        )
+    parts = [reply.answer] if reply.answer else []
+    lunch_proposal = reply.lunch_proposal
+    # fuelr asks whether to add the sides and drinks that fuelr suggests only
+    # when the user can answer the question in a terminal. When nothing can
+    # answer the question, e.g. when a script runs `fuelr ask` with its input
+    # from a file, the line that suggests the sides and drinks says instead
+    # that fuelr adds them if the user asks.
+    if (
+        lunch_proposal is None
+        or not lunch_proposal.suggested_sides_and_drinks
+        or not sys.stdin.isatty()
+    ):
+        parts.extend(_describe_reply_about_day(reply))
+        if not parts:
+            parts.append(
+                "fuelr found no question and no change about "
+                f"{_name_day(reply.day)} in your message."
+            )
+        print("\n\n".join(parts))
+        return
+    # The question takes the place of the line that suggests the sides and
+    # drinks.
+    parts.append(
+        _describe_lunch_proposal(replace(lunch_proposal, suggested_sides_and_drinks=[]))
+    )
     print("\n\n".join(parts))
+    if _ask_whether_to_add_sides_and_drinks(lunch_proposal):
+        reply = core.add_sides_and_drinks_to_lunch(
+            reply.day, lunch_proposal.suggested_sides_and_drinks
+        )
+        print()
+        print("\n\n".join(_describe_reply_about_day(reply)))
+        return
+    reminder = _remind_to_approve(reply)
+    if reminder is not None:
+        print()
+        print(reminder)
 
 
 def approve(days_of_month: list[int]) -> None:
@@ -186,6 +223,8 @@ def _describe_lunch_proposal(lunch_proposal: picker.LunchProposal) -> str:
     the total against the credit is green, and a day with no lunch is yellow.
     """
     day = _name_day(lunch_proposal.day)
+    if lunch_proposal.overrides.no_lunch:
+        return f"{day}\n  {_style_text('No lunch, as you asked.', _YELLOW)}"
     if lunch_proposal.reasons_for_no_main is not None:
         reasons = _explain_reasons_for_no_main(
             lunch_proposal.reasons_for_no_main, lunch_proposal.credit_pence
@@ -205,14 +244,19 @@ def _describe_lunch_proposal(lunch_proposal: picker.LunchProposal) -> str:
             f"of your {_to_pounds(lunch_proposal.credit_pence)} credit", _GREEN
         )
         lines.append(f"{total}  {credit}")
-    # An item that the user asked for through `ask` can fail to be added on a
-    # later run of `propose` too, e.g. because the item has sold out since.
+    # An item that the lunch keeps can fail to be added on a later run of
+    # `propose` too, e.g. because the item has sold out since.
     for included_item_not_added in lunch_proposal.included_items_not_added:
         explanation = _explain_why_included_item_was_not_added(included_item_not_added)
         lines.append(f"  {_style_text(explanation, _YELLOW)}")
     for option_choice_not_used in lunch_proposal.option_choices_not_used:
         explanation = _explain_why_option_choice_was_not_used(option_choice_not_used)
         lines.append(f"  {_style_text(explanation, _YELLOW)}")
+    for number_not_reached in lunch_proposal.numbers_not_reached:
+        explanation = _explain_why_number_was_not_reached(number_not_reached)
+        lines.append(f"  {_style_text(explanation, _YELLOW)}")
+    if lunch_proposal.suggested_sides_and_drinks:
+        lines.append(f"  {_suggest_sides_and_drinks(lunch_proposal)}")
     return "\n".join(lines)
 
 
@@ -231,17 +275,85 @@ def _ask_which_day(reply: core.DayIsUnclear) -> str:
     return f"Which day do you mean? Name the day in your message, e.g. {days}."
 
 
+def _describe_reply_about_day(reply: core.ReplyAboutDay) -> list[str]:
+    """Describes in paragraphs what `ask` did to the lunch of a day: why the lunch
+    was not changed, or the changed lunch, and when the user has to run
+    `approve` for the change.
+    """
+    parts = []
+    if reply.reason_lunch_is_not_changed is not None:
+        parts.append(_explain_why_lunch_is_not_changed(reply))
+    if reply.lunch_proposal is not None:
+        parts.append(_describe_lunch_proposal(reply.lunch_proposal))
+    reminder = _remind_to_approve(reply)
+    if reminder is not None:
+        parts.append(reminder)
+    return parts
+
+
+def _remind_to_approve(reply: core.ReplyAboutDay) -> str | None:
+    """Tells the user to run `approve` when a changed lunch changes an order that
+    fuelr placed. Returns None when the user does not need to run `approve`.
+    """
+    # Feedr keeps the order that fuelr placed for the day until `approve`
+    # changes the order, so the user has to run `approve` for the change. A
+    # changed lunch with no items, e.g. after the user asked for no lunch on the
+    # day, cancels the order.
+    if not reply.changes_order_by_fuelr or reply.lunch_proposal is None:
+        return None
+    change = "change it" if reply.lunch_proposal.picks else "cancel it"
+    return (
+        "Your order on Feedr has not changed yet. "
+        f"Run `fuelr approve {reply.day.day}` to {change}."
+    )
+
+
+def _ask_whether_to_add_sides_and_drinks(lunch_proposal: picker.LunchProposal) -> bool:
+    """Asks the user whether to add the sides and drinks that fuelr suggests for
+    the credit that a changed lunch leaves, e.g. "£2.49 of your credit is left.
+    Add Spicy Edamame (£2.00) to Thu 24 Dec? [y/N]".
+
+    Returns True when the user answers yes. Every other answer is no, and so is
+    no answer at all, e.g. when the user presses Ctrl-D, because fuelr adds no
+    item that the user does not ask for.
+    """
+    credit_left_pence = lunch_proposal.credit_pence - sum(
+        pick.price_pence for pick in lunch_proposal.picks
+    )
+    sides_and_drinks = _join_in_words(
+        [
+            f"{_name_with_quantity(order_item.item.name, order_item.quantity)} "
+            f"({_to_pounds(order_item.price_pence)})"
+            for order_item in lunch_proposal.suggested_sides_and_drinks
+        ],
+        "and",
+    )
+    try:
+        answer = input(
+            f"  {_to_pounds(credit_left_pence)} of your credit is left. "
+            f"Add {sides_and_drinks} to {_name_day(lunch_proposal.day)}? [y/N] "
+        )
+    except EOFError:
+        # The terminal shows no new line after Ctrl-D, so print one to end the
+        # line of the question.
+        print()
+        return False
+    return answer.strip().lower() in ("y", "yes")
+
+
 def _explain_why_lunch_is_not_changed(reply: core.ReplyAboutDay) -> str:
     """Explains in a sentence why `ask` did not change the lunch of a day."""
     day = _name_day(reply.day)
     reason = reply.reason_lunch_is_not_changed
     if reason is core.ReasonLunchIsNotChanged.MENU_IS_NOT_AVAILABLE:
         explanation = f"Feedr has no menu for {day}."
-    elif reason is core.ReasonLunchIsNotChanged.DAY_HAS_ORDER:
+    elif reason is core.ReasonLunchIsNotChanged.DAY_HAS_ITEMS_NOT_ORDERED_BY_FUELR:
+        items = reply.items_not_ordered_by_fuelr
         explanation = (
-            f"fuelr did not change the lunch, because {day} already has an order "
-            "on Feedr. To change the lunch, cancel the order on Feedr's website "
-            "and ask again."
+            f"fuelr did not change the lunch, because your order on Feedr for "
+            f"{day} has {_name_ordered_items(items)}, which fuelr did not order. "
+            f"To change the lunch, cancel {_refer_to_items(items)} on Feedr's "
+            "website and ask again."
         )
     else:
         explanation = (
@@ -253,8 +365,15 @@ def _explain_why_lunch_is_not_changed(reply: core.ReplyAboutDay) -> str:
 def _explain_why_included_item_was_not_added(
     included_item_not_added: picker.IncludedItemNotAdded,
 ) -> str:
-    """Explains in a sentence why an item that the user asked for was not added,
-    e.g. "Fries was not added, because Fries is sold out."
+    """Explains in a sentence why an item that the lunch keeps was not added.
+
+    For an item that fuelr proposes another item in place of, the sentence
+    names the other item, e.g. "Crunchy slaw is sold out, so fuelr proposes
+    Fries in its place." For a side or a drink that fuelr picked and that no
+    other item can take the place of, the sentence says why, e.g. "Crunchy
+    slaw is sold out, and no other side that fuelr can propose to you fits the
+    £1.55 left of your credit." For an item that the user asked for, e.g.
+    "Fries was not added, because Fries is sold out."
     """
     included_item = included_item_not_added.included_item
     name = _name_with_quantity(included_item.name, included_item.quantity)
@@ -279,7 +398,75 @@ def _explain_why_included_item_was_not_added(
         (why_not,) = _explain_reasons_items_are_left_out(
             reasons, included_item_not_added.credit_left_pence
         )
+    replacement = included_item_not_added.replacement
+    if replacement is not None:
+        return (
+            f"{name} {why_not}, so fuelr proposes {replacement.item.name} in its place."
+        )
+    credit_left_for_replacement_pence = (
+        included_item_not_added.credit_left_for_replacement_pence
+    )
+    if credit_left_for_replacement_pence is not None:
+        # The value of a category is the word for one item of the category,
+        # e.g. "side".
+        category = included_item.category.value
+        credit_left = _to_pounds(credit_left_for_replacement_pence)
+        return (
+            f"{name} {why_not}, and no other {category} that fuelr can propose to "
+            f"you fits the {credit_left} left of your credit."
+        )
     return f"{name} was not added, because {name} {why_not}."
+
+
+def _suggest_sides_and_drinks(lunch_proposal: picker.LunchProposal) -> str:
+    """Suggests in a sentence the sides and drinks that fit the credit that a
+    lunch that the user has changed leaves, e.g. "£2.49 of your credit is left,
+    enough for Spicy Edamame (£2.00), which fuelr adds if you ask."
+    """
+    credit_left_pence = lunch_proposal.credit_pence - sum(
+        pick.price_pence for pick in lunch_proposal.picks
+    )
+    sides_and_drinks = _join_in_words(
+        [
+            f"{_name_with_quantity(order_item.item.name, order_item.quantity)} "
+            f"({_to_pounds(order_item.price_pence)})"
+            for order_item in lunch_proposal.suggested_sides_and_drinks
+        ],
+        "and",
+    )
+    return (
+        f"{_to_pounds(credit_left_pence)} of your credit is left, enough for "
+        f"{sides_and_drinks}, which fuelr adds if you ask."
+    )
+
+
+def _explain_why_number_was_not_reached(
+    number_not_reached: picker.NumberNotReached,
+) -> str:
+    """Explains in a sentence why the lunch has fewer sides or drinks than the
+    user asked for, e.g. "Another drink was not added, because no other drink
+    that fuelr can propose to you fits the £1.55 left of your credit."
+    """
+    # The value of a category is the word for one item of the category, e.g.
+    # "drink".
+    noun = number_not_reached.category.value
+    number_missing = (
+        number_not_reached.number_asked_for - number_not_reached.number_in_lunch
+    )
+    credit_left = _to_pounds(number_not_reached.credit_left_pence)
+    if not number_not_reached.number_in_lunch:
+        what_was_not_added = f"No {noun} was added"
+        items_that_do_not_fit = noun
+    elif number_missing == 1:
+        what_was_not_added = f"Another {noun} was not added"
+        items_that_do_not_fit = f"other {noun}"
+    else:
+        what_was_not_added = f"{number_missing} more {noun}s were not added"
+        items_that_do_not_fit = f"other {noun}"
+    return (
+        f"{what_was_not_added}, because no {items_that_do_not_fit} that fuelr can "
+        f"propose to you fits the {credit_left} left of your credit."
+    )
 
 
 def _describe_ordered_lunch(lunch: core.OrderedLunch) -> str:
@@ -288,27 +475,44 @@ def _describe_ordered_lunch(lunch: core.OrderedLunch) -> str:
     The styles are the styles of a lunch proposal. An amount that Feedr charges
     to the user is yellow.
     """
-    vendor_name = _style_text(lunch.picks[0].item.vendor_name, _CYAN)
-    lines = [f"{_name_day(lunch.day)} · {vendor_name}"]
-    for pick in lunch.picks:
-        lines.extend(_describe_pick(pick))
+    # `approve` can have cancelled every item of the order of the day, e.g.
+    # after the user asked for no lunch on the day, or left out the main and no
+    # other main could be proposed.
+    if not lunch.picks:
+        lines = [_name_day(lunch.day)]
+    else:
+        vendor_name = _style_text(lunch.picks[0].vendor_name, _CYAN)
+        lines = [f"{_name_day(lunch.day)} · {vendor_name}"]
+        for pick in lunch.picks:
+            lines.extend(_describe_pick(pick))
+        lines.extend(_describe_cost_of_ordered_lunch(lunch))
+    for cancelled_item in lunch.cancelled_items:
+        lines.append(f"  {_describe_cancelled_item(cancelled_item)}")
+    return "\n".join(lines)
+
+
+def _describe_cost_of_ordered_lunch(lunch: core.OrderedLunch) -> list[str]:
+    """Describes in lines of text what an ordered lunch cost the credit and the
+    user.
+    """
     if lunch.cost is None:
-        total_pence = sum(pick.price_pence for pick in lunch.picks)
+        total_pence = sum(pick.total_price_pence for pick in lunch.picks)
         total = _style_text(_right_align_price(total_pence), _BOLD_GREEN)
-        lines.append(f"{total}  {_style_text('ordered', _GREEN)}")
         could_not_read_cost = _style_text(
             "fuelr could not read what Feedr charged for the order. "
             "Look at the order on Feedr's website.",
             _YELLOW,
         )
-        lines.append(f"  {could_not_read_cost}")
-        return "\n".join(lines)
+        return [
+            f"{total}  {_style_text('ordered', _GREEN)}",
+            f"  {could_not_read_cost}",
+        ]
     paid_by_credit = _style_text(
         _right_align_price(lunch.cost.paid_by_credit_pence), _BOLD_GREEN
     )
-    lines.append(
+    lines = [
         f"{paid_by_credit}  {_style_text('ordered and paid by your credit', _GREEN)}"
-    )
+    ]
     # fuelr never orders a lunch that costs more than the credit of the day.
     # The credit can still pay less than the whole order, e.g. when the credit
     # went down between the moment fuelr read the credit and the moment Feedr
@@ -317,51 +521,101 @@ def _describe_ordered_lunch(lunch: core.OrderedLunch) -> str:
     if lunch.cost.paid_by_user_pence > 0:
         paid_by_user = _right_align_price(lunch.cost.paid_by_user_pence)
         lines.append(_style_text(f"{paid_by_user}  charged to you", _YELLOW))
-    return "\n".join(lines)
+    return lines
+
+
+def _describe_cancelled_item(cancelled_item: feedr.OrderedItem) -> str:
+    """Says in a sentence that `approve` cancelled an item, e.g. "fuelr cancelled
+    Bavette Steak Plate (Zero Waste Greens and Mixed Grains)."
+    """
+    return f"fuelr cancelled {_name_ordered_item(cancelled_item)}."
 
 
 def _describe_lunch_not_ordered(lunch: core.LunchNotOrdered) -> str:
-    """Describes in lines of text why a proposed lunch was not ordered."""
+    """Describes in lines of text why a proposed lunch was not ordered.
+
+    The lines also name each item that `approve` cancelled before `approve`
+    stopped.
+    """
+    lines = [_name_day(lunch.day)]
+    for cancelled_item in lunch.cancelled_items:
+        lines.append(f"  {_describe_cancelled_item(cancelled_item)}")
+    explanation = _explain_why_lunch_was_not_ordered(lunch)
+    lines.append(f"  {_style_text(explanation, _YELLOW)}")
+    return "\n".join(lines)
+
+
+def _explain_why_lunch_was_not_ordered(lunch: core.LunchNotOrdered) -> str:
+    """Explains in a sentence why `approve` did not order a lunch, or did not
+    make the whole change to the order of the day.
+    """
     reason = lunch.reason
     if reason is core.ReasonLunchIsNotOrdered.FEEDR_DID_NOT_CONFIRM_ORDER:
         # Feedr could still place the order, so the sentence does not say that
         # the lunch was not ordered.
-        explanation = (
+        return (
             "Feedr has not confirmed the order. Look at your orders on Feedr's "
             "website before you run `fuelr approve` again."
         )
-    elif reason is core.ReasonLunchIsNotOrdered.DAY_HAS_ORDER:
-        explanation = "Not ordered, because the day already has an order on Feedr."
-    elif reason is core.ReasonLunchIsNotOrdered.ORDERING_IS_CLOSED:
-        explanation = "Not ordered, because ordering for the day has closed."
-    elif reason is core.ReasonLunchIsNotOrdered.FEEDR_DID_NOT_PLACE_ORDER:
-        explanation = (
-            "Not ordered, because Feedr refused the order. "
+    # The sentence starts with what happened to the order of the day. For a day
+    # whose lunch fuelr ordered, Feedr keeps that order, or the part of that
+    # order that `approve` did not cancel.
+    if lunch.cancelled_items:
+        outcome = "The rest of the change was not made"
+    elif lunch.changes_order_by_fuelr:
+        outcome = "Your order was not changed"
+    else:
+        outcome = "Not ordered"
+    if reason is core.ReasonLunchIsNotOrdered.DAY_HAS_ITEMS_NOT_ORDERED_BY_FUELR:
+        items = lunch.items_not_ordered_by_fuelr
+        if lunch.changes_order_by_fuelr:
+            return (
+                f"{outcome}, because your order on Feedr also has "
+                f"{_name_ordered_items(items)}, which fuelr did not order. To "
+                f"change the order, cancel {_refer_to_items(items)} on Feedr's "
+                "website and run `fuelr approve` again."
+            )
+        # The user ordered the lunch of the day on Feedr's website, so the
+        # sentence does not tell the user to cancel the lunch.
+        return (
+            f"{outcome}, because the day already has an order on Feedr: "
+            f"{_name_ordered_items(items)}."
+        )
+    if reason is core.ReasonLunchIsNotOrdered.ORDERING_IS_CLOSED:
+        return f"{outcome}, because ordering for the day has closed."
+    if reason is core.ReasonLunchIsNotOrdered.FEEDR_DID_NOT_PLACE_ORDER:
+        return (
+            f"{outcome}, because Feedr refused the order. "
             f"{lunch.error_returned_by_feedr}"
         )
-    else:
-        if lunch.pick_that_cannot_be_proposed is not None:
-            pick = lunch.pick_that_cannot_be_proposed
-            why_not = f"{pick.item.name} {_explain_why_pick_cannot_be_proposed(pick)}"
-        elif lunch.price_above_credit is not None:
-            price_above_credit = lunch.price_above_credit
-            why_not = (
-                f"the lunch costs {_to_pounds(price_above_credit.price_pence)}, "
-                "which is more than your credit of "
-                f"{_to_pounds(price_above_credit.credit_pence)}"
-            )
-        elif reason is core.ReasonLunchIsNotOrdered.PICK_IS_NOT_ON_MENU:
-            why_not = f"{lunch.name_of_pick} is no longer on the menu"
-        else:
-            why_not = (
-                f"{lunch.name_of_pick} can no longer be ordered "
-                "with the proposed options"
-            )
-        explanation = (
-            f"Not ordered, because {why_not}. "
-            "Run `fuelr propose` for a new lunch proposal."
+    if reason is core.ReasonLunchIsNotOrdered.ORDERED_ITEM_CANNOT_BE_CANCELLED:
+        return (
+            f"{outcome}, because Feedr no longer lets you cancel {lunch.name_of_pick}."
         )
-    return f"{_name_day(lunch.day)}\n  {_style_text(explanation, _YELLOW)}"
+    if reason is core.ReasonLunchIsNotOrdered.FEEDR_DID_NOT_CANCEL_ORDERED_ITEM:
+        return (
+            f"{outcome}, because Feedr did not cancel {lunch.name_of_pick}. "
+            f"{lunch.error_returned_by_feedr}"
+        )
+    if lunch.pick_that_cannot_be_proposed is not None:
+        pick = lunch.pick_that_cannot_be_proposed
+        why_not = f"{pick.item.name} {_explain_why_pick_cannot_be_proposed(pick)}"
+    elif lunch.price_above_credit is not None:
+        price_above_credit = lunch.price_above_credit
+        why_not = (
+            f"the lunch costs {_to_pounds(price_above_credit.price_pence)}, "
+            "which is more than your credit of "
+            f"{_to_pounds(price_above_credit.credit_pence)}"
+        )
+    elif reason is core.ReasonLunchIsNotOrdered.PICK_IS_NOT_ON_MENU:
+        why_not = f"{lunch.name_of_pick} is no longer on the menu"
+    else:
+        why_not = (
+            f"{lunch.name_of_pick} can no longer be ordered with the proposed options"
+        )
+    return (
+        f"{outcome}, because {why_not}. Run `fuelr propose` for a new lunch proposal."
+    )
 
 
 def _explain_why_pick_cannot_be_proposed(pick: core.PickThatCannotBeProposed) -> str:
@@ -402,18 +656,22 @@ def _explain_why_option_choice_was_not_used(
     return f"{choice_name} was not chosen for {item_name}, because {why_not}."
 
 
-def _describe_pick(pick: feedr.OrderItem) -> list[str]:
+def _describe_pick(pick: feedr.OrderItem | store.SavedPick) -> list[str]:
     """Describes one item of a lunch in lines of text.
 
     The first line has the item. Each option choice for the item has a line of
     its own under the item, e.g. "Served with: Steamed rice".
     """
+    if isinstance(pick, feedr.OrderItem):
+        name, price_pence = pick.item.name, pick.item.price_pence
+    else:
+        name, price_pence = pick.name, pick.price_pence
     # Put the price before the name of the item, so that the prices form one
     # column. A price that came after the name could not be lined up, because
     # a vendor can put emoji in the name of an item, for example "Mango lassi 🥭",
     # and terminals do not agree on how wide an emoji is.
-    price = _right_align_price(pick.item.price_pence * pick.quantity)
-    lines = [f"{price}  {_name_with_quantity(pick.item.name, pick.quantity)}"]
+    price = _right_align_price(price_pence * pick.quantity)
+    lines = [f"{price}  {_name_with_quantity(name, pick.quantity)}"]
     for choice in pick.option_choices:
         # An option choice that adds to the price of the item has the amount in
         # the price column, so that the prices in the column add up to the
@@ -426,6 +684,33 @@ def _describe_pick(pick: feedr.OrderItem) -> list[str]:
         )
         lines.append(f"{price}    {choice.group_name}: {choice.name}")
     return lines
+
+
+def _name_ordered_items(ordered_items: list[feedr.OrderedItem]) -> str:
+    """Names items of an order, e.g. "Chocolate brownie and 2 × Lemonade"."""
+    return _join_in_words([_name_ordered_item(item) for item in ordered_items], "and")
+
+
+def _name_ordered_item(ordered_item: feedr.OrderedItem) -> str:
+    """Names an item of an order with the quantity and the option choices, e.g.
+    "Slow-cooked beef with mash (Steamed rice)".
+
+    The name has the option choices, so that the user can tell the item from
+    the same menu item with other option choices. The option choices are in
+    brackets, because the name of an item often has the word "with" in it, e.g.
+    "Slow-cooked beef with mash".
+    """
+    name = _name_with_quantity(ordered_item.name, ordered_item.quantity)
+    if not ordered_item.option_choice_names:
+        return name
+    return f"{name} ({_join_in_words(ordered_item.option_choice_names, 'and')})"
+
+
+def _refer_to_items(ordered_items: list[feedr.OrderedItem]) -> str:
+    """Refers to items that a sentence has named, with "it" for one item and
+    "them" for more.
+    """
+    return "it" if len(ordered_items) == 1 else "them"
 
 
 def _name_with_quantity(name: str, quantity: int) -> str:

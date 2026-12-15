@@ -173,7 +173,9 @@ def test_feedr_blocking_the_request_is_reported_with_its_status(
     code, _, err = login()
 
     assert code == 1
-    assert err == "Feedr did not accept the request (HTTP 403).\n"
+    assert err == (
+        "Feedr did not accept the request (HTTP 403). Try again in a minute.\n"
+    )
     assert keychain == {}
 
 
@@ -186,7 +188,10 @@ def test_feedr_error_message_is_passed_on(login, fake_feedr, keychain):
     code, _, err = login()
 
     assert code == 1
-    assert err == 'Feedr returned an error: Cannot query field "firstName".\n'
+    assert err == (
+        'Feedr returned an error: Cannot query field "firstName". '
+        "Try again in a minute.\n"
+    )
     assert keychain == {}
 
 

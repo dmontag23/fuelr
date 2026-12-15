@@ -98,6 +98,12 @@ query DeliverySlots($meal: Meal!, $date: DateTime!) {
 # the query names the three lists `mains`, `sides`, and `drinks`, as Feedr's web
 # app does. The fragment `MenuItemFields` lists the fields of an item once for
 # the three lists.
+#
+# The query also asks for the items that the user has ordered for the day, so
+# that `ask` and `approve` can compare the order of the day with the lunch, and
+# `approve` can cancel an item that fuelr ordered. Feedr's web app reads
+# `amountSubsidised` and `options` of an ordered item on Feedr's orders page,
+# which shows that an ordered item has the two fields.
 _MENU_QUERY = """
 query Menu(
   $meal: Meal!
@@ -112,6 +118,25 @@ query Menu(
     ccMenu(input: {meal: $meal, date: $date, timeslotStart: $timeslotStart}) {
       mealServiceData {
         availableSubsidy
+        orderedItems(input: {acrossAllLocations: true}) {
+          items {
+            id
+            name
+            qty
+            amountSubsidised
+            canCancel
+            options {
+              items {
+                name
+              }
+            }
+            liveMenuItem {
+              coreLiveItem {
+                _id
+              }
+            }
+          }
+        }
         timeslots {
           ordersAreOpen
           vendorMenus(input: $vendorFilters) {
@@ -143,7 +168,6 @@ query Menu(
 }
 
 fragment MenuItemFields on CCMenuItem {
-  id
   submenuId
   vendorLocationId
   quantityRemaining
@@ -207,11 +231,24 @@ query OrderProgress($progressId: String!) {
 }
 """
 
-_ORDER_COST_QUERY = """
-query OrderCost($transactionId: String!) {
+_ORDER_CONFIRMATION_QUERY = """
+query OrderConfirmation($transactionId: String!) {
   ccOrderByTransaction(transactionId: $transactionId) {
     subsidyCreditsUsed
     subtotal
+    itemsByVendor {
+      items {
+        id
+      }
+    }
+  }
+}
+"""
+
+_CANCEL_ORDER_ITEM_MUTATION = """
+mutation CancelOrderItem($id: Int!) {
+  deleteCCOrderItem(id: $id) {
+    id
   }
 }
 """
@@ -240,7 +277,13 @@ class SignInRequired(FeedrError):
         self.reason = reason
 
 
-class RequestRefused(FeedrError):
+class RequestFailed(FeedrError):
+    """Feedr's API, or a server in front of Feedr's API, answered a request with
+    an error. The message gives the error.
+    """
+
+
+class RequestRefused(RequestFailed):
     """Feedr's API returned an error for a request. The message gives the error."""
 
 
@@ -336,7 +379,11 @@ _MENU_LIST_NAMES = {
 class MenuItem:
     """One main, side, or drink on the menu of a lunch day."""
 
-    item_id: str
+    # Feedr's id for the menu item, `liveMenuItem._id`. fuelr names a menu item
+    # by this id, because Feedr's order request, Feedr's request for the option
+    # groups of an item, and Feedr's list of ordered items all name the menu
+    # item by this id.
+    core_id: str
     category: ItemCategory
     name: str
     # The vendor's short description of the item, e.g. "Shredded cabbage and
@@ -360,10 +407,9 @@ class MenuItem:
     needs_option_choice: bool
     # Whether the vendor has none of the item left for the day.
     is_sold_out: bool
-    # The four ids with which Feedr's order request names the item, and the
-    # currency of the vendor's prices, e.g. "GBP", which Feedr's order request
-    # names as the currency of the payment.
-    core_id: str
+    # The other three ids with which Feedr's order request names the item, and
+    # the currency of the vendor's prices, e.g. "GBP", which Feedr's order
+    # request names as the currency of the payment.
     variation_id: str
     submenu_id: str
     vendor_location_id: str
@@ -434,6 +480,34 @@ class OrderItem:
 
 
 @dataclass(frozen=True)
+class OrderedItem:
+    """One item that Feedr lists as ordered for the user on a lunch day.
+
+    Feedr lists the item of an order once, also when the item is for more than
+    one of a menu item, e.g. two of the same drink.
+    """
+
+    # Feedr's id for the item of the order. Feedr's confirmation of an order
+    # gives the id of each item of the order, and Feedr's request to cancel an
+    # item of an order names the item by this id.
+    order_item_id: int
+    # The `core_id` of the menu item that was ordered. None when Feedr gives
+    # no menu item for the ordered item.
+    core_id: str | None
+    name: str
+    quantity: int
+    # The names of the option choices of the item, e.g. "Steamed rice". Feedr
+    # names the option choices of an ordered item by name, and not by the ids
+    # of the choices in the option groups of the menu item.
+    option_choice_names: list[str]
+    # The part of the price of the item that the credit of the day paid, which
+    # cancelling the item gives back to the credit.
+    paid_by_credit_pence: int
+    # Whether Feedr lets the user cancel the item.
+    can_cancel: bool
+
+
+@dataclass(frozen=True)
 class DayMenu:
     """What a user can order for one lunch day."""
 
@@ -451,6 +525,9 @@ class DayMenu:
     # order. An item that is sold out is in the list, because `propose` tells
     # the user that mains are sold out when fuelr proposes nothing for a day.
     items: list[MenuItem]
+    # The items that the user has ordered for the day, whether through fuelr or
+    # on Feedr's website.
+    ordered_items: list[OrderedItem]
 
 
 @dataclass(frozen=True)
@@ -462,6 +539,16 @@ class OrderCost:
     # The part of the order that the credit of the day did not pay, which Feedr
     # charges to the user.
     paid_by_user_pence: int
+
+
+@dataclass(frozen=True)
+class OrderConfirmation:
+    """Feedr's confirmation of an order that Feedr has placed."""
+
+    cost: OrderCost
+    # Feedr's ids for the items of the order, by which Feedr's list of the items
+    # that the user has ordered names the items.
+    order_item_ids: list[int]
 
 
 def client() -> httpx.Client:
@@ -526,11 +613,14 @@ def me(http: httpx.Client, session: Session) -> Me:
         raise SignInRequired("Feedr returned no user for this session")
     if not user.get("account"):
         raise FeedrError("Your Feedr login is not attached to a company account.")
-    return Me(
-        user_id=str(user["id"]),
-        first_name=user["firstName"],
-        account_name=user["account"]["name"],
-    )
+    try:
+        return Me(
+            user_id=str(user["id"]),
+            first_name=_read_name(user["firstName"]),
+            account_name=_read_name(user["account"]["name"]),
+        )
+    except (KeyError, TypeError) as error:
+        raise _unreadable_response() from error
 
 
 def canteen_user(http: httpx.Client, session: Session) -> CanteenUser:
@@ -575,7 +665,8 @@ def canteen_user(http: httpx.Client, session: Session) -> CanteenUser:
 def day_menu(
     http: httpx.Client, session: Session, lunch_day: LunchDay
 ) -> DayMenu | None:
-    """Reads the credit, the mains, the sides, and the drinks for one lunch day.
+    """Reads the credit, the mains, the sides, the drinks, and the items that the
+    user has ordered for one lunch day.
 
     Returns None when Feedr has no delivery slot for the day.
     """
@@ -628,6 +719,24 @@ def day_menu(
                 for item in vendor_menu[list_name]["items"]
                 if item["liveMenuItem"]["isActive"]
             ],
+            ordered_items=[
+                OrderedItem(
+                    order_item_id=item["id"],
+                    core_id=(
+                        (item["liveMenuItem"] or {}).get("coreLiveItem") or {}
+                    ).get("_id"),
+                    name=_read_name(item["name"]),
+                    quantity=item["qty"],
+                    option_choice_names=[
+                        _read_name(option["name"])
+                        for option in item["options"]["items"]
+                    ],
+                    # Feedr gives the amounts of an ordered item in pounds.
+                    paid_by_credit_pence=round(item["amountSubsidised"] * 100),
+                    can_cancel=item["canCancel"],
+                )
+                for item in service["orderedItems"]["items"]
+            ],
         )
     except (KeyError, TypeError, ValueError) as error:
         raise _unreadable_response() from error
@@ -648,15 +757,15 @@ def option_groups(
         return [
             OptionGroup(
                 group_id=group["_id"],
-                name=group["name"],
+                name=_read_name(group["name"]),
                 number_of_required_choices=group["minQty"] or 0,
                 maximum_number_of_choices=group["maxQty"],
                 choices=[
                     OptionChoice(
                         group_id=group["_id"],
                         choice_id=choice["_id"],
-                        group_name=group["name"],
-                        name=choice["item"]["name"],
+                        group_name=_read_name(group["name"]),
+                        name=_read_name(choice["item"]["name"]),
                         price_pence=choice["price"] or 0,
                         allergens=_to_allergens(choice["item"]["allergens"]),
                         dietary_labels=frozenset(choice["item"]["dietaries"] or []),
@@ -672,13 +781,13 @@ def option_groups(
 
 def place_order(
     http: httpx.Client, session: Session, menu: DayMenu, order_items: list[OrderItem]
-) -> OrderCost | None:
+) -> OrderConfirmation | None:
     """Places one order for the items and waits until Feedr has placed the order.
 
-    Returns what the order cost. Returns None when Feedr placed the order and
-    fuelr could not read what the order cost. Raises `OrderNotPlaced` when Feedr
-    did not place the order, and `OrderNotConfirmed` when fuelr sent the order
-    and Feedr did not say whether Feedr placed the order.
+    Returns Feedr's confirmation of the order. Returns None when Feedr placed the
+    order and fuelr could not read Feedr's confirmation. Raises `OrderNotPlaced`
+    when Feedr did not place the order, and `OrderNotConfirmed` when fuelr sent
+    the order and Feedr did not say whether Feedr placed the order.
     """
     order = {
         # Feedr's web app names the day of an order without the milliseconds
@@ -747,7 +856,9 @@ def place_order(
         except (FeedrError, httpx.HTTPError, KeyError, TypeError) as error:
             raise OrderNotConfirmed from error
         if status == "success":
-            return _read_order_cost(http, session, progress.get("continuationUri"))
+            return _read_order_confirmation(
+                http, session, progress.get("continuationUri")
+            )
         # Feedr's web app takes only the status "error" to mean that Feedr did
         # not place the order, and asks again for every status other than
         # "success" and "error". fuelr takes each status to mean what Feedr's
@@ -756,18 +867,43 @@ def place_order(
         # "in progress".
         if status == "error":
             message = _find_error_message(progress.get("detail")) or "no details given"
-            raise OrderNotPlaced(f"Feedr returned an error: {message}")
+            raise OrderNotPlaced(_describe_error_returned_by_feedr(message))
     raise OrderNotConfirmed
 
 
-def _read_order_cost(
-    http: httpx.Client, session: Session, continuation_uri: str | None
-) -> OrderCost | None:
-    """Reads what Feedr charged for an order that Feedr has placed.
+def cancel_order_item(
+    http: httpx.Client, session: Session, ordered_item: OrderedItem
+) -> None:
+    """Cancels one item of an order.
 
-    Returns None when fuelr cannot read what the order cost.
+    Raises `FeedrError` when Feedr does not confirm that the item is cancelled.
     """
-    # Feedr has placed the order. A failure to read what the order cost must
+    data = _call_graphql(
+        http,
+        session,
+        "CancelOrderItem",
+        _CANCEL_ORDER_ITEM_MUTATION,
+        {"id": ordered_item.order_item_id},
+    )
+    try:
+        cancelled_id = data["deleteCCOrderItem"]["id"]
+    except (KeyError, TypeError) as error:
+        raise _unreadable_response() from error
+    # Feedr returns the id of the item that Feedr cancelled. In the browser
+    # recording, the id was the id that the request named.
+    if cancelled_id != ordered_item.order_item_id:
+        raise _unreadable_response()
+
+
+def _read_order_confirmation(
+    http: httpx.Client, session: Session, continuation_uri: str | None
+) -> OrderConfirmation | None:
+    """Reads Feedr's confirmation of an order that Feedr has placed: what the
+    order cost, and Feedr's ids for the items of the order.
+
+    Returns None when fuelr cannot read the confirmation.
+    """
+    # Feedr has placed the order. A failure to read the confirmation must
     # therefore not look like a failure to place the order, so every failure
     # gives None, and `approve` still tells the user that the lunch is ordered.
     try:
@@ -779,15 +915,24 @@ def _read_order_cost(
         order = _call_graphql(
             http,
             session,
-            "OrderCost",
-            _ORDER_COST_QUERY,
+            "OrderConfirmation",
+            _ORDER_CONFIRMATION_QUERY,
             {"transactionId": transaction_id},
         )["ccOrderByTransaction"]
         # Feedr gives the amounts of an order in pounds.
         paid_by_credit_pence = round(order["subsidyCreditsUsed"] * 100)
-        return OrderCost(
-            paid_by_credit_pence=paid_by_credit_pence,
-            paid_by_user_pence=round(order["subtotal"] * 100) - paid_by_credit_pence,
+        order_item_ids = [
+            item["id"] for vendor in order["itemsByVendor"] for item in vendor["items"]
+        ]
+        if not all(type(order_item_id) is int for order_item_id in order_item_ids):
+            return None
+        return OrderConfirmation(
+            cost=OrderCost(
+                paid_by_credit_pence=paid_by_credit_pence,
+                paid_by_user_pence=round(order["subtotal"] * 100)
+                - paid_by_credit_pence,
+            ),
+            order_item_ids=order_item_ids,
         )
     except FeedrError, httpx.HTTPError, KeyError, TypeError, ValueError:
         return None
@@ -828,11 +973,11 @@ def _find_meal_service(data: dict) -> dict | None:
 def _to_menu_item(item: dict, category: ItemCategory, vendor: dict) -> MenuItem:
     quantity_remaining = item["quantityRemaining"]
     return MenuItem(
-        item_id=item["id"],
+        core_id=item["liveMenuItem"]["_id"],
         category=category,
-        name=item["liveMenuItem"]["name"],
+        name=_read_name(item["liveMenuItem"]["name"]),
         short_description=item["liveMenuItem"]["shortDescription"],
-        vendor_name=vendor["companyName"],
+        vendor_name=_read_name(vendor["companyName"]),
         price_pence=item["liveVariation"]["priceCustomerFacing"],
         allergens=_to_allergens(item["liveMenuItem"]["allergens"]),
         dietary_labels=frozenset(item["liveMenuItem"]["dietaries"] or []),
@@ -847,13 +992,31 @@ def _to_menu_item(item: dict, category: ItemCategory, vendor: dict) -> MenuItem:
         # because the browser recording does not show what Feedr sends for a
         # vendor that sets no limit.
         is_sold_out=quantity_remaining is not None and quantity_remaining <= 0,
-        core_id=item["liveMenuItem"]["_id"],
         variation_id=item["liveVariation"]["_id"],
         submenu_id=item["submenuId"],
         vendor_location_id=item["vendorLocationId"],
         currency=vendor["currency"],
         vendor_id=vendor["id"],
     )
+
+
+def _read_name(name: object) -> str:
+    """Reads a name that Feedr gives, e.g. the name of a menu item, without the
+    spaces before and after the name.
+
+    Some names that Feedr gives end with a space, e.g. "Still Water ". fuelr
+    prints the option choices of an item that fuelr cancelled in brackets after
+    the name of the item, and a space at the end of the name would put two
+    spaces before the brackets. fuelr also compares the names of the option
+    choices of a lunch with the names that Feedr gives for the option choices
+    of an ordered item, and a space at the end of only one of two names would
+    make the two names differ.
+    """
+    # A name that is not text makes the response unreadable, and each caller
+    # reports a TypeError as a response that fuelr cannot read.
+    if not isinstance(name, str):
+        raise TypeError(name)
+    return name.strip()
 
 
 def _to_allergens(declared_allergens: list[str] | None) -> frozenset[str] | None:
@@ -914,18 +1077,31 @@ def _call_graphql(
     payload = _json(response)
     errors = (payload or {}).get("errors")
     if errors:
-        message = errors[0].get("message", "no details given")
+        message = str(errors[0].get("message") or "no details given")
         if any(
             (error.get("extensions") or {}).get("code") == "UNAUTHENTICATED"
             for error in errors
         ):
             raise SignInRequired(message)
-        raise RequestRefused(f"Feedr returned an error: {message}")
+        raise RequestRefused(_describe_error_returned_by_feedr(message))
     if response.status_code != 200 or payload is None:
-        raise FeedrError(
+        raise RequestFailed(
             f"Feedr did not accept the request (HTTP {response.status_code})."
         )
     return payload.get("data") or {}
+
+
+def _describe_error_returned_by_feedr(message: str) -> str:
+    """Describes an error message that Feedr returned in a sentence, e.g. "Feedr
+    returned an error: Ordering has closed."
+
+    Ends the sentence with a full stop when Feedr's message ends without one,
+    because fuelr can print another sentence after the sentence, e.g. "Try
+    again in a minute."
+    """
+    if not message.endswith((".", "!", "?")):
+        message += "."
+    return f"Feedr returned an error: {message}"
 
 
 def _json(response: httpx.Response) -> dict | None:

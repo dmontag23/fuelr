@@ -1,10 +1,12 @@
 """What fuelr saves on this Mac: a SQLite database, and secrets in the Keychain."""
 
+import enum
 import json
 import sqlite3
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import date
 from pathlib import Path
+from typing import Self
 
 import keyring
 
@@ -42,18 +44,41 @@ CREATE TABLE IF NOT EXISTS users (
 -- for an office in another timezone.
 --
 -- `picks` is the lunch that the picker made, and `overrides` holds the changes
--- that the user asked for to the lunch of the day through `ask`. The two are
+-- that the user asked for to the lunch of the day through `ask`, with the
+-- items of the lunch that the last change kept, e.g. the main. The two are
 -- saved apart, because `propose` makes the lunch of the day again on every
 -- run, e.g. in the daily scheduled job. `propose` makes the new lunch from the
--- menu with the saved changes, so a change that the user asked for stays.
+-- menu with the saved changes, so a change that the user asked for stays, and
+-- the lunch stays as the user saw the lunch at the last change. `propose`
+-- never changes `overrides`.
+--
+-- `order_item_ids` holds Feedr's ids for the items that fuelr has ordered for
+-- the day. Feedr lists the items that the user has ordered for a day, with the
+-- option choices of each item and the credit that each item used, but Feedr
+-- does not say whether fuelr ordered an item, or the user did, e.g. on Feedr's
+-- website. fuelr saves the ids of the items that fuelr ordered, which Feedr's
+-- confirmation of an order gives, and reads everything else about an ordered
+-- item from Feedr. `approve` compares the items that fuelr ordered with
+-- `picks`, e.g. after the user asked `ask` for two still waters in place of a
+-- lemonade, to find the items to cancel and the items to order.
+--
+-- `status` is 'ordered' when Feedr's order for the day is the lunch in
+-- `picks`. `status` is 'unconfirmed' when fuelr has sent an order for the
+-- lunch and has not read Feedr's confirmation of the order, e.g. because the
+-- connection dropped, so fuelr does not know the ids of the items that Feedr
+-- placed. The next command that reads the order of the day then takes each
+-- item that Feedr lists and that is an item of the lunch as an item that fuelr
+-- ordered. `status` is 'proposed' otherwise.
 CREATE TABLE IF NOT EXISTS lunch_proposals (
-  user_id       TEXT NOT NULL,       -- Feedr user id
-  date          TEXT NOT NULL,       -- delivery day, e.g. 2026-12-14
-  feedr_date    TEXT NOT NULL,       -- the day as Feedr names it
-  status        TEXT NOT NULL CHECK (status IN ('proposed', 'ordered')),
-  credit_pence  INTEGER NOT NULL,    -- the credit that Feedr reported for the day
-  picks         TEXT NOT NULL,       -- JSON list of the proposed items
-  overrides     TEXT,                -- JSON object; NULL means no change
+  user_id         TEXT NOT NULL,      -- Feedr user id
+  date            TEXT NOT NULL,      -- delivery day, e.g. 2026-12-14
+  feedr_date      TEXT NOT NULL,      -- the day as Feedr names it
+  status          TEXT NOT NULL
+                  CHECK (status IN ('proposed', 'unconfirmed', 'ordered')),
+  credit_pence    INTEGER NOT NULL,   -- the credit of the day without fuelr's order
+  picks           TEXT NOT NULL,      -- JSON list of the proposed items
+  overrides       TEXT,               -- JSON object; NULL means no change
+  order_item_ids  TEXT,               -- JSON list; NULL means fuelr ordered nothing
   PRIMARY KEY (user_id, date)
 );
 
@@ -79,6 +104,20 @@ _REFRESH_TOKEN_ACCOUNT_NAME = "feedr-refresh-token"
 _OPENAI_API_KEY_ACCOUNT_NAME = "openai-api-key"
 
 
+class LunchProposalStatus(enum.Enum):
+    """Where a saved lunch proposal stands on Feedr.
+
+    The value of a status is the value that the database saves.
+    """
+
+    PROPOSED = "proposed"
+    # fuelr has sent an order for the lunch, and does not know which items of
+    # the order Feedr placed.
+    UNCONFIRMED = "unconfirmed"
+    # Feedr's order for the day is the lunch.
+    ORDERED = "ordered"
+
+
 @dataclass(frozen=True)
 class SavedOptionChoice:
     """One option choice for an item of a saved lunch proposal."""
@@ -96,14 +135,49 @@ class SavedOptionChoice:
 class SavedPick:
     """One item of a saved lunch proposal."""
 
-    item_id: str
+    # The `core_id` of the menu item.
+    core_id: str
     name: str
     vendor_name: str
+    # The category of the item. A change through `ask` keeps the items of the
+    # lunch with their categories, e.g. the main, and the picker needs the
+    # category of an item that the menu of the day no longer lists.
+    category: feedr.ItemCategory
     # The price of one of the item without the option choices.
     price_pence: int
     option_choices: list[SavedOptionChoice]
     # How many of the item the lunch has, e.g. 2 for two of the same drink.
     quantity: int
+
+    @classmethod
+    def from_order_item(cls, order_item: feedr.OrderItem) -> Self:
+        """The pick for an item of a lunch, with the prices that Feedr gives now."""
+        return cls(
+            core_id=order_item.item.core_id,
+            name=order_item.item.name,
+            vendor_name=order_item.item.vendor_name,
+            category=order_item.item.category,
+            price_pence=order_item.item.price_pence,
+            option_choices=[
+                SavedOptionChoice(
+                    group_id=choice.group_id,
+                    choice_id=choice.choice_id,
+                    group_name=choice.group_name,
+                    name=choice.name,
+                    price_pence=choice.price_pence,
+                )
+                for choice in order_item.option_choices
+            ],
+            quantity=order_item.quantity,
+        )
+
+    @property
+    def total_price_pence(self) -> int:
+        """The price of the item with the option choices, times the quantity."""
+        unit_price_pence = self.price_pence + sum(
+            choice.price_pence for choice in self.option_choices
+        )
+        return unit_price_pence * self.quantity
 
 
 @dataclass(frozen=True)
@@ -113,11 +187,13 @@ class SavedLunchProposal:
     day: date
     # The day as Feedr names it, e.g. "2026-12-14T00:00:00.000Z".
     feedr_date: str
-    # Whether `approve` has ordered the lunch.
-    is_ordered: bool
+    status: LunchProposalStatus
     # The list is empty when the lunch has no main.
     picks: list[SavedPick]
     overrides: picker.LunchOverrides
+    # Feedr's ids for the items that fuelr has ordered for the day. The list is
+    # empty when fuelr has ordered nothing for the day.
+    order_item_ids: list[int]
 
 
 @dataclass(frozen=True)
@@ -148,20 +224,24 @@ def save_lunch_proposals(
     """Saves the lunch proposals of one run of `propose`.
 
     The lunch proposals replace every lunch proposal that an earlier run saved
-    for the user and that `approve` has not ordered. An earlier lunch proposal
-    can be out of date, for example because the user has since ordered the
-    lunch of the day on Feedr's website.
+    for the user, except the lunch proposal of a day for which fuelr has ordered
+    items and Feedr still has an order. An earlier lunch proposal can be out of
+    date, for example because the user has since ordered the lunch of the day
+    on Feedr's website.
 
     A lunch proposal with no picks is saved too. `ask` finds the days that the
     user can ask about among the saved lunch proposals, and the changes that
     the user asks for to a day with no lunch, e.g. a main that the user picks
     from the menu, have to stay for the next run of `propose`.
 
-    A lunch that `approve` ordered stays saved for as long as Feedr has an order
-    for the day. `propose` makes no lunch proposal for a day that has an order,
-    so without the saved lunch fuelr would no longer know which lunch fuelr
-    ordered for the day. The ordered lunch of any other day is removed, because
-    the day has passed or the user has cancelled the order on Feedr's website.
+    The lunch proposal of a day for which fuelr has ordered items stays saved
+    for as long as Feedr has an order for the day. `propose` makes no lunch
+    proposal for a day whose order is the lunch that fuelr proposed, so without
+    the saved lunch proposal fuelr would no longer know which items fuelr
+    ordered for the day. The same holds for a day with an unconfirmed order,
+    whose items fuelr finds on the next read of the order. The lunch proposal of
+    any other day is removed, because the day has passed or the user has
+    cancelled the order on Feedr's website.
     """
     feedr_dates_with_order = [lunch_day.date for lunch_day in lunch_days_with_order]
     # The statement names each day that has an order with one "?". When no day
@@ -171,12 +251,13 @@ def save_lunch_proposals(
     placeholders = ", ".join("?" for _ in feedr_dates_with_order)
     with db:
         db.execute(
-            "DELETE FROM lunch_proposals WHERE user_id = ?"
-            f" AND NOT (status = 'ordered' AND feedr_date IN ({placeholders}))",
+            "DELETE FROM lunch_proposals WHERE user_id = ? AND NOT"
+            " ((order_item_ids IS NOT NULL OR status = 'unconfirmed')"
+            f" AND feedr_date IN ({placeholders}))",
             (user_id, *feedr_dates_with_order),
         )
         db.executemany(
-            _INSERT_LUNCH_PROPOSAL,
+            _SAVE_LUNCH_PROPOSAL,
             [
                 _to_saved_lunch_proposal(user_id, lunch_proposal)
                 for lunch_proposal in lunch_proposals
@@ -193,7 +274,7 @@ def save_lunch_proposal(
     """
     with db:
         db.execute(
-            _INSERT_LUNCH_PROPOSAL, _to_saved_lunch_proposal(user_id, lunch_proposal)
+            _SAVE_LUNCH_PROPOSAL, _to_saved_lunch_proposal(user_id, lunch_proposal)
         )
 
 
@@ -205,27 +286,39 @@ def load_lunch_proposals(
         SavedLunchProposal(
             day=date.fromisoformat(day),
             feedr_date=feedr_date,
-            is_ordered=status == "ordered",
+            status=LunchProposalStatus(status),
             picks=[_read_saved_pick(pick) for pick in json.loads(picks)],
             overrides=_read_overrides(overrides),
+            order_item_ids=json.loads(order_item_ids or "[]"),
         )
-        for day, feedr_date, status, picks, overrides in db.execute(
-            "SELECT date, feedr_date, status, picks, overrides FROM lunch_proposals"
-            " WHERE user_id = ? ORDER BY date",
+        for day, feedr_date, status, picks, overrides, order_item_ids in db.execute(
+            "SELECT date, feedr_date, status, picks, overrides, order_item_ids"
+            " FROM lunch_proposals WHERE user_id = ? ORDER BY date",
             (user_id,),
         )
     ]
 
 
-def mark_lunch_proposal_as_ordered(
-    db: sqlite3.Connection, user_id: str, day: date
+def save_order_item_ids(
+    db: sqlite3.Connection,
+    user_id: str,
+    day: date,
+    order_item_ids: list[int],
+    status: LunchProposalStatus,
 ) -> None:
-    """Records that Feedr has placed the order for the lunch proposal of a day."""
+    """Records Feedr's ids for the items that fuelr has ordered for a day, and
+    where the lunch proposal of the day now stands on Feedr.
+    """
     with db:
         db.execute(
-            "UPDATE lunch_proposals SET status = 'ordered'"
+            "UPDATE lunch_proposals SET order_item_ids = ?, status = ?"
             " WHERE user_id = ? AND date = ?",
-            (user_id, day.isoformat()),
+            (
+                json.dumps(order_item_ids) if order_item_ids else None,
+                status.value,
+                user_id,
+                day.isoformat(),
+            ),
         )
 
 
@@ -262,11 +355,17 @@ def save_side_judgements(
 
 # The statement that saves a lunch proposal. A lunch proposal replaces the
 # earlier lunch proposal of the same day, so that `ask` can save a changed
-# lunch with the same statement as `propose`.
-_INSERT_LUNCH_PROPOSAL = (
-    "INSERT OR REPLACE INTO lunch_proposals"
+# lunch with the same statement as `propose`. The statement keeps the
+# `order_item_ids` of the earlier lunch proposal, because `propose` and `ask`
+# do not change what fuelr has ordered on Feedr.
+_SAVE_LUNCH_PROPOSAL = (
+    "INSERT INTO lunch_proposals"
     " (user_id, date, feedr_date, status, credit_pence, picks, overrides)"
     " VALUES (?, ?, ?, 'proposed', ?, ?, ?)"
+    " ON CONFLICT (user_id, date) DO UPDATE SET"
+    " feedr_date = excluded.feedr_date, status = excluded.status,"
+    " credit_pence = excluded.credit_pence, picks = excluded.picks,"
+    " overrides = excluded.overrides"
 )
 
 
@@ -282,7 +381,13 @@ def _to_saved_lunch_proposal(
         # `ensure_ascii=False` keeps a name such as "Jalapeño wrap" readable in
         # the database.
         json.dumps(
-            [_to_saved_pick(pick) for pick in lunch_proposal.picks],
+            [
+                # JSON has no type for an enum, so the category is saved as
+                # the value of the category, e.g. "main".
+                asdict(SavedPick.from_order_item(pick))
+                | {"category": pick.item.category.value}
+                for pick in lunch_proposal.picks
+            ],
             ensure_ascii=False,
         ),
         None
@@ -291,8 +396,9 @@ def _to_saved_lunch_proposal(
             {
                 "included_items": [
                     {
-                        "item_id": included_item.item_id,
+                        "core_id": included_item.core_id,
                         "name": included_item.name,
+                        "category": included_item.category.value,
                         "quantity": included_item.quantity,
                         "option_groups": [
                             {
@@ -305,46 +411,29 @@ def _to_saved_lunch_proposal(
                             }
                             for option_group in included_item.option_groups
                         ],
+                        "picked_by_fuelr": included_item.picked_by_fuelr,
                     }
                     for included_item in overrides.included_items
                 ],
                 "left_out_items": [
-                    {"item_id": left_out_item.item_id, "name": left_out_item.name}
+                    {"core_id": left_out_item.core_id, "name": left_out_item.name}
                     for left_out_item in overrides.left_out_items
                 ],
                 "number_of_sides": overrides.number_of_sides,
                 "number_of_drinks": overrides.number_of_drinks,
+                "no_lunch": overrides.no_lunch,
             },
             ensure_ascii=False,
         ),
     )
 
 
-def _to_saved_pick(pick: feedr.OrderItem) -> dict:
-    return {
-        "item_id": pick.item.item_id,
-        "name": pick.item.name,
-        "vendor_name": pick.item.vendor_name,
-        "price_pence": pick.item.price_pence,
-        "option_choices": [
-            {
-                "group_id": choice.group_id,
-                "choice_id": choice.choice_id,
-                "group_name": choice.group_name,
-                "name": choice.name,
-                "price_pence": choice.price_pence,
-            }
-            for choice in pick.option_choices
-        ],
-        "quantity": pick.quantity,
-    }
-
-
 def _read_saved_pick(pick: dict) -> SavedPick:
     return SavedPick(
-        item_id=pick["item_id"],
+        core_id=pick["core_id"],
         name=pick["name"],
         vendor_name=pick["vendor_name"],
+        category=feedr.ItemCategory(pick["category"]),
         price_pence=pick["price_pence"],
         option_choices=[
             SavedOptionChoice(**option_choice)
@@ -361,8 +450,9 @@ def _read_overrides(overrides: str | None) -> picker.LunchOverrides:
     return picker.LunchOverrides(
         included_items=tuple(
             picker.IncludedItem(
-                item_id=included_item["item_id"],
+                core_id=included_item["core_id"],
                 name=included_item["name"],
+                category=feedr.ItemCategory(included_item["category"]),
                 quantity=included_item["quantity"],
                 option_groups=tuple(
                     picker.ChosenOptionGroup(
@@ -375,6 +465,7 @@ def _read_overrides(overrides: str | None) -> picker.LunchOverrides:
                     )
                     for option_group in included_item["option_groups"]
                 ),
+                picked_by_fuelr=included_item["picked_by_fuelr"],
             )
             for included_item in saved["included_items"]
         ),
@@ -384,6 +475,7 @@ def _read_overrides(overrides: str | None) -> picker.LunchOverrides:
         ),
         number_of_sides=saved["number_of_sides"],
         number_of_drinks=saved["number_of_drinks"],
+        no_lunch=saved["no_lunch"],
     )
 
 

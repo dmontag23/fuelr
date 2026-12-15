@@ -87,6 +87,18 @@ def saved_lunches(db_path: Path) -> list[tuple[str, str, list[str]]]:
         db.close()
 
 
+def order_item_ids(db_path: Path) -> list[int]:
+    """Feedr's ids for the items that fuelr has saved as ordered for Monday."""
+    db = sqlite3.connect(db_path)
+    try:
+        ((saved,),) = db.execute(
+            "SELECT order_item_ids FROM lunch_proposals WHERE date = '2026-12-14'"
+        )
+    finally:
+        db.close()
+    return json.loads(saved or "[]")
+
+
 def not_ordered(day: str, explanation: str) -> str:
     """What `approve` prints for a lunch that `approve` did not order."""
     return f"{day}\n  Not ordered, because {explanation}\n"
@@ -105,6 +117,9 @@ def test_approve_orders_the_proposed_lunch(fuelr, db_path):
     assert saved_lunches(db_path) == [
         ("2026-12-14", "ordered", ["Slow-cooked beef with mash"])
     ]
+    # fuelr saves Feedr's id for the beef, which Feedr's confirmation of the
+    # order gives.
+    assert order_item_ids(db_path) == [7000001]
 
 
 def test_approve_orders_two_of_one_item(fuelr, fake_feedr, fake_openai):
@@ -206,12 +221,13 @@ def test_approve_sends_the_requests_feedr_expects(fuelr, fake_feedr):
         in " ".join(sent["query"].split())
     )
 
-    (order_cost,) = fake_feedr.sent("OrderCost")
-    sent = json.loads(order_cost.content)
+    (order_confirmation,) = fake_feedr.sent("OrderConfirmation")
+    sent = json.loads(order_confirmation.content)
     assert sent["variables"] == {"transactionId": "12345a678b9"}
     assert (
         "ccOrderByTransaction(transactionId: $transactionId) "
-        "{ subsidyCreditsUsed subtotal }" in " ".join(sent["query"].split())
+        "{ subsidyCreditsUsed subtotal itemsByVendor { items { id } } }"
+        in " ".join(sent["query"].split())
     )
 
     assert all(
@@ -335,10 +351,6 @@ def test_a_lunch_that_approve_ordered_is_not_ordered_again(fuelr, fake_feedr):
 def test_approve_orders_a_main_at_the_price_that_feedr_gives_now(fuelr, fake_feedr):
     fuelr("propose")
     beef(fake_feedr)["liveVariation"]["priceCustomerFacing"] = 1395
-    fake_feedr.order_cost[1]["data"]["ccOrderByTransaction"] = {
-        "subsidyCreditsUsed": 13.95,
-        "subtotal": 13.95,
-    }
 
     code, out, _ = fuelr("approve")
 
@@ -355,13 +367,15 @@ def test_approve_does_not_order_for_a_day_that_already_has_an_order_on_feedr(
 ):
     fuelr("propose")
     # The user orders Monday's lunch on Feedr's website.
-    lunch = fake_feedr.user["upcomingCcMenus"][0]["lunch"]
-    lunch["orderedItems"]["orderPlaced"] = True
+    fake_feedr.order_on_website(fake_feedr.menu_items()[0])
 
     code, out, _ = fuelr("approve")
 
     assert code == 0
-    assert out == not_ordered("Mon 14 Dec", "the day already has an order on Feedr.")
+    assert out == not_ordered(
+        "Mon 14 Dec",
+        "the day already has an order on Feedr: Roast chicken with rice and greens.",
+    )
     assert fake_feedr.sent("PlaceOrder") == []
     assert [status for _, status, _ in saved_lunches(db_path)] == ["proposed"]
 
@@ -480,10 +494,6 @@ def test_approve_orders_a_lunch_with_a_side_a_drink_and_an_option_choice(
     fake_feedr.add_option_groups(beef(fake_feedr))
     fake_feedr.add_menu_item("sides", "Seasonal greens", 175)
     fake_feedr.add_menu_item("drinks", "Sparkling water", 125)
-    fake_feedr.order_cost[1]["data"]["ccOrderByTransaction"] = {
-        "subsidyCreditsUsed": 17.95,
-        "subtotal": 17.95,
-    }
     fuelr("propose")
 
     code, out, err = fuelr("approve")
@@ -581,10 +591,6 @@ def test_approve_orders_an_option_choice_at_the_price_that_feedr_gives_now(
     served_with, _ = fake_feedr.add_option_groups(beef(fake_feedr))
     fuelr("propose")
     served_with["items"][0]["price"] = 60
-    fake_feedr.order_cost[1]["data"]["ccOrderByTransaction"] = {
-        "subsidyCreditsUsed": 15.55,
-        "subtotal": 15.55,
-    }
 
     code, out, _ = fuelr("approve")
 
@@ -762,7 +768,7 @@ def test_approve_says_so_when_feedr_refuses_the_order_request(
     assert code == 0
     assert out == not_ordered(
         "Mon 14 Dec",
-        "Feedr refused the order. Feedr returned an error: Ordering has closed",
+        "Feedr refused the order. Feedr returned an error: Ordering has closed.",
     )
     assert fake_feedr.sent("OrderProgress") == []
     assert [status for _, status, _ in saved_lunches(db_path)] == ["proposed"]
@@ -794,7 +800,7 @@ def test_an_order_request_that_gets_no_response_is_not_reported_as_refused(
 
     assert (code, out, err) == (0, ORDER_NOT_CONFIRMED_ON_MONDAY, "")
     assert fake_feedr.sent("OrderProgress") == []
-    assert [status for _, status, _ in saved_lunches(db_path)] == ["proposed"]
+    assert [status for _, status, _ in saved_lunches(db_path)] == ["unconfirmed"]
 
 
 @pytest.mark.parametrize(
@@ -844,9 +850,9 @@ def test_approve_says_so_when_feedr_does_not_place_the_order(
     assert code == 0
     assert out == not_ordered(
         "Mon 14 Dec",
-        f"Feedr refused the order. Feedr returned an error: {error_message}",
+        f"Feedr refused the order. Feedr returned an error: {error_message}.",
     )
-    assert fake_feedr.sent("OrderCost") == []
+    assert fake_feedr.sent("OrderConfirmation") == []
     assert [status for _, status, _ in saved_lunches(db_path)] == ["proposed"]
 
 
@@ -864,7 +870,7 @@ def test_an_order_with_a_status_that_fuelr_does_not_know_is_not_reported_as_refu
 
     assert (code, out) == (0, ORDER_NOT_CONFIRMED_ON_MONDAY)
     assert len(fake_feedr.sent("OrderProgress")) == 30
-    assert [status for _, status, _ in saved_lunches(db_path)] == ["proposed"]
+    assert [status for _, status, _ in saved_lunches(db_path)] == ["unconfirmed"]
 
 
 def test_approve_says_so_when_feedr_does_not_confirm_the_order(
@@ -877,7 +883,7 @@ def test_approve_says_so_when_feedr_does_not_confirm_the_order(
 
     assert (code, out) == (0, ORDER_NOT_CONFIRMED_ON_MONDAY)
     assert len(fake_feedr.sent("OrderProgress")) == 30
-    assert [status for _, status, _ in saved_lunches(db_path)] == ["proposed"]
+    assert [status for _, status, _ in saved_lunches(db_path)] == ["unconfirmed"]
 
 
 @pytest.mark.parametrize(
@@ -898,7 +904,7 @@ def test_an_order_whose_progress_fuelr_cannot_read_is_not_reported_as_refused(
 
     assert (code, out, err) == (0, ORDER_NOT_CONFIRMED_ON_MONDAY, "")
     assert len(fake_feedr.sent("OrderProgress")) == 1
-    assert [status for _, status, _ in saved_lunches(db_path)] == ["proposed"]
+    assert [status for _, status, _ in saved_lunches(db_path)] == ["unconfirmed"]
 
 
 def test_an_order_is_not_reported_as_refused_when_the_connection_drops_after_the_order(
@@ -910,21 +916,21 @@ def test_an_order_is_not_reported_as_refused_when_the_connection_drops_after_the
     code, out, err = fuelr("approve")
 
     assert (code, out, err) == (0, ORDER_NOT_CONFIRMED_ON_MONDAY, "")
-    assert [status for _, status, _ in saved_lunches(db_path)] == ["proposed"]
+    assert [status for _, status, _ in saved_lunches(db_path)] == ["unconfirmed"]
 
 
 @pytest.mark.parametrize(
-    "order_cost",
+    "order_confirmation",
     [
         (500, {"errors": [{"message": "Internal error"}]}),
         (200, {"data": {"ccOrderByTransaction": None}}),
     ],
 )
-def test_a_lunch_is_ordered_even_when_fuelr_cannot_read_what_the_order_cost(
-    fuelr, fake_feedr, db_path, order_cost
+def test_a_lunch_is_ordered_even_when_fuelr_cannot_read_feedr_s_confirmation(
+    fuelr, fake_feedr, db_path, order_confirmation
 ):
     fuelr("propose")
-    fake_feedr.order_cost = order_cost
+    fake_feedr.order_confirmation = order_confirmation
 
     code, out, _ = fuelr("approve")
 
@@ -936,7 +942,10 @@ def test_a_lunch_is_ordered_even_when_fuelr_cannot_read_what_the_order_cost(
         "  fuelr could not read what Feedr charged for the order. "
         "Look at the order on Feedr's website.\n"
     )
-    assert [status for _, status, _ in saved_lunches(db_path)] == ["ordered"]
+    # fuelr does not know Feedr's id for the beef until a later read of the
+    # order of the day finds the beef.
+    assert [status for _, status, _ in saved_lunches(db_path)] == ["unconfirmed"]
+    assert order_item_ids(db_path) == []
 
 
 def test_a_lunch_is_ordered_even_when_feedr_gives_no_id_for_the_order(
@@ -954,17 +963,25 @@ def test_a_lunch_is_ordered_even_when_feedr_gives_no_id_for_the_order(
         "  fuelr could not read what Feedr charged for the order. "
         "Look at the order on Feedr's website.\n"
     )
-    assert fake_feedr.sent("OrderCost") == []
-    assert [status for _, status, _ in saved_lunches(db_path)] == ["ordered"]
+    assert fake_feedr.sent("OrderConfirmation") == []
+    assert [status for _, status, _ in saved_lunches(db_path)] == ["unconfirmed"]
 
 
 def test_approve_tells_the_user_what_feedr_charges_to_the_user(fuelr, fake_feedr):
     fuelr("propose")
     # The credit of the day paid £10.00 of the order.
-    fake_feedr.order_cost[1]["data"]["ccOrderByTransaction"] = {
-        "subsidyCreditsUsed": 10,
-        "subtotal": 14.95,
-    }
+    fake_feedr.order_confirmation = (
+        200,
+        {
+            "data": {
+                "ccOrderByTransaction": {
+                    "subsidyCreditsUsed": 10,
+                    "subtotal": 14.95,
+                    "itemsByVendor": [{"items": [{"id": 7000001}]}],
+                }
+            }
+        },
+    )
 
     code, out, _ = fuelr("approve")
 
@@ -982,8 +999,7 @@ def test_approve_styles_its_output_for_a_terminal(fuelr, fake_feedr, monkeypatch
     # the output has one ordered lunch and one lunch that is not ordered.
     fake_feedr.add_lunch_day(TUESDAY, delivery_start="2026-12-15T12:00:00.000Z")
     fuelr("propose")
-    _, tuesday = fake_feedr.user["upcomingCcMenus"]
-    tuesday["lunch"]["orderedItems"]["orderPlaced"] = True
+    fake_feedr.order_on_website(fake_feedr.menu_items(TUESDAY)[0], TUESDAY)
     monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
     monkeypatch.delenv("NO_COLOR", raising=False)
 
@@ -998,8 +1014,8 @@ def test_approve_styles_its_output_for_a_terminal(fuelr, fake_feedr, monkeypatch
         f"{bold_green} £14.95{end}  {green}ordered and paid by your credit{end}\n"
         "\n"
         f"{bold}Tue 15 Dec{end}\n"
-        f"  {yellow}Not ordered, "
-        f"because the day already has an order on Feedr.{end}\n"
+        f"  {yellow}Not ordered, because the day already has an order on Feedr: "
+        f"Roast chicken with rice and greens.{end}\n"
     )
 
 
@@ -1014,7 +1030,7 @@ def test_approve_prints_an_order_that_feedr_placed_before_a_later_request_fails(
 
     assert code == 1
     assert out == BEEF_ORDERED_ON_MONDAY
-    assert err == "Feedr returned an error: Internal error\n"
+    assert err == "Feedr returned an error: Internal error. Try again in a minute.\n"
     assert [(date, status) for date, status, _ in saved_lunches(db_path)] == [
         ("2026-12-14", "ordered"),
         ("2026-12-15", "proposed"),
@@ -1055,8 +1071,7 @@ def test_propose_proposes_again_for_a_day_whose_order_the_user_cancelled_on_feed
     fuelr("propose")
     fuelr("approve")
     # The user cancels the order on Feedr's website, and the beef sells out.
-    lunch = fake_feedr.user["upcomingCcMenus"][0]["lunch"]
-    lunch["orderedItems"]["orderPlaced"] = False
+    fake_feedr.cancel_on_website()
     beef(fake_feedr)["quantityRemaining"] = 0
 
     code, _, _ = fuelr("propose")
@@ -1073,8 +1088,7 @@ def test_propose_replaces_an_ordered_lunch_whose_order_was_cancelled_when_no_mai
     fuelr("propose")
     fuelr("approve")
     # The user cancels the order on Feedr's website, and every main sells out.
-    lunch = fake_feedr.user["upcomingCcMenus"][0]["lunch"]
-    lunch["orderedItems"]["orderPlaced"] = False
+    fake_feedr.cancel_on_website()
     for item in fake_feedr.menu_items():
         item["quantityRemaining"] = 0
 
@@ -1100,3 +1114,648 @@ def test_propose_removes_the_ordered_lunch_of_a_day_that_feedr_no_longer_lists(
     assert saved_lunches(db_path) == [
         ("2026-12-15", "proposed", ["Slow-cooked beef with mash"])
     ]
+
+
+# What `approve` does after the user changes a lunch that fuelr has ordered.
+
+LEMONADE = "Lemonade"
+# The `core_id` that `add_menu_item` gives to the first item that a test adds.
+LEMONADE_CORE_ID = "64c0ffee0000000000000104"
+BEEF_CORE_ID = "64c0ffee0000000000000102"
+
+
+def order_beef_and_lemonade(fuelr, fake_feedr) -> dict:
+    """Has fuelr order the beef and a lemonade for Monday.
+
+    The beef costs £14.95 and the lemonade £1.50, so the order leaves £1.55 of
+    the credit. Returns the lemonade in Feedr's own shape.
+    """
+    lemonade = fake_feedr.add_menu_item("drinks", LEMONADE, 150)
+    fuelr("propose")
+    fuelr("approve")
+    return lemonade
+
+
+def items_ordered_by_fuelr(db_path: Path, fake_feedr) -> list[tuple[str, int]]:
+    """The name and the quantity of each item that Feedr lists for Monday and
+    that fuelr has saved as an item that fuelr ordered.
+    """
+    ids = order_item_ids(db_path)
+    return [
+        (item["name"], item["qty"])
+        for item in fake_feedr.ordered_items.get(MONDAY, [])
+        if item["id"] in ids
+    ]
+
+
+def test_approve_changes_an_order_after_the_user_changes_the_lunch(
+    fuelr, fake_feedr, fake_openai, db_path
+):
+    order_beef_and_lemonade(fuelr, fake_feedr)
+    fake_openai.reply_about_day = {
+        "included_items": [{"item": LEMONADE, "quantity": 2}]
+    }
+    fuelr("ask", "Two lemonades on Monday")
+    fake_feedr.requests.clear()
+
+    code, out, err = fuelr("approve")
+
+    assert (code, err) == (0, "")
+    assert out == (
+        "Mon 14 Dec · Example Kitchen\n"
+        " £14.95  Slow-cooked beef with mash\n"
+        "  £3.00  2 × Lemonade\n"
+        " £17.95  ordered and paid by your credit\n"
+        "  fuelr cancelled Lemonade.\n"
+    )
+    # fuelr keeps the beef, cancels the one lemonade, and orders two lemonades.
+    (cancel,) = fake_feedr.sent("CancelOrderItem")
+    assert json.loads(cancel.content)["variables"] == {"id": 7000002}
+    assert "deleteCCOrderItem(id: $id) { id }" in " ".join(
+        json.loads(cancel.content)["query"].split()
+    )
+    *_, order = fake_feedr.orders()
+    assert [(item["coreId"], item["quantity"]) for item in order["items"]] == [
+        (LEMONADE_CORE_ID, 2)
+    ]
+    assert saved_lunches(db_path) == [
+        ("2026-12-14", "ordered", ["Slow-cooked beef with mash", LEMONADE])
+    ]
+    assert items_ordered_by_fuelr(db_path, fake_feedr) == [
+        ("Slow-cooked beef with mash", 1),
+        (LEMONADE, 2),
+    ]
+
+
+def test_approve_orders_an_ordered_item_again_with_the_option_choices_of_a_change(
+    fuelr, fake_feedr, fake_openai
+):
+    fake_feedr.add_option_groups(beef(fake_feedr))
+    fuelr("propose")
+    fuelr("approve")
+    fake_openai.items_to_open = ["Slow-cooked beef with mash"]
+    fake_openai.reply_about_day = {
+        "included_items": [
+            {
+                "item": "Slow-cooked beef with mash",
+                "quantity": 1,
+                "option_groups": [
+                    {"group": "Served with", "choices": ["Roast vegetables"]}
+                ],
+            }
+        ]
+    }
+    fuelr("ask", "Roast vegetables instead of the rice on Monday")
+
+    code, out, _ = fuelr("approve")
+
+    assert code == 0
+    assert out == (
+        "Mon 14 Dec · Example Kitchen\n"
+        " £14.95  Slow-cooked beef with mash\n"
+        "  £0.75    Served with: Roast vegetables\n"
+        " £15.70  ordered and paid by your credit\n"
+        "  fuelr cancelled Slow-cooked beef with mash (Steamed rice).\n"
+    )
+    *_, order = fake_feedr.orders()
+    assert [item["coreId"] for item in order["items"]] == [BEEF_CORE_ID]
+
+
+def test_approve_prints_the_names_that_feedr_gives_without_spaces_around_them(
+    fuelr, fake_feedr, fake_openai
+):
+    beef_item = beef(fake_feedr)
+    beef_item["liveMenuItem"]["name"] = "Slow-cooked beef with mash "
+    served_with, _ = fake_feedr.add_option_groups(beef_item)
+    served_with["items"][0]["item"]["name"] = "Steamed rice "
+    fuelr("propose")
+    fuelr("approve")
+    fake_openai.items_to_open = ["Slow-cooked beef with mash"]
+    fake_openai.reply_about_day = {
+        "included_items": [
+            {
+                "item": "Slow-cooked beef with mash",
+                "quantity": 1,
+                "option_groups": [
+                    {"group": "Served with", "choices": ["Roast vegetables"]}
+                ],
+            }
+        ]
+    }
+    fuelr("ask", "Roast vegetables instead of the rice on Monday")
+
+    code, out, _ = fuelr("approve")
+
+    assert code == 0
+    assert out == (
+        "Mon 14 Dec · Example Kitchen\n"
+        " £14.95  Slow-cooked beef with mash\n"
+        "  £0.75    Served with: Roast vegetables\n"
+        " £15.70  ordered and paid by your credit\n"
+        "  fuelr cancelled Slow-cooked beef with mash (Steamed rice).\n"
+    )
+
+
+def test_approve_cancels_an_item_that_the_user_removed_and_orders_nothing(
+    fuelr, fake_feedr, fake_openai, db_path
+):
+    order_beef_and_lemonade(fuelr, fake_feedr)
+    fake_openai.reply_about_day = {"left_out_items": [LEMONADE]}
+    fuelr("ask", "No lemonade on Monday")
+
+    code, out, _ = fuelr("approve")
+
+    assert code == 0
+    assert out == (
+        "Mon 14 Dec · Example Kitchen\n"
+        " £14.95  Slow-cooked beef with mash\n"
+        " £14.95  ordered and paid by your credit\n"
+        "  fuelr cancelled Lemonade.\n"
+    )
+    assert len(fake_feedr.orders()) == 1
+    assert items_ordered_by_fuelr(db_path, fake_feedr) == [
+        ("Slow-cooked beef with mash", 1)
+    ]
+
+
+def test_approve_cancels_the_whole_order_when_the_changed_lunch_has_no_main(
+    fuelr, fake_feedr, fake_openai, db_path
+):
+    fuelr("propose")
+    fuelr("approve")
+    fake_openai.reply_about_day = {
+        "left_out_items": [
+            "Roast chicken with rice and greens",
+            "Slow-cooked beef with mash",
+            "Roast squash and lentil salad",
+        ]
+    }
+    fuelr("ask", "None of the mains on Monday")
+
+    code, out, _ = fuelr("approve")
+
+    assert code == 0
+    assert out == "Mon 14 Dec\n  fuelr cancelled Slow-cooked beef with mash.\n"
+    assert fake_feedr.ordered_items[MONDAY] == []
+    assert saved_lunches(db_path) == [("2026-12-14", "ordered", [])]
+    assert items_ordered_by_fuelr(db_path, fake_feedr) == []
+
+
+def test_approve_keeps_the_ordered_main_when_a_main_that_uses_more_credit_comes_back(
+    fuelr, fake_feedr, fake_openai
+):
+    beef_item = beef(fake_feedr)
+    beef_item["quantityRemaining"] = 0
+    fake_feedr.add_menu_item("drinks", LEMONADE, 150)
+    fuelr("propose")
+    fuelr("approve")
+    beef_item["quantityRemaining"] = 120
+    fake_openai.reply_about_day = {"number_of_drinks": 0}
+    fuelr("ask", "No drink on Monday")
+
+    code, out, _ = fuelr("approve")
+
+    # The beef would use more of the credit, but "no drink" changes only the
+    # drink of the lunch that fuelr ordered.
+    assert (code, out) == (
+        0,
+        "Mon 14 Dec · Example Kitchen\n"
+        " £11.95  Roast chicken with rice and greens\n"
+        " £11.95  ordered and paid by your credit\n"
+        "  fuelr cancelled Lemonade.\n",
+    )
+    assert fake_feedr.sent("PlaceOrder")[1:] == []
+
+
+def test_ask_keeps_the_day_ordered_when_the_changed_lunch_is_the_ordered_lunch(
+    fuelr, fake_feedr, fake_openai, db_path
+):
+    order_beef_and_lemonade(fuelr, fake_feedr)
+    ids = order_item_ids(db_path)
+    fake_openai.reply_about_day = {
+        "included_items": [{"item": LEMONADE, "quantity": 2}]
+    }
+    fuelr("ask", "Two lemonades on Monday")
+    fake_openai.reply_about_day = {"forget_earlier_changes": True}
+
+    ask_code, ask_out, _ = fuelr("ask", "Go back to the original lunch on Monday")
+    fake_feedr.requests.clear()
+    code, out, _ = fuelr("approve")
+
+    assert (ask_code, ask_out) == (
+        0,
+        "Mon 14 Dec · Example Kitchen\n"
+        " £14.95  Slow-cooked beef with mash\n"
+        "  £1.50  Lemonade\n"
+        " £16.45  of your £18.00 credit\n",
+    )
+    assert [status for _, status, _ in saved_lunches(db_path)] == ["ordered"]
+    assert order_item_ids(db_path) == ids
+    assert (code, out) == (
+        0,
+        "There is nothing to approve. Run `fuelr propose` for new lunch proposals.\n",
+    )
+    assert fake_feedr.sent("CancelOrderItem") == []
+    assert fake_feedr.sent("PlaceOrder") == []
+
+
+def test_approve_orders_a_changed_lunch_whose_order_the_user_cancelled_on_feedr(
+    fuelr, fake_feedr, fake_openai, db_path
+):
+    order_beef_and_lemonade(fuelr, fake_feedr)
+    fake_openai.reply_about_day = {
+        "included_items": [{"item": LEMONADE, "quantity": 2}]
+    }
+    fuelr("ask", "Two lemonades on Monday")
+    fake_feedr.cancel_on_website()
+
+    code, out, _ = fuelr("approve")
+
+    assert code == 0
+    assert out == (
+        "Mon 14 Dec · Example Kitchen\n"
+        " £14.95  Slow-cooked beef with mash\n"
+        "  £3.00  2 × Lemonade\n"
+        " £17.95  ordered and paid by your credit\n"
+    )
+    assert fake_feedr.sent("CancelOrderItem") == []
+    assert items_ordered_by_fuelr(db_path, fake_feedr) == [
+        ("Slow-cooked beef with mash", 1),
+        (LEMONADE, 2),
+    ]
+
+
+def test_approve_does_not_change_an_order_with_items_that_fuelr_did_not_order(
+    fuelr, fake_feedr, fake_openai, db_path
+):
+    order_beef_and_lemonade(fuelr, fake_feedr)
+    fake_openai.reply_about_day = {
+        "included_items": [{"item": LEMONADE, "quantity": 2}]
+    }
+    fuelr("ask", "Two lemonades on Monday")
+    # The user adds the salad to the order on Feedr's website.
+    fake_feedr.order_on_website(fake_feedr.menu_items()[2])
+    fake_feedr.requests.clear()
+
+    code, out, _ = fuelr("approve")
+
+    assert code == 0
+    assert out == (
+        "Mon 14 Dec\n"
+        "  Your order was not changed, because your order on Feedr also has Roast "
+        "squash and lentil salad, which fuelr did not order. To change the order, "
+        "cancel it on Feedr's website and run `fuelr approve` again.\n"
+    )
+    assert fake_feedr.sent("CancelOrderItem") == []
+    assert fake_feedr.sent("PlaceOrder") == []
+
+
+def test_approve_does_not_change_an_order_with_an_item_that_cannot_be_cancelled(
+    fuelr, fake_feedr, fake_openai
+):
+    order_beef_and_lemonade(fuelr, fake_feedr)
+    fake_openai.reply_about_day = {
+        "included_items": [{"item": LEMONADE, "quantity": 2}]
+    }
+    fuelr("ask", "Two lemonades on Monday")
+    _, lemonade_ordered = fake_feedr.ordered_items[MONDAY]
+    lemonade_ordered["canCancel"] = False
+    fake_feedr.requests.clear()
+
+    code, out, _ = fuelr("approve")
+
+    assert code == 0
+    assert out == (
+        "Mon 14 Dec\n"
+        "  Your order was not changed, because Feedr no longer lets you cancel "
+        "Lemonade.\n"
+    )
+    assert fake_feedr.sent("CancelOrderItem") == []
+    assert fake_feedr.sent("PlaceOrder") == []
+
+
+def test_approve_does_not_change_an_order_into_a_lunch_above_the_credit(
+    fuelr, fake_feedr, fake_openai
+):
+    lemonade = order_beef_and_lemonade(fuelr, fake_feedr)
+    fake_openai.reply_about_day = {
+        "included_items": [{"item": LEMONADE, "quantity": 2}]
+    }
+    fuelr("ask", "Two lemonades on Monday")
+    lemonade["liveVariation"]["priceCustomerFacing"] = 160
+    fake_feedr.requests.clear()
+
+    code, out, _ = fuelr("approve")
+
+    # The credit of the lunch is the £1.55 that the order leaves, and the £16.45
+    # of the order, which cancelling the order gives back.
+    assert code == 0
+    assert out == (
+        "Mon 14 Dec\n"
+        "  Your order was not changed, because the lunch costs £18.15, which is "
+        "more than your credit of £18.00. Run `fuelr propose` for a new lunch "
+        "proposal.\n"
+    )
+    assert fake_feedr.sent("CancelOrderItem") == []
+
+
+def test_approve_says_so_when_feedr_does_not_cancel_an_item(
+    fuelr, fake_feedr, fake_openai, db_path
+):
+    order_beef_and_lemonade(fuelr, fake_feedr)
+    fake_openai.reply_about_day = {
+        "included_items": [{"item": LEMONADE, "quantity": 2}]
+    }
+    fuelr("ask", "Two lemonades on Monday")
+    fake_feedr.cancel_order_item = (
+        200,
+        {"errors": [{"message": "Too late to cancel"}]},
+    )
+
+    code, out, _ = fuelr("approve")
+
+    assert code == 0
+    assert out == (
+        "Mon 14 Dec\n"
+        "  Your order was not changed, because Feedr did not cancel Lemonade. "
+        "Feedr returned an error: Too late to cancel.\n"
+    )
+    assert len(fake_feedr.orders()) == 1
+    assert [status for _, status, _ in saved_lunches(db_path)] == ["proposed"]
+    assert items_ordered_by_fuelr(db_path, fake_feedr) == [
+        ("Slow-cooked beef with mash", 1),
+        (LEMONADE, 1),
+    ]
+
+
+def test_approve_says_what_it_cancelled_when_feedr_then_refuses_the_order(
+    fuelr, fake_feedr, fake_openai, db_path
+):
+    order_beef_and_lemonade(fuelr, fake_feedr)
+    fake_openai.reply_about_day = {
+        "included_items": [{"item": LEMONADE, "quantity": 2}]
+    }
+    fuelr("ask", "Two lemonades on Monday")
+    accepted_order = fake_feedr.place_order
+    fake_feedr.place_order = (200, {"errors": [{"message": "Ordering has closed"}]})
+
+    code, out, _ = fuelr("approve")
+
+    assert code == 0
+    assert out == (
+        "Mon 14 Dec\n"
+        "  fuelr cancelled Lemonade.\n"
+        "  The rest of the change was not made, because Feedr refused the order. "
+        "Feedr returned an error: Ordering has closed.\n"
+    )
+    assert items_ordered_by_fuelr(db_path, fake_feedr) == [
+        ("Slow-cooked beef with mash", 1)
+    ]
+    # A later run of `approve` orders the two lemonades and cancels nothing.
+    fake_feedr.place_order = accepted_order
+    fake_feedr.requests.clear()
+
+    code, out, _ = fuelr("approve")
+
+    assert code == 0
+    assert out == (
+        "Mon 14 Dec · Example Kitchen\n"
+        " £14.95  Slow-cooked beef with mash\n"
+        "  £3.00  2 × Lemonade\n"
+        " £17.95  ordered and paid by your credit\n"
+    )
+    assert fake_feedr.sent("CancelOrderItem") == []
+
+
+def test_approve_does_not_order_again_an_order_that_feedr_placed_without_saying_so(
+    fuelr, fake_feedr, db_path
+):
+    fuelr("propose")
+    fake_feedr.operations_without_response = {"OrderProgress"}
+    fuelr("approve")
+    # Feedr placed the order, and fuelr did not hear back.
+    fake_feedr.place_latest_order()
+    fake_feedr.operations_without_response = set()
+
+    code, out, _ = fuelr("approve")
+
+    assert (code, out) == (0, BEEF_ORDERED_ON_MONDAY)
+    assert len(fake_feedr.orders()) == 1
+    assert saved_lunches(db_path) == [
+        ("2026-12-14", "ordered", ["Slow-cooked beef with mash"])
+    ]
+    # fuelr takes the beef that Feedr lists as the beef of the order that fuelr
+    # sent, and saves Feedr's id for the beef.
+    assert order_item_ids(db_path) == [7000001]
+
+
+def test_approve_orders_again_an_unconfirmed_order_that_feedr_did_not_place(
+    fuelr, fake_feedr, db_path
+):
+    fuelr("propose")
+    fake_feedr.operations_without_response = {"OrderProgress"}
+    fuelr("approve")
+    # Feedr did not place the order.
+    fake_feedr.operations_without_response = set()
+
+    code, out, _ = fuelr("approve")
+
+    assert (code, out) == (0, BEEF_ORDERED_ON_MONDAY)
+    assert len(fake_feedr.orders()) == 2
+    assert order_item_ids(db_path) == [7000001]
+
+
+def test_propose_finds_the_items_of_an_order_whose_confirmation_fuelr_cannot_read(
+    fuelr, fake_feedr, db_path
+):
+    fuelr("propose")
+    fake_feedr.order_confirmation = (500, {"errors": [{"message": "Internal error"}]})
+    fuelr("approve")
+
+    code, out, _ = fuelr("propose")
+
+    # Feedr has placed the order, so `propose` proposes nothing for the day,
+    # and saves Feedr's id for the beef.
+    assert (code, out) == (
+        0,
+        "There is nothing to propose. No lunch day is open for ordering, "
+        "or every open lunch day already has an order.\n",
+    )
+    assert saved_lunches(db_path) == [
+        ("2026-12-14", "ordered", ["Slow-cooked beef with mash"])
+    ]
+    assert order_item_ids(db_path) == [7000001]
+
+
+def test_approve_tells_an_item_that_fuelr_ordered_from_the_same_item_ordered_on_feedr(
+    fuelr, fake_feedr, fake_openai
+):
+    beef_item = beef(fake_feedr)
+    fake_feedr.add_option_groups(beef_item)
+    fuelr("propose")
+    fuelr("approve")
+    fake_openai.reply_about_day = {"left_out_items": ["Slow-cooked beef with mash"]}
+    fuelr("ask", "Another main on Monday")
+    # The user orders a second beef, with other option choices, on Feedr's
+    # website.
+    fake_feedr.order_on_website(beef_item, option_choice_names=("Roast vegetables",))
+
+    code, out, _ = fuelr("approve")
+
+    # fuelr knows the beef with rice by Feedr's id, so fuelr names the beef that
+    # fuelr did not order.
+    assert code == 0
+    assert out == (
+        "Mon 14 Dec\n"
+        "  Your order was not changed, because your order on Feedr also has "
+        "Slow-cooked beef with mash (Roast vegetables), which fuelr did not "
+        "order. To change the order, cancel it on Feedr's website and run "
+        "`fuelr approve` again.\n"
+    )
+    assert fake_feedr.sent("CancelOrderItem") == []
+
+
+# What `approve` does for a day for which the user asked for no lunch.
+
+
+def test_approve_cancels_the_order_of_a_day_with_no_lunch(
+    fuelr, fake_feedr, fake_openai, db_path
+):
+    order_beef_and_lemonade(fuelr, fake_feedr)
+    fake_openai.reply_about_day = {"no_lunch": True}
+
+    ask_code, ask_out, _ = fuelr("ask", "No lunch on Monday, I'm out with friends")
+    code, out, _ = fuelr("approve")
+
+    assert (ask_code, ask_out) == (
+        0,
+        "Mon 14 Dec\n"
+        "  No lunch, as you asked.\n"
+        "\n"
+        "Your order on Feedr has not changed yet. "
+        "Run `fuelr approve 14` to cancel it.\n",
+    )
+    assert code == 0
+    assert out == (
+        "Mon 14 Dec\n"
+        "  fuelr cancelled Slow-cooked beef with mash.\n"
+        "  fuelr cancelled Lemonade.\n"
+    )
+    assert fake_feedr.ordered_items[MONDAY] == []
+    assert fake_feedr.meal_service()["availableSubsidy"] == 18
+    assert saved_lunches(db_path) == [("2026-12-14", "ordered", [])]
+    assert order_item_ids(db_path) == []
+
+
+def test_approve_cancels_nothing_when_feedr_fails_to_return_the_menu(
+    fuelr, fake_feedr, fake_openai, db_path
+):
+    order_beef_and_lemonade(fuelr, fake_feedr)
+    fake_openai.reply_about_day = {"no_lunch": True}
+    fuelr("ask", "No lunch on Monday, I'm out with friends")
+    fake_feedr.menus[MONDAY] = (
+        200,
+        {
+            "errors": [
+                {"message": "HTTP fetch failed from 'menu-manager': 502: Bad Gateway"}
+            ]
+        },
+    )
+
+    code, out, err = fuelr("approve")
+
+    assert (code, out) == (1, "")
+    assert err == (
+        "Feedr returned an error: HTTP fetch failed from 'menu-manager': "
+        "502: Bad Gateway. Try again in a minute.\n"
+    )
+    assert fake_feedr.sent("CancelOrderItem") == []
+    assert [status for _, status, _ in saved_lunches(db_path)] == ["proposed"]
+    assert items_ordered_by_fuelr(db_path, fake_feedr) == [
+        ("Slow-cooked beef with mash", 1),
+        (LEMONADE, 1),
+    ]
+
+
+def test_approve_orders_nothing_for_a_day_with_no_lunch(fuelr, fake_feedr, fake_openai):
+    fuelr("propose")
+    fake_openai.reply_about_day = {"no_lunch": True}
+    fuelr("ask", "No lunch on Monday")
+
+    code, out, _ = fuelr("approve")
+
+    assert (code, out) == (0, NOTHING_TO_APPROVE)
+    assert fake_feedr.sent("PlaceOrder") == []
+
+
+def test_propose_makes_the_changed_lunch_of_an_ordered_day_again(
+    fuelr, fake_feedr, fake_openai, db_path
+):
+    order_beef_and_lemonade(fuelr, fake_feedr)
+    fake_openai.reply_about_day = {
+        "included_items": [{"item": LEMONADE, "quantity": 2}]
+    }
+    fuelr("ask", "Two lemonades on Monday")
+    beef(fake_feedr)["liveVariation"]["priceCustomerFacing"] = 1395
+
+    code, out, _ = fuelr("propose")
+
+    # The lunch follows the menu, as a lunch proposal for a day without an order
+    # does, and keeps the change. The credit is the credit of the day without
+    # fuelr's order.
+    assert code == 0
+    assert out == (
+        "Mon 14 Dec · Example Kitchen\n"
+        " £13.95  Slow-cooked beef with mash\n"
+        "  £3.00  2 × Lemonade\n"
+        " £16.95  of your £18.00 credit\n"
+    )
+    assert [status for _, status, _ in saved_lunches(db_path)] == ["proposed"]
+    assert items_ordered_by_fuelr(db_path, fake_feedr) == [
+        ("Slow-cooked beef with mash", 1),
+        (LEMONADE, 1),
+    ]
+
+
+def test_propose_makes_no_lunch_for_an_ordered_day_with_items_that_fuelr_did_not_order(
+    fuelr, fake_feedr, fake_openai, db_path
+):
+    order_beef_and_lemonade(fuelr, fake_feedr)
+    fake_openai.reply_about_day = {
+        "included_items": [{"item": LEMONADE, "quantity": 2}]
+    }
+    fuelr("ask", "Two lemonades on Monday")
+    saved = saved_lunches(db_path)
+    fake_feedr.order_on_website(fake_feedr.menu_items()[2])
+
+    code, out, _ = fuelr("propose")
+
+    assert code == 0
+    assert out == (
+        "There is nothing to propose. No lunch day is open for ordering, "
+        "or every open lunch day already has an order.\n"
+    )
+    assert saved_lunches(db_path) == saved
+    assert items_ordered_by_fuelr(db_path, fake_feedr) == [
+        ("Slow-cooked beef with mash", 1),
+        (LEMONADE, 1),
+    ]
+
+
+def test_approve_prints_an_unconfirmed_order_that_feedr_placed_beside_the_user_s_item(
+    fuelr, fake_feedr
+):
+    fuelr("propose")
+    fake_feedr.operations_without_response = {"OrderProgress"}
+    fuelr("approve")
+    # Feedr placed the order, and fuelr did not hear back. The user then adds
+    # the salad on Feedr's website.
+    fake_feedr.place_latest_order()
+    fake_feedr.operations_without_response = set()
+    fake_feedr.order_on_website(fake_feedr.menu_items()[2])
+
+    code, out, _ = fuelr("approve")
+
+    # The order of the day is the lunch, so nothing has to change.
+    assert (code, out) == (0, BEEF_ORDERED_ON_MONDAY)
+    assert len(fake_feedr.orders()) == 1

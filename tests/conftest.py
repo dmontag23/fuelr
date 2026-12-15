@@ -9,6 +9,7 @@ from Cognito and Feedr were taken from a browser recording. The shape of the
 response from OpenAI was taken from OpenAI's API reference.
 """
 
+import copy
 import json
 from collections.abc import Iterator
 from pathlib import Path
@@ -55,7 +56,7 @@ class FakeFeedr:
         self.option_groups: dict[str, tuple[int, dict | str]] = {}
         self._number_of_menu_items = 3
         # The responses to the GraphQL operations `PlaceOrder`, `OrderProgress`,
-        # and `OrderCost`. Feedr returns the status "in progress" for
+        # and `OrderConfirmation`. Feedr returns the status "in progress" for
         # `OrderProgress` until Feedr has placed the order, so `order_progress`
         # is a list. Each request gets the next response of the list, and the
         # last response is repeated.
@@ -63,7 +64,25 @@ class FakeFeedr:
         self.order_in_progress = (200, fixture("feedr_order_in_progress"))
         self.order_placed = (200, fixture("feedr_order_placed"))
         self.order_progress = [self.order_placed]
-        self.order_cost = (200, fixture("feedr_order_cost"))
+        # None gives Feedr's confirmation of the latest order that Feedr placed:
+        # what the order cost, with the credit of the day paying the price of
+        # the order up to the credit, and the ids of the items of the order.
+        self.order_confirmation: tuple[int, dict | str] | None = None
+        self._confirmation_of_latest_order = fixture("feedr_order_confirmation")
+        # The items that the user has ordered, by the day that the items are
+        # for, in Feedr's own shape. An order that Feedr places adds its items,
+        # and `CancelOrderItem` removes an item. The responses to `LunchDays`
+        # and `Menu` give the items of each day.
+        self.ordered_items: dict[str, list[dict]] = {}
+        # The credit that each ordered item used, by Feedr's id for the item,
+        # which cancelling the item gives back.
+        self._credit_used_by_ordered_items: dict[int, int] = {}
+        self._number_of_ordered_items = 0
+        # The latest order that fuelr sent, until Feedr places the order.
+        self._order_to_place: dict | None = None
+        # The response to `CancelOrderItem`. None gives Feedr's response for an
+        # item that Feedr cancels.
+        self.cancel_order_item: tuple[int, dict | str] | None = None
         # The GraphQL operations whose requests get no response, as when the
         # connection drops after fuelr has sent the request.
         self.operations_without_response: set[str] = set()
@@ -88,14 +107,33 @@ class FakeFeedr:
                 status, body = self.me
             elif sent["operationName"] == "LunchDays":
                 status, body = self.lunch_days
+                # A test can give the user a shape that Feedr would not send, to
+                # check how fuelr reads the response, so the ordered items are
+                # given only to the days of a user in Feedr's own shape.
+                try:
+                    lunch_days = list(self.user["upcomingCcMenus"])
+                except KeyError, TypeError:
+                    lunch_days = []
+                for lunch_day in lunch_days:
+                    try:
+                        lunch_day["lunch"]["orderedItems"]["orderPlaced"] = bool(
+                            self.ordered_items.get(lunch_day["date"])
+                        )
+                    except KeyError, TypeError:
+                        continue
             elif sent["operationName"] == "DeliverySlots":
                 status, body = self.delivery_slots[day]
             elif sent["operationName"] == "Menu":
                 status, body = self.menus[day]
+                if status == 200 and isinstance(body, dict) and "data" in body:
+                    self.meal_service(day)["orderedItems"] = {
+                        "items": copy.deepcopy(self.ordered_items.get(day, []))
+                    }
             elif sent["operationName"] == "OptionGroups":
                 status, body = self.option_groups[sent["variables"]["itemId"]]
             elif sent["operationName"] == "PlaceOrder":
                 status, body = self.place_order
+                self._order_to_place = sent["variables"]["input"]
             elif sent["operationName"] == "OrderProgress":
                 status, body = self.order_progress[0]
                 if len(self.order_progress) > 1:
@@ -103,10 +141,18 @@ class FakeFeedr:
                 if status == 200 and body["data"]["ccOrderProgress"]["status"] == (
                     "success"
                 ):
-                    self._record_order()
+                    self.place_latest_order()
+            elif sent["operationName"] == "CancelOrderItem":
+                if self.cancel_order_item is not None:
+                    status, body = self.cancel_order_item
+                else:
+                    status, body = self._cancel(sent["variables"]["id"])
             else:
-                assert sent["operationName"] == "OrderCost"
-                status, body = self.order_cost
+                assert sent["operationName"] == "OrderConfirmation"
+                if self.order_confirmation is not None:
+                    status, body = self.order_confirmation
+                else:
+                    status, body = 200, self._confirmation_of_latest_order
         else:
             raise AssertionError(f"unexpected request to {request.url}")
         if isinstance(body, str):
@@ -132,14 +178,167 @@ class FakeFeedr:
             for request in self.sent("PlaceOrder")
         ]
 
-    def _record_order(self) -> None:
-        """Gives the day of the latest order an order, as Feedr does."""
+    def place_latest_order(self) -> None:
+        """Places the latest order that fuelr sent, as Feedr does.
+
+        The items of the order become ordered items of the day of the order, and
+        the price of the order comes off the credit of the day. A test calls the
+        method itself for an order that Feedr places without telling fuelr.
+        """
+        order = self._order_to_place
+        if order is None:
+            return
+        self._order_to_place = None
         # Feedr names the day of an order without the milliseconds that Feedr
         # puts in the day of a menu, so compare the days up to the seconds.
-        ordered_day = self.orders()[-1]["date"].removesuffix("Z")
-        for lunch_day in self.user["upcomingCcMenus"]:
-            if lunch_day["date"].startswith(ordered_day):
-                lunch_day["lunch"]["orderedItems"]["orderPlaced"] = True
+        (day,) = [day for day in self.menus if day.startswith(order["date"][:19])]
+        price_pence = 0
+        credit_used_pence = 0
+        ids_of_ordered_items = []
+        for order_item in order["items"]:
+            price_of_order_item_pence = self._price_of_order_item(day, order_item)
+            price_pence += price_of_order_item_pence
+            ordered_item = self._add_ordered_item(
+                day,
+                order_item["coreId"],
+                order_item["quantity"],
+                price_of_order_item_pence,
+                self._names_of_option_choices(order_item),
+            )
+            credit_used_pence += self._credit_used_by_ordered_items[ordered_item["id"]]
+            ids_of_ordered_items.append(ordered_item["id"])
+        # Feedr gives the amounts of an order in pounds.
+        self._confirmation_of_latest_order["data"]["ccOrderByTransaction"] = {
+            "subsidyCreditsUsed": credit_used_pence / 100,
+            "subtotal": price_pence / 100,
+            "itemsByVendor": [
+                {
+                    "items": [
+                        {"id": order_item_id} for order_item_id in ids_of_ordered_items
+                    ]
+                }
+            ],
+        }
+
+    def order_on_website(
+        self, item: dict, day: str = MONDAY, option_choice_names: tuple[str, ...] = ()
+    ) -> dict:
+        """Orders one of a menu item on Feedr's website, as the user can.
+
+        The option choices are named by their names, e.g. ("Mashed potato",).
+        Returns the ordered item in Feedr's own shape, so that a test can change
+        the ordered item.
+        """
+        return self._add_ordered_item(
+            day,
+            item["liveMenuItem"]["_id"],
+            1,
+            item["liveVariation"]["priceCustomerFacing"],
+            list(option_choice_names),
+        )
+
+    def cancel_on_website(self, day: str = MONDAY) -> None:
+        """Cancels every item that the user has ordered for one day, as the user
+        can on Feedr's website.
+        """
+        for ordered_item in list(self.ordered_items.get(day, [])):
+            self._cancel(ordered_item["id"])
+
+    def _add_ordered_item(
+        self,
+        day: str,
+        core_id: str,
+        quantity: int,
+        price_pence: int,
+        option_choice_names: list[str],
+    ) -> dict:
+        """Adds an ordered item, as Feedr does for an order that Feedr places.
+
+        The credit of the day pays the price of the item up to the credit.
+        """
+        self._number_of_ordered_items += 1
+        credit_pence = round(self.meal_service(day)["availableSubsidy"] * 100)
+        credit_used_pence = min(price_pence, credit_pence)
+        (menu_item,) = [
+            item
+            for category in ("mains", "sides", "drinks")
+            for item in self.menu_items(day, category)
+            if item["liveMenuItem"]["_id"] == core_id
+        ]
+        ordered_item = {
+            "id": 7000000 + self._number_of_ordered_items,
+            "name": menu_item["liveMenuItem"]["name"],
+            "qty": quantity,
+            # Feedr gives the amounts of an ordered item in pounds.
+            "amountSubsidised": credit_used_pence / 100,
+            "canCancel": True,
+            "options": {"items": [{"name": name} for name in option_choice_names]},
+            "liveMenuItem": {"coreLiveItem": {"_id": core_id}},
+        }
+        self.ordered_items.setdefault(day, []).append(ordered_item)
+        self._credit_used_by_ordered_items[ordered_item["id"]] = credit_used_pence
+        self._change_credit(day, -credit_used_pence)
+        return ordered_item
+
+    def _cancel(self, order_item_id: int) -> tuple[int, dict]:
+        """Cancels one ordered item, as Feedr does, and gives Feedr's response."""
+        for day, ordered_items in self.ordered_items.items():
+            for ordered_item in ordered_items:
+                if ordered_item["id"] == order_item_id:
+                    ordered_items.remove(ordered_item)
+                    self._change_credit(
+                        day, self._credit_used_by_ordered_items.pop(order_item_id)
+                    )
+                    return 200, {"data": {"deleteCCOrderItem": {"id": order_item_id}}}
+        return 200, {"errors": [{"message": "Order item not found"}]}
+
+    def _change_credit(self, day: str, pence: int) -> None:
+        service = self.meal_service(day)
+        service["availableSubsidy"] = (
+            round(service["availableSubsidy"] * 100) + pence
+        ) / 100
+
+    def _names_of_option_choices(self, order_item: dict) -> list[str]:
+        """The names of the option choices of an item of an order, which Feedr
+        lists with the ordered item.
+        """
+        names = []
+        for option in order_item["options"]:
+            _, response = self.option_groups[order_item["coreId"]]
+            assert isinstance(response, dict)
+            (choice,) = [
+                choice
+                for group in response["data"]["vendor"]["liveMenuItem"]["options"]
+                if group["_id"] == option["optionCategoryId"]
+                for choice in group["items"]
+                if choice["_id"] == option["optionItemId"]
+            ]
+            names.append(choice["item"]["name"])
+        return names
+
+    def _price_of_order_item(self, day: str, order_item: dict) -> int:
+        """The price of an item of an order: the menu item with the option
+        choices, times the quantity.
+        """
+        (menu_item,) = [
+            item
+            for category in ("mains", "sides", "drinks")
+            for item in self.menu_items(day, category)
+            if item["liveMenuItem"]["_id"] == order_item["coreId"]
+        ]
+        price_pence = menu_item["liveVariation"]["priceCustomerFacing"]
+        for option in order_item["options"]:
+            _, response = self.option_groups[order_item["coreId"]]
+            assert isinstance(response, dict)
+            (choice,) = [
+                choice
+                for group in response["data"]["vendor"]["liveMenuItem"]["options"]
+                if group["_id"] == option["optionCategoryId"]
+                for choice in group["items"]
+                if choice["_id"] == option["optionItemId"]
+            ]
+            price_pence += choice["price"] or 0
+        return price_pence * order_item["quantity"]
 
     @property
     def user(self) -> dict:
@@ -176,7 +375,6 @@ class FakeFeedr:
         self._number_of_menu_items += 1
         number = self._number_of_menu_items
         item = {
-            "id": f"menu-item-{number}",
             "submenuId": "50001",
             "vendorLocationId": "4001",
             "quantityRemaining": 120,
@@ -368,6 +566,7 @@ class FakeOpenAI:
                 "number_of_sides": None,
                 "number_of_drinks": None,
                 "forget_earlier_changes": False,
+                "no_lunch": None,
             }
             properties = body["text"]["format"]["schema"]["properties"]
             if "items_to_open" in properties:

@@ -4,6 +4,9 @@
       "ccMenu": {
         "mealServiceData": {
           "availableSubsidy": 18,
+          "orderedItems": {
+            "items": []
+          },
           "timeslots": [
             {
               "ordersAreOpen": true,
@@ -17,7 +20,6 @@
                   "mains": {
                     "items": [
                       {
-                        "id": "menu-item-chicken",
                         "submenuId": "50001",
                         "vendorLocationId": "4001",
                         "quantityRemaining": 120,
@@ -36,7 +38,6 @@
                         }
                       },
                       {
-                        "id": "menu-item-beef",
                         "submenuId": "50001",
                         "vendorLocationId": "4001",
                         "quantityRemaining": 120,
@@ -59,7 +60,6 @@
                         }
                       },
                       {
-                        "id": "menu-item-salad",
                         "submenuId": "50001",
                         "vendorLocationId": "4001",
                         "quantityRemaining": 120,

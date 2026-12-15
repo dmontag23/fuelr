@@ -49,8 +49,13 @@ Answers a question about the menu of one day, or changes the lunch of one day. N
 - `fuelr ask "Which bases does the steak come with on Tuesday?"`
 - `fuelr ask "Focaccia instead of the greens with the steak on Tuesday"`
 - `fuelr ask "Go back to the original lunch on Tuesday"`
+- `fuelr ask "No lunch on Thursday, I'm out with friends"`
 
-fuelr keeps each change for its day, so `fuelr propose` makes that day's lunch with the change again. An item or an option that you ask for still has to pass the checks of your Feedr profile and fit your credit, and fuelr says why when it does not. fuelr cannot change a lunch that already has an order on Feedr yet.
+fuelr keeps each change for its day, so `fuelr propose` makes that day's lunch with the change again. A change keeps the rest of the lunch as you saw it, the main included, and fuelr adds nothing that you don't ask for. When a change leaves credit, `fuelr ask` names the sides and drinks that fit it and asks whether to add them. `fuelr propose` names them too, and fuelr adds them if you ask. An item or an option that you ask for still has to pass the checks of your Feedr profile and fit the credit that the rest of the lunch leaves, and fuelr says why when it does not. To make room, say what the item replaces, for example `fuelr ask "Another drink instead of the slaw on Wednesday"`.
+
+When an item of a changed lunch can no longer be ordered, for example because it has sold out, fuelr says so. fuelr proposes another main in place of the main, so that the lunch keeps a main, and another side or drink in place of a side or drink that fuelr picked. fuelr proposes nothing in place of a side or drink that you asked for. When the item can be ordered again before your next change to that day, the item comes back.
+
+You can also change a lunch that fuelr has ordered, or ask for no lunch that day. Your order on Feedr stays as it is until you run `fuelr approve` for the day. fuelr does not change an order that has items you ordered on Feedr's website, and names those items.
 
 fuelr sends OpenAI your message, the day's menu, the day's lunch, and the options of the items that your message is about, and nothing about your Feedr profile.
 
@@ -62,12 +67,12 @@ Orders every proposed lunch. To order only some of the lunches, name their days 
 
 Before fuelr orders a lunch, fuelr reads the menu of the day again. fuelr does not order a lunch that it would no longer propose, for example because the main has sold out or the lunch now costs more than your credit, and does not order for a day that already has an order on Feedr. For each lunch, fuelr says what it ordered and what your credit paid, or why it ordered nothing.
 
-fuelr cannot cancel an order yet. To cancel an order, use Feedr's website.
+For a lunch that fuelr has ordered and that you have changed with `fuelr ask`, `fuelr approve` changes your order on Feedr: fuelr cancels the items that the changed lunch no longer has, and orders the items that it adds. fuelr says which items it cancelled. After you ask for no lunch on a day, `fuelr approve` cancels every item that fuelr ordered for that day.
 
 ## What fuelr saves on your Mac
 
 - **Keychain:** two items with the service name `fuelr`. fuelr uses the item with the account name `feedr-refresh-token` to renew your Feedr session without your password, and the item with the account name `openai-api-key` to use OpenAI's API. macOS may ask whether Python can use an item. Choose Always Allow.
-- **Database:** `~/Library/Application Support/fuelr/fuelr.db`, a SQLite file with the proposed lunches, the changes that you asked for with `fuelr ask`, the lunches that fuelr ordered, and whether each side that fuelr has found on a menu is eaten on its own.
+- **Database:** `~/Library/Application Support/fuelr/fuelr.db`, a SQLite file with the proposed lunches, the changes that you asked for with `fuelr ask` and the lunch that each change kept, Feedr's ids for the items that fuelr ordered, and whether each side that fuelr has found on a menu is eaten on its own.
 
 Your password goes to Feedr's sign-in service and is never saved.
 

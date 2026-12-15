@@ -1,0 +1,17 @@
+{
+  "data": {
+    "ccOrderByTransaction": {
+      "subsidyCreditsUsed": 14.95,
+      "subtotal": 14.95,
+      "itemsByVendor": [
+        {
+          "items": [
+            {
+              "id": 7000001
+            }
+          ]
+        }
+      ]
+    }
+  }
+}
