@@ -34,6 +34,18 @@ def main(argv: list[str] | None = None) -> int:
     commands.add_parser(
         "propose", help="propose a lunch for each day that is open for ordering"
     ).set_defaults(run=propose)
+    ask_parser = commands.add_parser(
+        "ask", help="ask about the menu of a day, or change the lunch of a day"
+    )
+    ask_parser.add_argument(
+        "message",
+        nargs="+",
+        help=(
+            "your question or change in your own words, with the day, "
+            'for example "swap the main for the beef on Tuesday"'
+        ),
+    )
+    ask_parser.set_defaults(run=ask)
     approve_parser = commands.add_parser("approve", help="order the proposed lunches")
     approve_parser.add_argument(
         "days_of_month",
@@ -123,6 +135,29 @@ def propose() -> None:
     )
 
 
+def ask(message: list[str]) -> None:
+    """Answers a message about the lunch of one day and prints the reply."""
+    # The words of a message that the user typed without quotes reach fuelr as
+    # separate arguments, e.g. `fuelr ask no drink on Tuesday`.
+    reply = core.respond_to_message(" ".join(message))
+    if isinstance(reply, core.DayIsUnclear):
+        print(_ask_which_day(reply))
+        return
+    parts = []
+    if reply.answer:
+        parts.append(reply.answer)
+    if reply.reason_lunch_is_not_changed is not None:
+        parts.append(_explain_why_lunch_is_not_changed(reply))
+    if reply.lunch_proposal is not None:
+        parts.append(_describe_lunch_proposal(reply.lunch_proposal))
+    if not parts:
+        parts.append(
+            "fuelr found no question and no change about "
+            f"{_name_day(reply.day)} in your message."
+        )
+    print("\n\n".join(parts))
+
+
 def approve(days_of_month: list[int]) -> None:
     """Orders the proposed lunches and prints what happened to each lunch."""
     nothing_was_approved = True
@@ -155,19 +190,96 @@ def _describe_lunch_proposal(lunch_proposal: picker.LunchProposal) -> str:
         reasons = _explain_reasons_for_no_main(
             lunch_proposal.reasons_for_no_main, lunch_proposal.credit_pence
         )
-        no_lunch = _style_text(f"No lunch proposed, because {reasons}.", _YELLOW)
-        return f"{day}\n  {no_lunch}"
-    vendor_name = _style_text(lunch_proposal.picks[0].item.vendor_name, _CYAN)
-    lines = [f"{day} · {vendor_name}"]
-    for pick in lunch_proposal.picks:
-        lines.extend(_describe_pick(pick))
-    total_pence = sum(pick.price_pence for pick in lunch_proposal.picks)
-    total = _style_text(_right_align_price(total_pence), _BOLD_GREEN)
-    credit = _style_text(
-        f"of your {_to_pounds(lunch_proposal.credit_pence)} credit", _GREEN
-    )
-    lines.append(f"{total}  {credit}")
+        lines = [
+            day,
+            f"  {_style_text(f'No lunch proposed, because {reasons}.', _YELLOW)}",
+        ]
+    else:
+        vendor_name = _style_text(lunch_proposal.picks[0].item.vendor_name, _CYAN)
+        lines = [f"{day} · {vendor_name}"]
+        for pick in lunch_proposal.picks:
+            lines.extend(_describe_pick(pick))
+        total_pence = sum(pick.price_pence for pick in lunch_proposal.picks)
+        total = _style_text(_right_align_price(total_pence), _BOLD_GREEN)
+        credit = _style_text(
+            f"of your {_to_pounds(lunch_proposal.credit_pence)} credit", _GREEN
+        )
+        lines.append(f"{total}  {credit}")
+    # An item that the user asked for through `ask` can fail to be added on a
+    # later run of `propose` too, e.g. because the item has sold out since.
+    for included_item_not_added in lunch_proposal.included_items_not_added:
+        explanation = _explain_why_included_item_was_not_added(included_item_not_added)
+        lines.append(f"  {_style_text(explanation, _YELLOW)}")
+    for option_choice_not_used in lunch_proposal.option_choices_not_used:
+        explanation = _explain_why_option_choice_was_not_used(option_choice_not_used)
+        lines.append(f"  {_style_text(explanation, _YELLOW)}")
     return "\n".join(lines)
+
+
+def _ask_which_day(reply: core.DayIsUnclear) -> str:
+    """Asks which day a message is about, e.g. "Which day do you mean, Tue 15 Dec
+    or Tue 22 Dec?"
+    """
+    if not reply.days_to_ask_about:
+        return "fuelr has no lunch days to ask about. Run `fuelr propose` first."
+    if reply.days_message_could_mean:
+        days = _join_in_words(
+            [_name_day(day) for day in reply.days_message_could_mean], "or"
+        )
+        return f"Which day do you mean, {days}? Name the date in your message."
+    days = _join_in_words([_name_day(day) for day in reply.days_to_ask_about], "or")
+    return f"Which day do you mean? Name the day in your message, e.g. {days}."
+
+
+def _explain_why_lunch_is_not_changed(reply: core.ReplyAboutDay) -> str:
+    """Explains in a sentence why `ask` did not change the lunch of a day."""
+    day = _name_day(reply.day)
+    reason = reply.reason_lunch_is_not_changed
+    if reason is core.ReasonLunchIsNotChanged.MENU_IS_NOT_AVAILABLE:
+        explanation = f"Feedr has no menu for {day}."
+    elif reason is core.ReasonLunchIsNotChanged.DAY_HAS_ORDER:
+        explanation = (
+            f"fuelr did not change the lunch, because {day} already has an order "
+            "on Feedr. To change the lunch, cancel the order on Feedr's website "
+            "and ask again."
+        )
+    else:
+        explanation = (
+            f"fuelr did not change the lunch, because ordering for {day} has closed."
+        )
+    return _style_text(explanation, _YELLOW)
+
+
+def _explain_why_included_item_was_not_added(
+    included_item_not_added: picker.IncludedItemNotAdded,
+) -> str:
+    """Explains in a sentence why an item that the user asked for was not added,
+    e.g. "Fries was not added, because Fries is sold out."
+    """
+    included_item = included_item_not_added.included_item
+    name = _name_with_quantity(included_item.name, included_item.quantity)
+    item = included_item_not_added.item
+    reasons = included_item_not_added.reasons
+    if item is None or reasons is None:
+        why_not = "is no longer on the menu"
+    elif not reasons.reasons_items_are_left_out:
+        required_dietary_labels = reasons.required_dietary_labels
+        why_not = (
+            f"is not a {_name_items(required_dietary_labels, item.category.value)}"
+        )
+    elif (
+        picker.ReasonItemIsLeftOut.COSTS_MORE_THAN_CREDIT
+        in reasons.reasons_items_are_left_out
+    ):
+        credit_left = _to_pounds(included_item_not_added.credit_left_pence)
+        why_not = f"costs more than the {credit_left} left of your credit"
+    else:
+        # An included item is one item, and an item has one reason, so there is
+        # one explanation.
+        (why_not,) = _explain_reasons_items_are_left_out(
+            reasons, included_item_not_added.credit_left_pence
+        )
+    return f"{name} was not added, because {name} {why_not}."
 
 
 def _describe_ordered_lunch(lunch: core.OrderedLunch) -> str:
@@ -267,6 +379,29 @@ def _explain_why_pick_cannot_be_proposed(pick: core.PickThatCannotBeProposed) ->
     return explanation
 
 
+def _explain_why_option_choice_was_not_used(
+    option_choice_not_used: picker.OptionChoiceNotUsed,
+) -> str:
+    """Explains in a sentence why a choice that the user asked for was not used,
+    e.g. "Focaccia bread was not chosen for Bavette Steak Plate, because
+    Focaccia bread contains sesame."
+    """
+    item_name = option_choice_not_used.item_name
+    choice_name = option_choice_not_used.choice_name
+    reasons = option_choice_not_used.reasons
+    if reasons is None:
+        why_not = f"{item_name} is no longer offered with {choice_name}"
+    elif not reasons.reasons_items_are_left_out:
+        choice = _name_items(reasons.required_dietary_labels, "choice")
+        why_not = f"{choice_name} is not a {choice}"
+    else:
+        # A choice has one reason, so there is one explanation. A choice is not
+        # checked against the credit, so the explanation needs no credit.
+        (explanation,) = _explain_reasons_items_are_left_out(reasons, 0)
+        why_not = f"{choice_name} {explanation}"
+    return f"{choice_name} was not chosen for {item_name}, because {why_not}."
+
+
 def _describe_pick(pick: feedr.OrderItem) -> list[str]:
     """Describes one item of a lunch in lines of text.
 
@@ -277,18 +412,27 @@ def _describe_pick(pick: feedr.OrderItem) -> list[str]:
     # column. A price that came after the name could not be lined up, because
     # a vendor can put emoji in the name of an item, for example "Mango lassi 🥭",
     # and terminals do not agree on how wide an emoji is.
-    lines = [f"{_right_align_price(pick.item.price_pence)}  {pick.item.name}"]
+    price = _right_align_price(pick.item.price_pence * pick.quantity)
+    lines = [f"{price}  {_name_with_quantity(pick.item.name, pick.quantity)}"]
     for choice in pick.option_choices:
         # An option choice that adds to the price of the item has the amount in
         # the price column, so that the prices in the column add up to the
-        # total. A free option choice leaves the price column empty.
+        # total. A free option choice leaves the price column empty. A pick of
+        # two of the same item has each option choice twice.
         price = (
-            _right_align_price(choice.price_pence)
+            _right_align_price(choice.price_pence * pick.quantity)
             if choice.price_pence
             else " " * _PRICE_COLUMN_WIDTH
         )
         lines.append(f"{price}    {choice.group_name}: {choice.name}")
     return lines
+
+
+def _name_with_quantity(name: str, quantity: int) -> str:
+    """Names an item with the quantity when there is more than one, e.g.
+    "2 × Lemonade".
+    """
+    return name if quantity == 1 else f"{quantity} × {name}"
 
 
 def _name_day(day: date) -> str:
@@ -385,17 +529,12 @@ def _name_items(required_dietary_labels: frozenset[str], noun: str) -> str:
 
 
 def _name_allergens(allergens: frozenset[str]) -> str:
-    """Names the allergens in alphabetical order, e.g. "milk, sesame, and tree nuts"."""
-    # The names are the names that Feedr's web app gives to the allergens.
-    # Feedr's web app names most allergens with the word that Feedr's API uses,
-    # e.g. "milk", and gives these three allergens another name.
-    names_in_web_app = {
-        "cereals": "cereals containing gluten",
-        "nuts": "tree nuts",
-        "sulphur": "sulphites",
-    }
+    """Names the allergens in alphabetical order, e.g. "milk, sesame, and tree nuts".
+
+    The names are the names that Feedr's web app gives to the allergens.
+    """
     return _join_in_words(
-        sorted(names_in_web_app.get(allergen, allergen) for allergen in allergens),
+        sorted(feedr.ALLERGEN_NAMES_IN_WEB_APP[allergen] for allergen in allergens),
         "and",
     )
 

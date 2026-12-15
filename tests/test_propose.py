@@ -78,7 +78,8 @@ def lunch_proposals(db_path: Path) -> list[tuple]:
         return [
             (user_id, date, feedr_date, status, credit_pence, json.loads(picks))
             for user_id, date, feedr_date, status, credit_pence, picks in db.execute(
-                "SELECT * FROM lunch_proposals ORDER BY date"
+                "SELECT user_id, date, feedr_date, status, credit_pence, picks"
+                " FROM lunch_proposals ORDER BY date"
             )
         ]
     finally:
@@ -135,6 +136,7 @@ def test_propose_picks_the_main_that_uses_the_most_credit(propose, db_path):
                     "vendor_name": "Example Kitchen",
                     "price_pence": 1495,
                     "option_choices": [],
+                    "quantity": 1,
                 }
             ],
         )
@@ -377,6 +379,7 @@ def test_propose_makes_the_option_choice_that_a_main_needs(
                     "price_pence": 0,
                 }
             ],
+            "quantity": 1,
         }
     ]
 
@@ -393,7 +396,8 @@ def test_propose_asks_feedr_for_the_option_groups_of_a_main_as_feedr_expects(
     assert sent["variables"] == {"vendorId": "2001", "itemId": BEEF_CORE_ID}
     assert (
         "vendor(id: $vendorId) { liveMenuItem(id: $itemId) { options "
-        "{ _id name minQty items { _id price item { name dietaries allergens } } } } }"
+        "{ _id name minQty maxQty items { _id price "
+        "item { name dietaries allergens } } } } }"
     ) in " ".join(sent["query"].split())
 
 
@@ -994,7 +998,10 @@ def test_propose_proposes_no_sides_or_drinks_for_a_day_with_no_main(
     assert out == (
         "Mon 14 Dec\n  No lunch proposed, because the menu has no Kosher mains.\n"
     )
-    assert lunch_proposals(db_path) == []
+    # The day is saved with no picks, so that the user can ask about the day.
+    assert lunch_proposals(db_path) == [
+        ("10001", "2026-12-14", MONDAY, "proposed", 1800, [])
+    ]
 
 
 @pytest.mark.parametrize(
@@ -1019,7 +1026,9 @@ def test_propose_says_which_mains_the_menu_does_not_have(
     assert out == (
         f"Mon 14 Dec\n  No lunch proposed, because the menu has no {mains_in_words}.\n"
     )
-    assert lunch_proposals(db_path) == []
+    assert lunch_proposals(db_path) == [
+        ("10001", "2026-12-14", MONDAY, "proposed", 1800, [])
+    ]
 
 
 def test_propose_says_so_when_every_main_costs_more_than_the_credit(

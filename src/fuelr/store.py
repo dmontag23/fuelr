@@ -40,6 +40,12 @@ CREATE TABLE IF NOT EXISTS users (
 -- December and from an office in the timezone Europe/London, so the browser
 -- recording does not show how Feedr names a day during British Summer Time or
 -- for an office in another timezone.
+--
+-- `picks` is the lunch that the picker made, and `overrides` holds the changes
+-- that the user asked for to the lunch of the day through `ask`. The two are
+-- saved apart, because `propose` makes the lunch of the day again on every
+-- run, e.g. in the daily scheduled job. `propose` makes the new lunch from the
+-- menu with the saved changes, so a change that the user asked for stays.
 CREATE TABLE IF NOT EXISTS lunch_proposals (
   user_id       TEXT NOT NULL,       -- Feedr user id
   date          TEXT NOT NULL,       -- delivery day, e.g. 2026-12-14
@@ -47,6 +53,7 @@ CREATE TABLE IF NOT EXISTS lunch_proposals (
   status        TEXT NOT NULL CHECK (status IN ('proposed', 'ordered')),
   credit_pence  INTEGER NOT NULL,    -- the credit that Feedr reported for the day
   picks         TEXT NOT NULL,       -- JSON list of the proposed items
+  overrides     TEXT,                -- JSON object; NULL means no change
   PRIMARY KEY (user_id, date)
 );
 
@@ -92,19 +99,25 @@ class SavedPick:
     item_id: str
     name: str
     vendor_name: str
-    # The price of the item without the option choices.
+    # The price of one of the item without the option choices.
     price_pence: int
     option_choices: list[SavedOptionChoice]
+    # How many of the item the lunch has, e.g. 2 for two of the same drink.
+    quantity: int
 
 
 @dataclass(frozen=True)
 class SavedLunchProposal:
-    """A lunch proposal that `propose` saved and `approve` has not ordered yet."""
+    """A lunch proposal that `propose` or `ask` saved."""
 
     day: date
     # The day as Feedr names it, e.g. "2026-12-14T00:00:00.000Z".
     feedr_date: str
+    # Whether `approve` has ordered the lunch.
+    is_ordered: bool
+    # The list is empty when the lunch has no main.
     picks: list[SavedPick]
+    overrides: picker.LunchOverrides
 
 
 @dataclass(frozen=True)
@@ -137,8 +150,12 @@ def save_lunch_proposals(
     The lunch proposals replace every lunch proposal that an earlier run saved
     for the user and that `approve` has not ordered. An earlier lunch proposal
     can be out of date, for example because the user has since ordered the
-    lunch of the day on Feedr's website. A lunch proposal with no picks is not
-    saved, because the lunch proposal holds nothing to order.
+    lunch of the day on Feedr's website.
+
+    A lunch proposal with no picks is saved too. `ask` finds the days that the
+    user can ask about among the saved lunch proposals, and the changes that
+    the user asks for to a day with no lunch, e.g. a main that the user picks
+    from the menu, have to stay for the next run of `propose`.
 
     A lunch that `approve` ordered stays saved for as long as Feedr has an order
     for the day. `propose` makes no lunch proposal for a day that has an order,
@@ -159,44 +176,42 @@ def save_lunch_proposals(
             (user_id, *feedr_dates_with_order),
         )
         db.executemany(
-            "INSERT INTO lunch_proposals"
-            " (user_id, date, feedr_date, status, credit_pence, picks)"
-            " VALUES (?, ?, ?, 'proposed', ?, ?)",
+            _INSERT_LUNCH_PROPOSAL,
             [
-                (
-                    user_id,
-                    lunch_proposal.day.isoformat(),
-                    lunch_proposal.lunch_day.date,
-                    lunch_proposal.credit_pence,
-                    # `ensure_ascii=False` keeps a name such as "Jalapeño wrap"
-                    # readable in the database.
-                    json.dumps(
-                        [_to_saved_pick(pick) for pick in lunch_proposal.picks],
-                        ensure_ascii=False,
-                    ),
-                )
+                _to_saved_lunch_proposal(user_id, lunch_proposal)
                 for lunch_proposal in lunch_proposals
-                if lunch_proposal.picks
             ],
         )
 
 
-def load_lunch_proposals_to_approve(
+def save_lunch_proposal(
+    db: sqlite3.Connection, user_id: str, lunch_proposal: picker.LunchProposal
+) -> None:
+    """Saves the lunch proposal that `ask` made for one day.
+
+    The lunch proposal replaces the earlier lunch proposal of the day.
+    """
+    with db:
+        db.execute(
+            _INSERT_LUNCH_PROPOSAL, _to_saved_lunch_proposal(user_id, lunch_proposal)
+        )
+
+
+def load_lunch_proposals(
     db: sqlite3.Connection, user_id: str
 ) -> list[SavedLunchProposal]:
-    """Reads the user's lunch proposals that `approve` has not ordered yet.
-
-    Returns the lunch proposals in the order of the days.
-    """
+    """Reads the user's saved lunch proposals, in the order of the days."""
     return [
         SavedLunchProposal(
             day=date.fromisoformat(day),
             feedr_date=feedr_date,
+            is_ordered=status == "ordered",
             picks=[_read_saved_pick(pick) for pick in json.loads(picks)],
+            overrides=_read_overrides(overrides),
         )
-        for day, feedr_date, picks in db.execute(
-            "SELECT date, feedr_date, picks FROM lunch_proposals"
-            " WHERE user_id = ? AND status = 'proposed' ORDER BY date",
+        for day, feedr_date, status, picks, overrides in db.execute(
+            "SELECT date, feedr_date, status, picks, overrides FROM lunch_proposals"
+            " WHERE user_id = ? ORDER BY date",
             (user_id,),
         )
     ]
@@ -245,6 +260,66 @@ def save_side_judgements(
         )
 
 
+# The statement that saves a lunch proposal. A lunch proposal replaces the
+# earlier lunch proposal of the same day, so that `ask` can save a changed
+# lunch with the same statement as `propose`.
+_INSERT_LUNCH_PROPOSAL = (
+    "INSERT OR REPLACE INTO lunch_proposals"
+    " (user_id, date, feedr_date, status, credit_pence, picks, overrides)"
+    " VALUES (?, ?, ?, 'proposed', ?, ?, ?)"
+)
+
+
+def _to_saved_lunch_proposal(
+    user_id: str, lunch_proposal: picker.LunchProposal
+) -> tuple[str, str, str, int, str, str | None]:
+    overrides = lunch_proposal.overrides
+    return (
+        user_id,
+        lunch_proposal.day.isoformat(),
+        lunch_proposal.lunch_day.date,
+        lunch_proposal.credit_pence,
+        # `ensure_ascii=False` keeps a name such as "Jalapeño wrap" readable in
+        # the database.
+        json.dumps(
+            [_to_saved_pick(pick) for pick in lunch_proposal.picks],
+            ensure_ascii=False,
+        ),
+        None
+        if overrides == picker.LunchOverrides()
+        else json.dumps(
+            {
+                "included_items": [
+                    {
+                        "item_id": included_item.item_id,
+                        "name": included_item.name,
+                        "quantity": included_item.quantity,
+                        "option_groups": [
+                            {
+                                "group_id": option_group.group_id,
+                                "group_name": option_group.group_name,
+                                "choices": [
+                                    {"choice_id": choice.choice_id, "name": choice.name}
+                                    for choice in option_group.choices
+                                ],
+                            }
+                            for option_group in included_item.option_groups
+                        ],
+                    }
+                    for included_item in overrides.included_items
+                ],
+                "left_out_items": [
+                    {"item_id": left_out_item.item_id, "name": left_out_item.name}
+                    for left_out_item in overrides.left_out_items
+                ],
+                "number_of_sides": overrides.number_of_sides,
+                "number_of_drinks": overrides.number_of_drinks,
+            },
+            ensure_ascii=False,
+        ),
+    )
+
+
 def _to_saved_pick(pick: feedr.OrderItem) -> dict:
     return {
         "item_id": pick.item.item_id,
@@ -261,6 +336,7 @@ def _to_saved_pick(pick: feedr.OrderItem) -> dict:
             }
             for choice in pick.option_choices
         ],
+        "quantity": pick.quantity,
     }
 
 
@@ -274,6 +350,40 @@ def _read_saved_pick(pick: dict) -> SavedPick:
             SavedOptionChoice(**option_choice)
             for option_choice in pick["option_choices"]
         ],
+        quantity=pick["quantity"],
+    )
+
+
+def _read_overrides(overrides: str | None) -> picker.LunchOverrides:
+    if overrides is None:
+        return picker.LunchOverrides()
+    saved = json.loads(overrides)
+    return picker.LunchOverrides(
+        included_items=tuple(
+            picker.IncludedItem(
+                item_id=included_item["item_id"],
+                name=included_item["name"],
+                quantity=included_item["quantity"],
+                option_groups=tuple(
+                    picker.ChosenOptionGroup(
+                        group_id=option_group["group_id"],
+                        group_name=option_group["group_name"],
+                        choices=tuple(
+                            picker.ChosenChoice(**choice)
+                            for choice in option_group["choices"]
+                        ),
+                    )
+                    for option_group in included_item["option_groups"]
+                ),
+            )
+            for included_item in saved["included_items"]
+        ),
+        left_out_items=tuple(
+            picker.LeftOutItem(**left_out_item)
+            for left_out_item in saved["left_out_items"]
+        ),
+        number_of_sides=saved["number_of_sides"],
+        number_of_drinks=saved["number_of_drinks"],
     )
 
 

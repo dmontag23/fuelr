@@ -107,6 +107,48 @@ def test_approve_orders_the_proposed_lunch(fuelr, db_path):
     ]
 
 
+def test_approve_orders_two_of_one_item(fuelr, fake_feedr, fake_openai):
+    lemonade = fake_feedr.add_menu_item("drinks", "Lemonade", 150)
+    fake_feedr.add_option_groups(lemonade)
+    fuelr("propose")
+    fake_openai.reply_about_day = {
+        "included_items": [{"item": "Lemonade", "quantity": 2}]
+    }
+    fuelr("ask", "Two lemonades on Monday")
+
+    code, out, err = fuelr("approve")
+
+    assert (code, err) == (0, "")
+    assert "  £3.00  2 × Lemonade\n" in out
+    (order,) = fake_feedr.orders()
+    _, lemonade_in_order = order["items"]
+    # Feedr's web app sends an item that the user ordered two of with the
+    # quantity 2, and each option choice with the quantity 1.
+    assert lemonade_in_order["coreId"] == lemonade["liveMenuItem"]["_id"]
+    assert lemonade_in_order["quantity"] == 2
+    assert [option["quantity"] for option in lemonade_in_order["options"]] == [1]
+
+
+def test_approve_skips_a_day_with_no_lunch(fuelr, fake_feedr):
+    # The credit of the day covers no main.
+    fake_feedr.meal_service()["availableSubsidy"] = 1.55
+    fuelr("propose")
+
+    code, out, _ = fuelr("approve")
+    named_code, _, named_err = fuelr("approve", "14")
+
+    assert (code, out) == (
+        0,
+        "There is nothing to approve. Run `fuelr propose` for new lunch proposals.\n",
+    )
+    assert (named_code, named_err) == (
+        1,
+        "fuelr has no lunch proposal to approve for day 14 of the month. "
+        "Run `fuelr propose` to see the lunch proposals.\n",
+    )
+    assert fake_feedr.orders() == []
+
+
 def test_approve_needs_no_openai_api_key(fuelr, fake_feedr, fake_openai, keychain):
     fake_feedr.add_menu_item("sides", "Crunchy slaw", 175)
     fuelr("propose")
@@ -1025,7 +1067,7 @@ def test_propose_proposes_again_for_a_day_whose_order_the_user_cancelled_on_feed
     ]
 
 
-def test_propose_removes_an_ordered_lunch_whose_order_was_cancelled_when_no_main_fits(
+def test_propose_replaces_an_ordered_lunch_whose_order_was_cancelled_when_no_main_fits(
     fuelr, fake_feedr, db_path
 ):
     fuelr("propose")
@@ -1038,8 +1080,9 @@ def test_propose_removes_an_ordered_lunch_whose_order_was_cancelled_when_no_main
 
     code, _, _ = fuelr("propose")
 
+    # The ordered lunch is replaced by a lunch proposal with no picks.
     assert code == 0
-    assert saved_lunches(db_path) == []
+    assert saved_lunches(db_path) == [("2026-12-14", "proposed", [])]
 
 
 def test_propose_removes_the_ordered_lunch_of_a_day_that_feedr_no_longer_lists(

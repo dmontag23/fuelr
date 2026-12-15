@@ -236,9 +236,24 @@ class FakeOpenAI:
     """Returns a response to each request that fuelr sends to OpenAI, and records
     each request.
 
-    By default the model judges every side to be eaten on its own. A test adds
-    the name of a side to `sides_not_eaten_on_their_own` to have the model judge
-    the side to be eaten only with other food.
+    fuelr sends three kinds of request. The fake tells the kinds apart by the
+    answer schema of the request:
+
+    - To judge sides. By default the model judges every side to be eaten on its
+      own. A test adds the name of a side to `sides_not_eaten_on_their_own` to
+      have the model judge the side to be eaten only with other food.
+    - To find the day that a message to `ask` is about. The model finds the
+      days in `days_named`, which names each day as fuelr names the day to the
+      model, e.g. "Monday 14 December 2026".
+    - To answer a message to `ask` about one day. When the request offers
+      items to open, the model first opens the items in `items_to_open`, which
+      names each item by the item's name on the menu. The model then answers
+      with `reply_about_day`, which names each item, option group, and choice
+      by its name, e.g. {"included_items": [{"item": "Lemonade", "quantity":
+      2}]} or {"included_items": [{"item": "Slow-cooked beef with mash",
+      "quantity": 1, "option_groups": [{"group": "Served with", "choices":
+      ["Roast vegetables"]}]}]}. A field that `reply_about_day` leaves out has
+      the value for no change.
 
     A test puts (status, body) pairs in `responses` to send them in place of the
     model's answers, one for each request, in order. None in `responses` sends
@@ -249,6 +264,9 @@ class FakeOpenAI:
     def __init__(self) -> None:
         self.requests: list[httpx.Request] = []
         self.sides_not_eaten_on_their_own: set[str] = set()
+        self.days_named = ["Monday 14 December 2026"]
+        self.items_to_open: list[str] = []
+        self.reply_about_day: dict = {}
         self.responses: list[tuple[int, dict | str] | None] = []
         self.offline = False
 
@@ -260,18 +278,27 @@ class FakeOpenAI:
         if response is not None:
             status, body = response
         else:
-            status, body = 200, self.answer(self._judge_sides(request))
+            status, body = 200, self.answer(self._write_answer(request))
         if isinstance(body, str):
             return httpx.Response(status, text=body)
         return httpx.Response(status, json=body)
 
-    def sent(self) -> list[dict]:
-        """The bodies of the requests that fuelr sent to OpenAI."""
-        return [json.loads(request.content) for request in self.requests]
+    def sent(self, kind: str | None = None) -> list[dict]:
+        """The bodies of the requests that fuelr sent to OpenAI.
+
+        `kind` is "judge sides", "find day", or "reply about day". With no kind,
+        the bodies of every request.
+        """
+        bodies = [json.loads(request.content) for request in self.requests]
+        return [body for body in bodies if kind in (None, self._kind(body))]
+
+    def inputs(self, kind: str) -> list:
+        """The input that fuelr sent with each request of one kind, read from JSON."""
+        return [json.loads(body["input"]) for body in self.sent(kind)]
 
     def sides_sent(self) -> list[list[dict]]:
-        """The sides in each request that fuelr sent to OpenAI."""
-        return [json.loads(body["input"]) for body in self.sent()]
+        """The sides in each request that fuelr sent to judge sides."""
+        return self.inputs("judge sides")
 
     @staticmethod
     def answer(text: str) -> dict:
@@ -281,13 +308,87 @@ class FakeOpenAI:
         message["content"][0]["text"] = text
         return response
 
-    def _judge_sides(self, request: httpx.Request) -> str:
-        """Writes the model's answer to a request from fuelr to judge sides."""
-        sides = json.loads(json.loads(request.content)["input"])
+    @staticmethod
+    def _kind(body: dict) -> str:
+        properties = body["text"]["format"]["schema"]["properties"]
+        if "days" in properties:
+            return "find day"
+        if "included_items" in properties:
+            return "reply about day"
+        return "judge sides"
+
+    @staticmethod
+    def _name_by_keys(included_item: dict, keys_by_name: dict, given: dict) -> dict:
+        """Names an included item, and its option groups and choices, by keys."""
+        item_key = keys_by_name[included_item["item"]]
+        named_by_keys = {"item": item_key, "quantity": included_item["quantity"]}
+        if "option_groups" in included_item:
+            (opened_item,) = [
+                options for options in given["options"] if options["item"] == item_key
+            ]
+            option_groups = {
+                option_group["name"]: option_group
+                for option_group in opened_item["option_groups"]
+            }
+            named_by_keys["option_groups"] = [
+                {
+                    "group": option_groups[chosen["group"]]["key"],
+                    "choices": [
+                        choice["key"]
+                        for name in chosen["choices"]
+                        for choice in option_groups[chosen["group"]]["choices"]
+                        if choice["name"] == name
+                    ],
+                }
+                for chosen in included_item["option_groups"]
+            ]
+        return named_by_keys
+
+    def _write_answer(self, request: httpx.Request) -> str:
+        """Writes the model's answer to a request from fuelr."""
+        body = json.loads(request.content)
+        given = json.loads(body["input"])
+        kind = self._kind(body)
+        if kind == "find day":
+            return json.dumps(
+                {
+                    "days": [
+                        day["key"]
+                        for day in given["lunch_days"]
+                        if day["date"] in self.days_named
+                    ]
+                }
+            )
+        if kind == "reply about day":
+            keys_by_name = {item["name"]: item["key"] for item in given["menu"]}
+            reply: dict = {
+                "answer": "",
+                "included_items": [],
+                "left_out_items": [],
+                "number_of_sides": None,
+                "number_of_drinks": None,
+                "forget_earlier_changes": False,
+            }
+            properties = body["text"]["format"]["schema"]["properties"]
+            if "items_to_open" in properties:
+                reply["items_to_open"] = [
+                    keys_by_name[name] for name in self.items_to_open
+                ]
+                if reply["items_to_open"]:
+                    return json.dumps(reply)
+            reply |= self.reply_about_day
+            reply["included_items"] = [
+                self._name_by_keys(included_item, keys_by_name, given)
+                for included_item in reply["included_items"]
+            ]
+            reply["left_out_items"] = [
+                keys_by_name[name] for name in reply["left_out_items"]
+            ]
+            return json.dumps(reply)
         return json.dumps(
             {
                 side["key"]: side["name"] not in self.sides_not_eaten_on_their_own
-                for side in sides
+                for side in given
             }
         )
 

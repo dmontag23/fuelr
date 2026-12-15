@@ -37,6 +37,24 @@ Every proposed item has none of the allergens set in your Feedr profile and fits
 When no main on a day's menu can be proposed, fuelr says why. fuelr saves the proposals and orders nothing.
 
 ```sh
+fuelr ask "<message>"
+```
+
+Answers a question about the menu of one day, or changes the lunch of one day. Name the day in the message, for example:
+
+- `fuelr ask "What other mains are there on Tuesday?"`
+- `fuelr ask "Swap the main for the beef on Tuesday"`
+- `fuelr ask "Two lemonades on the 17th"`
+- `fuelr ask "Another side instead of the drink on Wednesday"`
+- `fuelr ask "Which bases does the steak come with on Tuesday?"`
+- `fuelr ask "Focaccia instead of the greens with the steak on Tuesday"`
+- `fuelr ask "Go back to the original lunch on Tuesday"`
+
+fuelr keeps each change for its day, so `fuelr propose` makes that day's lunch with the change again. An item or an option that you ask for still has to pass the checks of your Feedr profile and fit your credit, and fuelr says why when it does not. fuelr cannot change a lunch that already has an order on Feedr yet.
+
+fuelr sends OpenAI your message, the day's menu, the day's lunch, and the options of the items that your message is about, and nothing about your Feedr profile.
+
+```sh
 fuelr approve
 ```
 
@@ -49,7 +67,7 @@ fuelr cannot cancel an order yet. To cancel an order, use Feedr's website.
 ## What fuelr saves on your Mac
 
 - **Keychain:** two items with the service name `fuelr`. fuelr uses the item with the account name `feedr-refresh-token` to renew your Feedr session without your password, and the item with the account name `openai-api-key` to use OpenAI's API. macOS may ask whether Python can use an item. Choose Always Allow.
-- **Database:** `~/Library/Application Support/fuelr/fuelr.db`, a SQLite file with the proposed lunches, the lunches that fuelr ordered, and whether each side that fuelr has found on a menu is eaten on its own.
+- **Database:** `~/Library/Application Support/fuelr/fuelr.db`, a SQLite file with the proposed lunches, the changes that you asked for with `fuelr ask`, the lunches that fuelr ordered, and whether each side that fuelr has found on a menu is eaten on its own.
 
 Your password goes to Feedr's sign-in service and is never saved.
 

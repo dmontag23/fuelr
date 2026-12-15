@@ -48,6 +48,15 @@ ALLERGENS = (
     "sulphur",
 )
 
+# The names that Feedr's web app gives to the allergens. Feedr's web app names
+# most allergens with the word that Feedr's API uses, e.g. "milk", and gives
+# three allergens another name.
+ALLERGEN_NAMES_IN_WEB_APP = {allergen: allergen for allergen in ALLERGENS} | {
+    "cereals": "cereals containing gluten",
+    "nuts": "tree nuts",
+    "sulphur": "sulphites",
+}
+
 # The five dietary preferences that a user can set in their Feedr profile,
 # each with the label that a vendor puts on a menu item that fits the
 # preference.
@@ -164,6 +173,7 @@ query OptionGroups($vendorId: ID!, $itemId: ID!) {
         _id
         name
         minQty
+        maxQty
         items {
           _id
           price
@@ -341,6 +351,10 @@ class MenuItem:
     allergens: frozenset[str] | None
     # The dietary labels that the vendor has put on the item, e.g. "vegetarian".
     dietary_labels: frozenset[str]
+    # Whether the item has option groups, e.g. a choice of base or an extra
+    # sauce. Feedr's menu does not list the choices of an option group, so
+    # fuelr reads the choices with a request for the item.
+    has_option_groups: bool
     # Whether Feedr makes the user choose an option, such as a base or a
     # sauce, before the user can order the item.
     needs_option_choice: bool
@@ -386,27 +400,37 @@ class OptionGroup:
     """One group of choices that Feedr offers with a menu item."""
 
     group_id: str
+    name: str
     # How many choices Feedr makes the user take from the option group before
     # the user can order the menu item. 0 for an option group that the user can
     # leave empty.
     number_of_required_choices: int
+    # The maximum number of choices that Feedr lets the user take from the
+    # option group. None when Feedr gives no maximum.
+    maximum_number_of_choices: int | None
     # The choices in the order in which Feedr lists the choices.
     choices: list[OptionChoice]
 
 
 @dataclass(frozen=True)
 class OrderItem:
-    """One item of an order: a menu item with the option choices for the item."""
+    """One item of an order: a menu item with the option choices for the item.
+
+    An order item can be for more than one of the menu item, e.g. two of the
+    same drink. Each of them has the same option choices.
+    """
 
     item: MenuItem
     option_choices: list[OptionChoice]
+    quantity: int = 1
 
     @property
     def price_pence(self) -> int:
-        """The price of the menu item with the option choices."""
-        return self.item.price_pence + sum(
+        """The price of the menu items with the option choices."""
+        unit_price_pence = self.item.price_pence + sum(
             choice.price_pence for choice in self.option_choices
         )
+        return unit_price_pence * self.quantity
 
 
 @dataclass(frozen=True)
@@ -624,7 +648,9 @@ def option_groups(
         return [
             OptionGroup(
                 group_id=group["_id"],
+                name=group["name"],
                 number_of_required_choices=group["minQty"] or 0,
+                maximum_number_of_choices=group["maxQty"],
                 choices=[
                     OptionChoice(
                         group_id=group["_id"],
@@ -666,7 +692,7 @@ def place_order(
             {
                 "coreId": order_item.item.core_id,
                 "variationId": order_item.item.variation_id,
-                "quantity": 1,
+                "quantity": order_item.quantity,
                 "submenuId": order_item.item.submenu_id,
                 "vendorLocationId": order_item.item.vendor_location_id,
                 "options": [
@@ -674,7 +700,8 @@ def place_order(
                         "optionCategoryId": choice.group_id,
                         "optionItemId": choice.choice_id,
                         # Feedr's web app sends every option choice with a
-                        # quantity of 1.
+                        # quantity of 1, also for an order item that is for
+                        # more than one of the menu item.
                         "quantity": 1,
                     }
                     for choice in order_item.option_choices
@@ -809,6 +836,7 @@ def _to_menu_item(item: dict, category: ItemCategory, vendor: dict) -> MenuItem:
         price_pence=item["liveVariation"]["priceCustomerFacing"],
         allergens=_to_allergens(item["liveMenuItem"]["allergens"]),
         dietary_labels=frozenset(item["liveMenuItem"]["dietaries"] or []),
+        has_option_groups=bool(item["liveMenuItem"]["options"]),
         # Feedr makes the user choose from an option group when the option
         # group has a minimum quantity of 1 or more.
         needs_option_choice=any(
