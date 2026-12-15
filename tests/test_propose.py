@@ -12,7 +12,7 @@ from pathlib import Path
 import keyring.errors
 import pytest
 
-from fuelr import cli
+from fuelr import cli, feedr
 
 # The lunch day in the fixtures, and the day after it, as Feedr names the days.
 MONDAY = "2026-12-14T00:00:00.000Z"
@@ -161,32 +161,29 @@ def test_propose_sends_the_requests_feedr_expects(propose, fake_feedr):
     assert "dietaryPreferences { vegan vegetarian halal kosher refinedSugar }" in query
     assert "upcomingCcMenus { date lunch { menuIsPublished" in query
 
-    (delivery_slots,) = fake_feedr.sent("DeliverySlots")
-    assert json.loads(delivery_slots.content)["variables"] == {
-        "meal": "lunch",
-        "date": MONDAY,
-    }
-
+    # `propose` reads the menu of a day in one request.
     (menu,) = fake_feedr.sent("Menu")
+    assert [
+        json.loads(request.content)["operationName"]
+        for request in fake_feedr.requests
+        if str(request.url) == feedr.GRAPHQL_URL
+    ] == ["LunchDays", "Menu"]
     assert json.loads(menu.content)["variables"] == {
         "meal": "lunch",
         "date": MONDAY,
-        "timeslotStart": "2026-12-14T12:00:00.000Z",
-        "mainsFilters": {"menuItemType": ["main"], "dietaries": [], "allergens": []},
-        "sidesFilters": {"menuItemType": ["side"], "dietaries": [], "allergens": []},
-        "drinksFilters": {"menuItemType": ["drink"], "dietaries": [], "allergens": []},
-        "vendorFilters": {},
+        "filters": {
+            "menuItemType": ["main", "side", "drink"],
+            "dietaries": [],
+            "allergens": [],
+        },
     }
     query = " ".join(json.loads(menu.content)["query"].split())
+    assert "ccMenu(input: {meal: $meal, date: $date})" in query
+    assert "timeslots { startTime ordersAreOpen vendorMenus(input: {})" in query
     assert "vendor { id companyName currency }" in query
-    for list_name in ("mains", "sides", "drinks"):
-        assert (
-            f"{list_name}: menuItems(limit: 200, filters: ${list_name}Filters) "
-            "{ items { ...MenuItemFields } }"
-        ) in query
     assert (
-        "fragment MenuItemFields on CCMenuItem "
-        "{ submenuId vendorLocationId quantityRemaining"
+        "menuItems(limit: 200, filters: $filters) "
+        "{ items { submenuId vendorLocationId quantityRemaining"
     ) in query
     assert "liveVariation { _id priceCustomerFacing }" in query
     # The menu request also reads the items that the user has ordered for the
@@ -197,8 +194,9 @@ def test_propose_sends_the_requests_feedr_expects(propose, fake_feedr):
         "liveMenuItem { coreLiveItem { _id } } } }"
     ) in query
     assert (
-        "liveMenuItem { _id name shortDescription isActive dietaries allergens" in query
-    )
+        "liveMenuItem { _id name shortDescription isActive dietaries allergens "
+        "options { minQty } variations { type varType } }"
+    ) in query
 
     # No main in the fixtures needs an option choice.
     assert fake_feedr.sent("OptionGroups") == []
@@ -206,6 +204,42 @@ def test_propose_sends_the_requests_feedr_expects(propose, fake_feedr):
     assert all(
         r.headers["User-Agent"].startswith("fuelr/") for r in fake_feedr.requests
     )
+
+
+@pytest.mark.parametrize(
+    "variations",
+    [
+        # The variation with the `varType` "gm" has no `type`.
+        [{"type": None, "varType": "gm"}, {"type": "drink", "varType": "cc"}],
+        [
+            {"type": "drink", "varType": "cc"},
+            {"type": None, "varType": "gm"},
+            {"type": "drink", "varType": "cc"},
+        ],
+        [{"type": "drink", "varType": "cc"}],
+    ],
+    ids=["gm first", "two cc variations", "no gm variation"],
+)
+def test_propose_reads_the_category_of_an_item_from_the_items_cc_variations(
+    propose, fake_feedr, db_path, variations
+):
+    lemonade = fake_feedr.add_menu_item("drink", "Lemonade", 150)
+    lemonade["liveMenuItem"]["variations"] = variations
+
+    code, out, _ = propose()
+
+    assert (code, out) == (
+        0,
+        "Mon 14 Dec · Example Kitchen\n"
+        " £14.95  Slow-cooked beef with mash\n"
+        "  £1.50  Lemonade\n"
+        " £16.45  of your £18.00 credit\n",
+    )
+    ((*_, picks),) = lunch_proposals(db_path)
+    assert [(pick["name"], pick["category"]) for pick in picks] == [
+        ("Slow-cooked beef with mash", "main"),
+        ("Lemonade", "drink"),
+    ]
 
 
 def test_propose_makes_a_lunch_proposal_for_each_open_lunch_day(
@@ -601,8 +635,8 @@ def test_the_main_listed_first_is_picked_when_two_mains_cost_the_same(
 def test_propose_fills_the_rest_of_the_credit_with_a_side_and_a_drink(
     propose, fake_feedr, db_path
 ):
-    fake_feedr.add_menu_item("sides", "Seasonal greens", 175)
-    fake_feedr.add_menu_item("drinks", "Sparkling water", 125)
+    fake_feedr.add_menu_item("side", "Seasonal greens", 175)
+    fake_feedr.add_menu_item("drink", "Sparkling water", 125)
 
     code, out, err = propose()
 
@@ -628,11 +662,11 @@ def test_propose_takes_the_side_and_the_drink_that_together_use_the_most_credit(
     # The beef leaves £3.05 of the credit. The garlic bread and the apple juice
     # cost £3.05 together. The fries cost more than any other side, and no
     # drink fits the credit together with the fries.
-    fake_feedr.add_menu_item("sides", "Seasonal greens", 175)
-    fake_feedr.add_menu_item("sides", "Garlic bread", 225)
-    fake_feedr.add_menu_item("sides", "Fries", 250)
-    fake_feedr.add_menu_item("drinks", "Sparkling water", 125)
-    fake_feedr.add_menu_item("drinks", "Apple juice", 80)
+    fake_feedr.add_menu_item("side", "Seasonal greens", 175)
+    fake_feedr.add_menu_item("side", "Garlic bread", 225)
+    fake_feedr.add_menu_item("side", "Fries", 250)
+    fake_feedr.add_menu_item("drink", "Sparkling water", 125)
+    fake_feedr.add_menu_item("drink", "Apple juice", 80)
 
     code, out, _ = propose()
 
@@ -651,10 +685,10 @@ def test_the_side_listed_first_is_taken_when_two_pairs_cost_the_same(
 ):
     # The greens with the water, and the flatbread with the lemonade, both cost
     # £3.00.
-    fake_feedr.add_menu_item("sides", "Seasonal greens", 175)
-    fake_feedr.add_menu_item("sides", "Flatbread", 150)
-    fake_feedr.add_menu_item("drinks", "Lemonade", 150)
-    fake_feedr.add_menu_item("drinks", "Sparkling water", 125)
+    fake_feedr.add_menu_item("side", "Seasonal greens", 175)
+    fake_feedr.add_menu_item("side", "Flatbread", 150)
+    fake_feedr.add_menu_item("drink", "Lemonade", 150)
+    fake_feedr.add_menu_item("drink", "Sparkling water", 125)
 
     code, out, _ = propose()
 
@@ -667,9 +701,9 @@ def test_propose_takes_one_side_or_drink_when_no_side_and_drink_fit_together(
 ):
     # The beef leaves £3.05 of the credit, and the cheapest side and drink cost
     # £3.50 together.
-    fake_feedr.add_menu_item("sides", "Garlic bread", 225)
-    fake_feedr.add_menu_item("drinks", "Sparkling water", 125)
-    fake_feedr.add_menu_item("drinks", "Orange juice", 295)
+    fake_feedr.add_menu_item("side", "Garlic bread", 225)
+    fake_feedr.add_menu_item("drink", "Sparkling water", 125)
+    fake_feedr.add_menu_item("drink", "Orange juice", 295)
 
     code, out, _ = propose()
 
@@ -687,11 +721,11 @@ def test_propose_keeps_adding_sides_and_drinks_while_another_one_fits(
 ):
     # The beef leaves £10.05 of the credit.
     fake_feedr.meal_service()["availableSubsidy"] = 25
-    fake_feedr.add_menu_item("sides", "Flatbread", 100)
-    fake_feedr.add_menu_item("sides", "Garlic bread", 250)
-    fake_feedr.add_menu_item("sides", "Fries", 300)
-    fake_feedr.add_menu_item("drinks", "Sparkling water", 150)
-    fake_feedr.add_menu_item("drinks", "Orange juice", 200)
+    fake_feedr.add_menu_item("side", "Flatbread", 100)
+    fake_feedr.add_menu_item("side", "Garlic bread", 250)
+    fake_feedr.add_menu_item("side", "Fries", 300)
+    fake_feedr.add_menu_item("drink", "Sparkling water", 150)
+    fake_feedr.add_menu_item("drink", "Orange juice", 200)
 
     code, out, _ = propose()
 
@@ -713,8 +747,8 @@ def test_propose_keeps_adding_sides_and_drinks_while_another_one_fits(
 def test_propose_adds_no_side_or_drink_that_costs_more_than_the_credit_that_is_left(
     propose, fake_feedr
 ):
-    fake_feedr.add_menu_item("sides", "Fries", 310)
-    fake_feedr.add_menu_item("drinks", "Orange juice", 306)
+    fake_feedr.add_menu_item("side", "Fries", 310)
+    fake_feedr.add_menu_item("drink", "Orange juice", 306)
 
     code, out, _ = propose()
 
@@ -723,9 +757,9 @@ def test_propose_adds_no_side_or_drink_that_costs_more_than_the_credit_that_is_l
 
 def test_a_side_with_one_of_the_users_allergens_is_left_out(propose, fake_feedr):
     fake_feedr.user["allergens"]["sesame"] = True
-    sesame_slaw = fake_feedr.add_menu_item("sides", "Sesame slaw", 250)
+    sesame_slaw = fake_feedr.add_menu_item("side", "Sesame slaw", 250)
     sesame_slaw["liveMenuItem"]["allergens"] = ["sesame"]
-    fake_feedr.add_menu_item("sides", "Seasonal greens", 175)
+    fake_feedr.add_menu_item("side", "Seasonal greens", 175)
 
     code, out, _ = propose()
 
@@ -738,9 +772,9 @@ def test_a_drink_with_no_allergen_data_is_left_out_for_a_user_with_allergens(
     propose, fake_feedr
 ):
     fake_feedr.user["allergens"]["sesame"] = True
-    smoothie = fake_feedr.add_menu_item("drinks", "Green smoothie", 250)
+    smoothie = fake_feedr.add_menu_item("drink", "Green smoothie", 250)
     smoothie["liveMenuItem"]["allergens"] = []
-    fake_feedr.add_menu_item("drinks", "Sparkling water", 125)
+    fake_feedr.add_menu_item("drink", "Sparkling water", 125)
 
     code, out, _ = propose()
 
@@ -754,8 +788,8 @@ def test_a_side_without_the_label_of_a_dietary_preference_is_left_out(
 ):
     # The salad is the only vegetarian main, and leaves £9.05 of the credit.
     fake_feedr.user["dietaryPreferences"]["vegetarian"] = True
-    fake_feedr.add_menu_item("sides", "Chicken wings", 450)
-    greens = fake_feedr.add_menu_item("sides", "Seasonal greens", 175)
+    fake_feedr.add_menu_item("side", "Chicken wings", 450)
+    greens = fake_feedr.add_menu_item("side", "Seasonal greens", 175)
     greens["liveMenuItem"]["dietaries"] = ["vegan", "vegetarian"]
 
     code, out, _ = propose()
@@ -772,8 +806,8 @@ def test_a_side_without_the_label_of_a_dietary_preference_is_left_out(
 def test_a_side_or_a_drink_that_is_sold_out_or_not_active_is_left_out(
     propose, fake_feedr
 ):
-    fake_feedr.add_menu_item("sides", "Fries", 250)["quantityRemaining"] = 0
-    lemonade = fake_feedr.add_menu_item("drinks", "Lemonade", 150)
+    fake_feedr.add_menu_item("side", "Fries", 250)["quantityRemaining"] = 0
+    lemonade = fake_feedr.add_menu_item("drink", "Lemonade", 150)
     lemonade["liveMenuItem"]["isActive"] = False
 
     code, out, _ = propose()
@@ -782,7 +816,7 @@ def test_a_side_or_a_drink_that_is_sold_out_or_not_active_is_left_out(
 
 
 def test_propose_makes_the_option_choice_that_a_side_needs(propose, fake_feedr):
-    dumplings = fake_feedr.add_menu_item("sides", "Vegetable dumplings", 250)
+    dumplings = fake_feedr.add_menu_item("side", "Vegetable dumplings", 250)
     fake_feedr.add_option_groups(dumplings)
 
     code, out, _ = propose()
@@ -804,11 +838,11 @@ def test_propose_takes_another_side_when_no_option_choice_of_a_side_fits_the_use
     # leaves, but every choice of a required option of the dumplings lists
     # sesame.
     fake_feedr.user["allergens"]["sesame"] = True
-    dumplings = fake_feedr.add_menu_item("sides", "Vegetable dumplings", 180)
+    dumplings = fake_feedr.add_menu_item("side", "Vegetable dumplings", 180)
     served_with, _ = fake_feedr.add_option_groups(dumplings)
     give_every_choice_an_allergen(served_with, "sesame")
-    fake_feedr.add_menu_item("sides", "Seasonal greens", 175)
-    fake_feedr.add_menu_item("drinks", "Sparkling water", 125)
+    fake_feedr.add_menu_item("side", "Seasonal greens", 175)
+    fake_feedr.add_menu_item("drink", "Sparkling water", 125)
 
     code, out, _ = propose()
 
@@ -828,11 +862,11 @@ def test_propose_takes_another_side_when_an_option_choice_takes_a_side_above_the
     # The dumplings cost £1.80, and with "Roast vegetables" £2.55. The
     # dumplings and the water then cost more than the £3.05 that the beef
     # leaves.
-    dumplings = fake_feedr.add_menu_item("sides", "Vegetable dumplings", 180)
+    dumplings = fake_feedr.add_menu_item("side", "Vegetable dumplings", 180)
     served_with, _ = fake_feedr.add_option_groups(dumplings)
     del served_with["items"][0]
-    fake_feedr.add_menu_item("sides", "Seasonal greens", 175)
-    fake_feedr.add_menu_item("drinks", "Sparkling water", 125)
+    fake_feedr.add_menu_item("side", "Seasonal greens", 175)
+    fake_feedr.add_menu_item("drink", "Sparkling water", 125)
 
     code, out, _ = propose()
 
@@ -851,10 +885,10 @@ def test_propose_asks_for_the_option_groups_only_of_a_side_that_propose_takes(
 ):
     # The greens and the water use more of the credit than the dumplings and
     # the water, so `propose` never takes the dumplings.
-    dumplings = fake_feedr.add_menu_item("sides", "Vegetable dumplings", 150)
+    dumplings = fake_feedr.add_menu_item("side", "Vegetable dumplings", 150)
     fake_feedr.add_option_groups(dumplings)
-    fake_feedr.add_menu_item("sides", "Seasonal greens", 175)
-    fake_feedr.add_menu_item("drinks", "Sparkling water", 125)
+    fake_feedr.add_menu_item("side", "Seasonal greens", 175)
+    fake_feedr.add_menu_item("drink", "Sparkling water", 125)
 
     code, out, _ = propose()
 
@@ -868,8 +902,8 @@ def test_propose_leaves_out_a_side_that_is_eaten_only_with_other_food(
 ):
     # The beef leaves £3.05 of the credit. Without the judgement of the model,
     # propose would take the slaw and then the chutney.
-    fake_feedr.add_menu_item("sides", "Mint chutney", 130)
-    fake_feedr.add_menu_item("sides", "Crunchy slaw", 175)
+    fake_feedr.add_menu_item("side", "Mint chutney", 130)
+    fake_feedr.add_menu_item("side", "Crunchy slaw", 175)
     fake_openai.sides_not_eaten_on_their_own = {"Mint chutney"}
 
     code, out, err = propose()
@@ -888,13 +922,13 @@ def test_propose_asks_the_model_to_judge_the_sides_of_a_menu(
     propose, fake_feedr, fake_openai
 ):
     fake_feedr.add_menu_item(
-        "sides",
+        "side",
         "Crunchy slaw",
         175,
         description="Shredded cabbage and carrot in a light mayonnaise.",
     )
-    fake_feedr.add_menu_item("sides", "Mint chutney", 130, description="Mint chutney")
-    fake_feedr.add_menu_item("drinks", "Apple juice", 80)
+    fake_feedr.add_menu_item("side", "Mint chutney", 130, description="Mint chutney")
+    fake_feedr.add_menu_item("drink", "Apple juice", 80)
 
     propose()
 
@@ -938,7 +972,7 @@ def test_propose_asks_the_model_to_judge_the_sides_of_a_menu(
 def test_propose_sends_no_request_to_openai_for_a_menu_with_no_sides(
     propose, fake_feedr, fake_openai
 ):
-    fake_feedr.add_menu_item("drinks", "Apple juice", 80)
+    fake_feedr.add_menu_item("drink", "Apple juice", 80)
 
     code, _, _ = propose()
 
@@ -947,10 +981,10 @@ def test_propose_sends_no_request_to_openai_for_a_menu_with_no_sides(
 
 
 def test_the_model_judges_each_side_only_once(propose, fake_feedr, fake_openai):
-    chutney = fake_feedr.add_menu_item("sides", "Mint chutney", 130)
+    chutney = fake_feedr.add_menu_item("side", "Mint chutney", 130)
     fake_feedr.add_lunch_day(TUESDAY, delivery_start="2026-12-15T12:00:00.000Z")
-    fake_feedr.menu_items(TUESDAY, "sides").append(copy.deepcopy(chutney))
-    fake_feedr.add_menu_item("sides", "Mochi", 250, day=TUESDAY)
+    fake_feedr.menu_items(TUESDAY).append(copy.deepcopy(chutney))
+    fake_feedr.add_menu_item("side", "Mochi", 250, day=TUESDAY)
     fake_openai.sides_not_eaten_on_their_own = {"Mint chutney"}
 
     propose()
@@ -976,9 +1010,9 @@ def test_the_model_judges_each_side_only_once(propose, fake_feedr, fake_openai):
 def test_the_judgements_of_a_menu_are_kept_when_openai_fails_for_a_later_menu(
     propose, fake_feedr, fake_openai, db_path
 ):
-    fake_feedr.add_menu_item("sides", "Crunchy slaw", 175)
+    fake_feedr.add_menu_item("side", "Crunchy slaw", 175)
     fake_feedr.add_lunch_day(TUESDAY, delivery_start="2026-12-15T12:00:00.000Z")
-    fake_feedr.add_menu_item("sides", "Mochi", 250, day=TUESDAY)
+    fake_feedr.add_menu_item("side", "Mochi", 250, day=TUESDAY)
     fake_openai.responses = [None, (500, {"error": {"message": "Server error"}})]
 
     code, out, err = propose()
@@ -998,7 +1032,7 @@ def test_propose_proposes_no_sides_or_drinks_for_a_day_with_no_main(
     propose, fake_feedr, db_path
 ):
     fake_feedr.user["dietaryPreferences"]["kosher"] = True
-    greens = fake_feedr.add_menu_item("sides", "Seasonal greens", 175)
+    greens = fake_feedr.add_menu_item("side", "Seasonal greens", 175)
     greens["liveMenuItem"]["dietaries"] = ["kosher"]
 
     code, out, _ = propose()
@@ -1318,7 +1352,6 @@ def test_a_day_that_already_has_an_order_is_skipped(propose, fake_feedr, db_path
     code, out, _ = propose()
 
     assert (code, out) == (0, NOTHING_TO_PROPOSE)
-    assert fake_feedr.sent("DeliverySlots") == []
     assert fake_feedr.sent("Menu") == []
     assert lunch_proposals(db_path) == []
 
@@ -1341,12 +1374,11 @@ def test_a_day_with_no_lunch_is_skipped(propose, fake_feedr):
 
 
 def test_a_day_with_no_delivery_slot_is_skipped(propose, fake_feedr):
-    fake_feedr.delivery_slots[MONDAY] = (200, {"data": {"me": {"ccMenu": None}}})
+    fake_feedr.meal_service()["timeslots"] = []
 
     code, out, _ = propose()
 
     assert (code, out) == (0, NOTHING_TO_PROPOSE)
-    assert fake_feedr.sent("Menu") == []
 
 
 def test_a_day_that_is_closed_for_ordering_is_skipped(propose, fake_feedr):
@@ -1360,9 +1392,7 @@ def test_a_day_that_is_closed_for_ordering_is_skipped(propose, fake_feedr):
 def test_the_delivery_day_is_the_day_at_the_users_office(propose, fake_feedr, db_path):
     # A lunch at 12:00 on Tuesday in Auckland starts at 23:00 on Monday in UTC.
     fake_feedr.user["accountLocation"]["timezone"] = "Pacific/Auckland"
-    slots = fake_feedr.delivery_slots[MONDAY][1]
-    service = slots["data"]["me"]["ccMenu"]["mealServiceData"]
-    service["timeslots"][0]["startTime"] = "2026-12-14T23:00:00.000Z"
+    fake_feedr.meal_service()["timeslots"][0]["startTime"] = "2026-12-14T23:00:00.000Z"
 
     code, out, _ = propose()
 
@@ -1432,6 +1462,28 @@ def test_propose_stops_when_feedr_sends_no_dietary_preferences(
 
 def test_a_menu_that_fuelr_cannot_read_is_reported(propose, fake_feedr, db_path):
     del chicken(fake_feedr)["liveVariation"]
+
+    code, out, err = propose()
+
+    assert (code, out) == (1, "")
+    assert err == "fuelr could not read the response sent by Feedr.\n"
+    assert not db_path.exists()
+
+
+@pytest.mark.parametrize(
+    "variations",
+    [
+        # Only the variations with the `varType` "cc" give the category of an
+        # item.
+        [{"type": "main", "varType": "gm"}],
+        [{"type": "main", "varType": "cc"}, {"type": "side", "varType": "cc"}],
+    ],
+    ids=["no cc variation", "two categories"],
+)
+def test_a_menu_item_without_one_category_is_reported(
+    propose, fake_feedr, db_path, variations
+):
+    chicken(fake_feedr)["liveMenuItem"]["variations"] = variations
 
     code, out, err = propose()
 
@@ -1530,7 +1582,7 @@ def test_propose_keeps_the_saved_lunch_proposals_when_openai_refuses_the_key(
 ):
     propose()
     saved = lunch_proposals(db_path)
-    fake_feedr.add_menu_item("sides", "Crunchy slaw", 175)
+    fake_feedr.add_menu_item("side", "Crunchy slaw", 175)
     fake_openai.responses = [
         (
             401,
@@ -1566,7 +1618,7 @@ def test_propose_keeps_the_saved_lunch_proposals_when_openai_refuses_the_key(
 def test_an_error_returned_by_openai_is_reported(
     propose, fake_feedr, fake_openai, db_path, status, body, message
 ):
-    fake_feedr.add_menu_item("sides", "Crunchy slaw", 175)
+    fake_feedr.add_menu_item("side", "Crunchy slaw", 175)
     fake_openai.responses = [(status, body)]
 
     code, out, err = propose()
@@ -1583,7 +1635,7 @@ def test_an_error_returned_by_openai_is_reported(
 def test_an_answer_that_fuelr_cannot_read_is_reported(
     propose, fake_feedr, fake_openai, db_path, answer
 ):
-    fake_feedr.add_menu_item("sides", "Crunchy slaw", 175)
+    fake_feedr.add_menu_item("side", "Crunchy slaw", 175)
     fake_openai.responses = [(200, fake_openai.answer(answer))]
 
     code, out, err = propose()
@@ -1595,7 +1647,7 @@ def test_an_answer_that_fuelr_cannot_read_is_reported(
 
 
 def test_a_refusal_by_the_model_is_reported(propose, fake_feedr, fake_openai):
-    fake_feedr.add_menu_item("sides", "Crunchy slaw", 175)
+    fake_feedr.add_menu_item("side", "Crunchy slaw", 175)
     refusal = fake_openai.answer("")
     (message,) = [item for item in refusal["output"] if item["type"] == "message"]
     message["content"] = [{"type": "refusal", "refusal": "I can't help with that."}]
@@ -1608,7 +1660,7 @@ def test_a_refusal_by_the_model_is_reported(propose, fake_feedr, fake_openai):
 
 
 def test_no_connection_to_openai_is_reported(propose, fake_feedr, fake_openai):
-    fake_feedr.add_menu_item("sides", "Crunchy slaw", 175)
+    fake_feedr.add_menu_item("side", "Crunchy slaw", 175)
     fake_openai.offline = True
 
     code, out, err = propose()

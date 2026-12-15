@@ -2,7 +2,7 @@
 
 Picks and orders your weekly Feedr lunches to fit your nutrition goals.
 
-Feedr has no public API, so fuelr makes the same requests as Feedr's web app.
+Feedr has no public API, so fuelr uses the API of Feedr's web app.
 
 ## Install
 

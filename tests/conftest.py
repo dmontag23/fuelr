@@ -9,6 +9,7 @@ from Cognito and Feedr were taken from a browser recording. The shape of the
 response from OpenAI was taken from OpenAI's API reference.
 """
 
+import contextlib
 import copy
 import json
 from collections.abc import Iterator
@@ -45,10 +46,9 @@ class FakeFeedr:
         # The responses to the GraphQL operations `Me` and `LunchDays`.
         self.me = (200, fixture("feedr_me"))
         self.lunch_days = (200, fixture("feedr_lunch_days"))
-        # The responses to the GraphQL operations `DeliverySlots` and `Menu`,
-        # by the day that the request names. The menu in the fixtures has three
-        # mains, no sides, and no drinks.
-        self.delivery_slots = {MONDAY: (200, fixture("feedr_delivery_slots"))}
+        # The responses to the GraphQL operation `Menu`, by the day that the
+        # request names. The menu in the fixtures has three mains, no sides, and
+        # no drinks.
         self.menus = {MONDAY: (200, fixture("feedr_menu"))}
         # The responses to the GraphQL operation `OptionGroups`, by the id of
         # the item that the request names. No item in the fixtures has option
@@ -121,11 +121,11 @@ class FakeFeedr:
                         )
                     except KeyError, TypeError:
                         continue
-            elif sent["operationName"] == "DeliverySlots":
-                status, body = self.delivery_slots[day]
             elif sent["operationName"] == "Menu":
                 status, body = self.menus[day]
-                if status == 200 and isinstance(body, dict) and "data" in body:
+                # A test can give the day an error or no menu, so the ordered
+                # items are given only to a menu in Feedr's own shape.
+                with contextlib.suppress(KeyError, TypeError):
                     self.meal_service(day)["orderedItems"] = {
                         "items": copy.deepcopy(self.ordered_items.get(day, []))
                     }
@@ -261,8 +261,7 @@ class FakeFeedr:
         credit_used_pence = min(price_pence, credit_pence)
         (menu_item,) = [
             item
-            for category in ("mains", "sides", "drinks")
-            for item in self.menu_items(day, category)
+            for item in self.menu_items(day)
             if item["liveMenuItem"]["_id"] == core_id
         ]
         ordered_item = {
@@ -322,8 +321,7 @@ class FakeFeedr:
         """
         (menu_item,) = [
             item
-            for category in ("mains", "sides", "drinks")
-            for item in self.menu_items(day, category)
+            for item in self.menu_items(day)
             if item["liveMenuItem"]["_id"] == order_item["coreId"]
         ]
         price_pence = menu_item["liveVariation"]["priceCustomerFacing"]
@@ -349,14 +347,12 @@ class FakeFeedr:
         """The lunch service of one day in the response to `Menu`."""
         return self.menus[day][1]["data"]["me"]["ccMenu"]["mealServiceData"]
 
-    def menu_items(self, day: str = MONDAY, category: str = "mains") -> list[dict]:
-        """The mains, the sides, or the drinks that Feedr lists for one day.
-
-        `category` is "mains", "sides", or "drinks". The items are in Feedr's
-        own shape.
+    def menu_items(self, day: str = MONDAY) -> list[dict]:
+        """The mains, the sides, and the drinks that Feedr lists for one day, in
+        one list. The items are in Feedr's own shape.
         """
         vendor_menu = self.meal_service(day)["timeslots"][0]["vendorMenus"][0]
-        return vendor_menu[category]["items"]
+        return vendor_menu["menuItems"]["items"]
 
     def add_menu_item(
         self,
@@ -366,11 +362,11 @@ class FakeFeedr:
         day: str = MONDAY,
         description: str = "",
     ) -> dict:
-        """Adds an item to the mains, the sides, or the drinks of one day.
+        """Adds a main, a side, or a drink to the end of the menu of one day.
 
-        The vendor declares no allergens for the item and puts no dietary
-        labels on the item. Returns the item in Feedr's own shape, so that a
-        test can change the item.
+        `category` is "main", "side", or "drink". The vendor declares no
+        allergens for the item and puts no dietary labels on the item. Returns
+        the item in Feedr's own shape, so that a test can change the item.
         """
         self._number_of_menu_items += 1
         number = self._number_of_menu_items
@@ -390,9 +386,13 @@ class FakeFeedr:
                 "dietaries": [],
                 "allergens": ["none"],
                 "options": [],
+                "variations": [
+                    {"type": category, "varType": "cc"},
+                    {"type": None, "varType": "gm"},
+                ],
             },
         }
-        self.menu_items(day, category).append(item)
+        self.menu_items(day).append(item)
         return item
 
     def add_option_groups(self, item: dict) -> list[dict]:
@@ -423,11 +423,8 @@ class FakeFeedr:
                 },
             }
         )
-        slots = fixture("feedr_delivery_slots")
-        service = slots["data"]["me"]["ccMenu"]["mealServiceData"]
-        service["timeslots"][0]["startTime"] = delivery_start
-        self.delivery_slots[day] = (200, slots)
         self.menus[day] = (200, fixture("feedr_menu"))
+        self.meal_service(day)["timeslots"][0]["startTime"] = delivery_start
 
 
 class FakeOpenAI:

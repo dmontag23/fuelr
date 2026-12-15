@@ -9,6 +9,7 @@
           },
           "timeslots": [
             {
+              "startTime": "2026-12-14T12:00:00.000Z",
               "ordersAreOpen": true,
               "vendorMenus": [
                 {
@@ -17,7 +18,7 @@
                     "companyName": "Example Kitchen",
                     "currency": "GBP"
                   },
-                  "mains": {
+                  "menuItems": {
                     "items": [
                       {
                         "submenuId": "50001",
@@ -34,7 +35,17 @@
                           "isActive": true,
                           "dietaries": ["halal"],
                           "allergens": ["celery", "milk"],
-                          "options": []
+                          "options": [],
+                          "variations": [
+                            {
+                              "type": "main",
+                              "varType": "cc"
+                            },
+                            {
+                              "type": null,
+                              "varType": "gm"
+                            }
+                          ]
                         }
                       },
                       {
@@ -56,6 +67,16 @@
                             {
                               "minQty": 0
                             }
+                          ],
+                          "variations": [
+                            {
+                              "type": "main",
+                              "varType": "cc"
+                            },
+                            {
+                              "type": null,
+                              "varType": "gm"
+                            }
                           ]
                         }
                       },
@@ -74,16 +95,20 @@
                           "isActive": true,
                           "dietaries": ["noDairy", "noGluten", "vegan", "vegetarian"],
                           "allergens": ["none"],
-                          "options": []
+                          "options": [],
+                          "variations": [
+                            {
+                              "type": "main",
+                              "varType": "cc"
+                            },
+                            {
+                              "type": null,
+                              "varType": "gm"
+                            }
+                          ]
                         }
                       }
                     ]
-                  },
-                  "sides": {
-                    "items": []
-                  },
-                  "drinks": {
-                    "items": []
                   }
                 }
               ]

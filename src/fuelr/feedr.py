@@ -1,7 +1,7 @@
 """Feedr: sign-in through Feedr's Amazon Cognito user pool and its GraphQL API.
 
-Feedr has no public API. These are the requests made by its own web app,
-taken from a browser recording.
+Feedr has no public API. fuelr uses the API of Feedr's web app, which browser
+recordings of the web app show.
 """
 
 import enum
@@ -79,25 +79,21 @@ _LUNCH_DAYS_QUERY = (
     "} }"
 )
 
-_DELIVERY_SLOTS_QUERY = """
-query DeliverySlots($meal: Meal!, $date: DateTime!) {
-  me {
-    ccMenu(input: {meal: $meal, date: $date}) {
-      mealServiceData {
-        timeslots {
-          startTime
-        }
-      }
-    }
-  }
-}
-"""
-
-# Feedr lists the mains, the sides, and the drinks of a menu in three lists.
-# One request can ask for `menuItems` three times only under three names, so
-# the query names the three lists `mains`, `sides`, and `drinks`, as Feedr's web
-# app does. The fragment `MenuItemFields` lists the fields of an item once for
-# the three lists.
+# The query reads the menu of a day in one request. The query names the day and
+# no delivery slot, and Feedr returns each delivery slot of the day with the
+# start of the delivery slot and the menu of the delivery slot. Feedr's web app
+# reads the delivery slots of the day in one request and the menu of one
+# delivery slot in a second request, so fuelr sends one request for a menu in
+# place of two.
+#
+# The query reads the mains, the sides, and the drinks of the menu in one list.
+# Feedr's web app reads the mains, the sides, and the drinks in three lists, each
+# with a filter for one category, and gives each item the category of its list.
+# fuelr takes the category of an item from the item's own data, as
+# `_read_item_category` describes. Feedr's web app asks for at most 200 items in
+# each of the three lists. In one list the limit of 200 items is for the three
+# categories together, and the largest menu of a day that Feedr has returned had
+# 137 items.
 #
 # The query also asks for the items that the user has ordered for the day, so
 # that `ask` and `approve` can compare the order of the day with the lunch, and
@@ -105,17 +101,9 @@ query DeliverySlots($meal: Meal!, $date: DateTime!) {
 # `amountSubsidised` and `options` of an ordered item on Feedr's orders page,
 # which shows that an ordered item has the two fields.
 _MENU_QUERY = """
-query Menu(
-  $meal: Meal!
-  $date: DateTime!
-  $timeslotStart: DateTime!
-  $mainsFilters: CCMenuItemFilters!
-  $sidesFilters: CCMenuItemFilters!
-  $drinksFilters: CCMenuItemFilters!
-  $vendorFilters: CCVendorMenusQueryInput
-) {
+query Menu($meal: Meal!, $date: DateTime!, $filters: CCMenuItemFilters!) {
   me {
-    ccMenu(input: {meal: $meal, date: $date, timeslotStart: $timeslotStart}) {
+    ccMenu(input: {meal: $meal, date: $date}) {
       mealServiceData {
         availableSubsidy
         orderedItems(input: {acrossAllLocations: true}) {
@@ -138,52 +126,43 @@ query Menu(
           }
         }
         timeslots {
+          startTime
           ordersAreOpen
-          vendorMenus(input: $vendorFilters) {
+          vendorMenus(input: {}) {
             vendor {
               id
               companyName
               currency
             }
-            mains: menuItems(limit: 200, filters: $mainsFilters) {
+            menuItems(limit: 200, filters: $filters) {
               items {
-                ...MenuItemFields
-              }
-            }
-            sides: menuItems(limit: 200, filters: $sidesFilters) {
-              items {
-                ...MenuItemFields
-              }
-            }
-            drinks: menuItems(limit: 200, filters: $drinksFilters) {
-              items {
-                ...MenuItemFields
+                submenuId
+                vendorLocationId
+                quantityRemaining
+                liveVariation {
+                  _id
+                  priceCustomerFacing
+                }
+                liveMenuItem {
+                  _id
+                  name
+                  shortDescription
+                  isActive
+                  dietaries
+                  allergens
+                  options {
+                    minQty
+                  }
+                  variations {
+                    type
+                    varType
+                  }
+                }
               }
             }
           }
         }
       }
-    }
-  }
-}
-
-fragment MenuItemFields on CCMenuItem {
-  submenuId
-  vendorLocationId
-  quantityRemaining
-  liveVariation {
-    _id
-    priceCustomerFacing
-  }
-  liveMenuItem {
-    _id
-    name
-    shortDescription
-    isActive
-    dietaries
-    allergens
-    options {
-      minQty
     }
   }
 }
@@ -355,24 +334,15 @@ class CanteenUser:
 
 
 class ItemCategory(enum.Enum):
-    """The three categories in which Feedr lists the items of a menu.
+    """The three categories of the items of a menu.
 
-    The value of a category is the name that Feedr's menu request gives to the
-    category.
+    The value of a category is the name that Feedr gives to the category, in
+    the filter of the menu request and in the `type` of an item's variation.
     """
 
     MAIN = "main"
     SIDE = "side"
     DRINK = "drink"
-
-
-# The name under which the menu query asks for the items of each category. The
-# names are the names that Feedr's web app uses.
-_MENU_LIST_NAMES = {
-    ItemCategory.MAIN: "mains",
-    ItemCategory.SIDE: "sides",
-    ItemCategory.DRINK: "drinks",
-}
 
 
 @dataclass(frozen=True)
@@ -521,9 +491,10 @@ class DayMenu:
     orders_are_open: bool
     # The credit that the user has left for the day.
     credit_pence: int
-    # The mains, the sides, and the drinks that Feedr lists as active, in that
-    # order. An item that is sold out is in the list, because `propose` tells
-    # the user that mains are sold out when fuelr proposes nothing for a day.
+    # The mains, the sides, and the drinks that Feedr lists as active, in the
+    # order of Feedr's list. An item that is sold out is in the list, because
+    # `propose` tells the user that mains are sold out when fuelr proposes
+    # nothing for a day.
     items: list[MenuItem]
     # The items that the user has ordered for the day, whether through fuelr or
     # on Feedr's website.
@@ -670,53 +641,45 @@ def day_menu(
 
     Returns None when Feedr has no delivery slot for the day.
     """
-    day = {"meal": "lunch", "date": lunch_day.date}
     try:
-        slots = _call_graphql(
-            http, session, "DeliverySlots", _DELIVERY_SLOTS_QUERY, day
-        )
-        service = _find_meal_service(slots)
-        if service is None or not service["timeslots"]:
-            return None
-        # A day can have more than one delivery slot. fuelr uses the first
-        # delivery slot, because the account in the browser recording had one
-        # delivery slot a day, so nothing is known about a day with more.
-        delivery_start = service["timeslots"][0]["startTime"]
         menu = _call_graphql(
             http,
             session,
             "Menu",
             _MENU_QUERY,
-            # These are the filters that Feedr's web app sends. The filters
-            # are empty, so Feedr returns every main, side, and drink, and fuelr
-            # applies the user's allergens and dietary preferences itself.
-            day
-            | {"timeslotStart": delivery_start, "vendorFilters": {}}
-            | {
-                f"{list_name}Filters": {
-                    "menuItemType": [category.value],
+            {
+                "meal": "lunch",
+                "date": lunch_day.date,
+                # The filter names the three categories, so that every item
+                # that Feedr returns has a category that fuelr knows. The
+                # filter names no dietary label and no allergen, so Feedr
+                # returns every main, side, and drink, and fuelr applies the
+                # user's allergens and dietary preferences itself.
+                "filters": {
+                    "menuItemType": [category.value for category in ItemCategory],
                     "dietaries": [],
                     "allergens": [],
-                }
-                for category, list_name in _MENU_LIST_NAMES.items()
+                },
             },
         )
         service = _find_meal_service(menu)
         if service is None or not service["timeslots"]:
             return None
+        # A day can have more than one delivery slot. fuelr uses the first
+        # delivery slot, because the account in the browser recording had one
+        # delivery slot a day, so nothing is known about a day with more.
         slot = service["timeslots"][0]
         return DayMenu(
             lunch_day=lunch_day,
-            delivery_start=datetime.fromisoformat(delivery_start),
-            timeslot_start=delivery_start,
+            delivery_start=datetime.fromisoformat(slot["startTime"]),
+            timeslot_start=slot["startTime"],
             orders_are_open=slot["ordersAreOpen"],
             # Feedr gives the credit in pounds and the prices in pence.
             credit_pence=round(service["availableSubsidy"] * 100),
             items=[
-                _to_menu_item(item, category, vendor_menu["vendor"])
+                _to_menu_item(item, vendor_menu["vendor"])
                 for vendor_menu in slot["vendorMenus"]
-                for category, list_name in _MENU_LIST_NAMES.items()
-                for item in vendor_menu[list_name]["items"]
+                for item in vendor_menu["menuItems"]["items"]
                 if item["liveMenuItem"]["isActive"]
             ],
             ordered_items=[
@@ -970,11 +933,11 @@ def _find_meal_service(data: dict) -> dict | None:
     return (data["me"]["ccMenu"] or {}).get("mealServiceData")
 
 
-def _to_menu_item(item: dict, category: ItemCategory, vendor: dict) -> MenuItem:
+def _to_menu_item(item: dict, vendor: dict) -> MenuItem:
     quantity_remaining = item["quantityRemaining"]
     return MenuItem(
         core_id=item["liveMenuItem"]["_id"],
-        category=category,
+        category=_read_item_category(item),
         name=_read_name(item["liveMenuItem"]["name"]),
         short_description=item["liveMenuItem"]["shortDescription"],
         vendor_name=_read_name(vendor["companyName"]),
@@ -998,6 +961,31 @@ def _to_menu_item(item: dict, category: ItemCategory, vendor: dict) -> MenuItem:
         currency=vendor["currency"],
         vendor_id=vendor["id"],
     )
+
+
+def _read_item_category(item: dict) -> ItemCategory:
+    """Reads the category of a menu item: the `type` of the item's variations with
+    the `varType` "cc".
+    """
+    # The variations of an item with the `varType` "cc", as in `ccMenu`, give the
+    # category of the item as their `type`. In the browser recordings, the `type`
+    # of the variation with the `varType` "cc" was the category of the list that
+    # Feedr gave the item in, for all 880 listings of an item. An item can have
+    # more than one variation with the `varType` "cc": 6 of the 24 items on one
+    # menu had two, and the two had the same `type` each time. An item can also
+    # have a variation with the `varType` "gm", which has no `type`.
+    #
+    # An item whose variations with the `varType` "cc" give no `type`, two
+    # different `type`s, or a `type` that is not a category raises ValueError,
+    # and the caller reports a response that fuelr cannot read. fuelr cannot tell
+    # whether such an item is a main, a side, or a drink, and the menu request
+    # asks only for items of the three categories.
+    (category,) = {
+        variation["type"]
+        for variation in item["liveMenuItem"]["variations"]
+        if variation["varType"] == "cc"
+    }
+    return ItemCategory(category)
 
 
 def _read_name(name: object) -> str:

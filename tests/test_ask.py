@@ -5,7 +5,6 @@ The menu in the fixtures has three mains: the chicken at £11.95, the beef at
 beef, which leaves £3.05 of the credit.
 """
 
-import copy
 import io
 import json
 import re
@@ -179,14 +178,14 @@ def test_ask_sends_the_model_the_menu_and_the_lunch_of_the_day(
     fuelr, fake_feedr, fake_openai
 ):
     slaw = fake_feedr.add_menu_item(
-        "sides",
+        "side",
         "Crunchy slaw",
         175,
         description="Shredded cabbage and carrot in a light mayonnaise.",
     )
     slaw["liveMenuItem"]["allergens"] = ["sulphur", "eggs"]
     slaw["liveMenuItem"]["dietaries"] = ["vegetarian"]
-    lemonade = fake_feedr.add_menu_item("drinks", "Lemonade", 150)
+    lemonade = fake_feedr.add_menu_item("drink", "Lemonade", 150)
     lemonade["liveMenuItem"]["allergens"] = []
     lemonade["quantityRemaining"] = 0
     fuelr("propose")
@@ -433,8 +432,8 @@ def test_ask_prints_the_answer_and_the_changed_lunch(fuelr, fake_openai):
 def test_ask_leaves_out_an_item_and_suggests_a_side_for_the_credit_left(
     fuelr, fake_feedr, fake_openai, db_path
 ):
-    fake_feedr.add_menu_item("sides", "Crunchy slaw", 175)
-    fake_feedr.add_menu_item("sides", "Garlic bread", 150)
+    fake_feedr.add_menu_item("side", "Crunchy slaw", 175)
+    fake_feedr.add_menu_item("side", "Garlic bread", 150)
     fuelr("propose")
     fake_openai.reply_about_day = {"left_out_items": ["Crunchy slaw"]}
 
@@ -456,7 +455,7 @@ def test_ask_leaves_out_an_item_and_suggests_a_side_for_the_credit_left(
 
 
 def test_ask_adds_two_of_one_item(fuelr, fake_feedr, fake_openai, db_path):
-    fake_feedr.add_menu_item("drinks", "Lemonade", 150)
+    fake_feedr.add_menu_item("drink", "Lemonade", 150)
     fuelr("propose")
     fake_openai.reply_about_day = {
         "included_items": [{"item": "Lemonade", "quantity": 2}]
@@ -478,7 +477,7 @@ def test_ask_adds_two_of_one_item(fuelr, fake_feedr, fake_openai, db_path):
 def test_ask_leaves_out_an_item_that_the_user_wants_none_of(
     fuelr, fake_feedr, fake_openai, db_path
 ):
-    lemonade = fake_feedr.add_menu_item("drinks", "Lemonade", 150)
+    lemonade = fake_feedr.add_menu_item("drink", "Lemonade", 150)
     fuelr("propose")
     fake_openai.reply_about_day = {
         "included_items": [{"item": "Lemonade", "quantity": 0}]
@@ -497,9 +496,9 @@ def test_ask_leaves_out_an_item_that_the_user_wants_none_of(
 
 
 def test_ask_changes_the_lunch_by_category(fuelr, fake_feedr, fake_openai):
-    fake_feedr.add_menu_item("sides", "Crunchy slaw", 125)
-    fake_feedr.add_menu_item("sides", "Garlic bread", 100)
-    fake_feedr.add_menu_item("drinks", "Lemonade", 150)
+    fake_feedr.add_menu_item("side", "Crunchy slaw", 125)
+    fake_feedr.add_menu_item("side", "Garlic bread", 100)
+    fake_feedr.add_menu_item("drink", "Lemonade", 150)
     # The slaw and the lemonade use the most of the £3.05 that the beef leaves.
     assert fuelr("propose")[1] == (
         "Mon 14 Dec · Example Kitchen\n"
@@ -566,7 +565,7 @@ def test_a_number_of_drinks_also_applies_to_the_drinks_that_the_lunch_keeps(
     # of the £6.00 that the beef leaves.
     fake_feedr.meal_service()["availableSubsidy"] = 20.95
     core_ids = {
-        name: fake_feedr.add_menu_item("drinks", name, price_pence)["liveMenuItem"][
+        name: fake_feedr.add_menu_item("drink", name, price_pence)["liveMenuItem"][
             "_id"
         ]
         for name, price_pence in [("Lemonade", 150), ("Orange juice", 295)]
@@ -603,11 +602,11 @@ def add_sides_and_drinks_for_another_drink(fake_feedr) -> None:
     £3.05 that the beef leaves, which leaves £0.30. The fries and the lemonade
     together cost more than £3.05.
     """
-    fake_feedr.add_menu_item("sides", "Crunchy slaw", 125)
-    fake_feedr.add_menu_item("sides", "Fries", 250)
-    fake_feedr.add_menu_item("sides", "Garlic bread", 100)
-    fake_feedr.add_menu_item("drinks", "Lemonade", 150)
-    fake_feedr.add_menu_item("drinks", "Sparkling water", 100)
+    fake_feedr.add_menu_item("side", "Crunchy slaw", 125)
+    fake_feedr.add_menu_item("side", "Fries", 250)
+    fake_feedr.add_menu_item("side", "Garlic bread", 100)
+    fake_feedr.add_menu_item("drink", "Lemonade", 150)
+    fake_feedr.add_menu_item("drink", "Sparkling water", 100)
 
 
 @pytest.mark.parametrize(
@@ -720,7 +719,7 @@ def test_ask_says_why_the_lunch_has_fewer_sides_or_drinks_than_asked_for(
     fuelr, fake_feedr, fake_openai, message, reply, explanation
 ):
     # The menu has no side and one drink, the lemonade.
-    fake_feedr.add_menu_item("drinks", "Lemonade", 150)
+    fake_feedr.add_menu_item("drink", "Lemonade", 150)
     fuelr("propose")
     fake_openai.reply_about_day = reply
 
@@ -740,12 +739,12 @@ def test_ask_suggests_a_side_before_another_drink_for_a_lunch_with_two_drinks(
     fuelr, fake_feedr, fake_openai
 ):
     fake_feedr.meal_service()["availableSubsidy"] = 20.95
-    fake_feedr.add_menu_item("drinks", "Lemonade", 150)
+    fake_feedr.add_menu_item("drink", "Lemonade", 150)
     fuelr("propose")
     # The slaw and the orange juice join the menu after `propose`, so that the
     # lunch keeps no side and no orange juice.
-    fake_feedr.add_menu_item("sides", "Crunchy slaw", 100)
-    fake_feedr.add_menu_item("drinks", "Orange juice", 295)
+    fake_feedr.add_menu_item("side", "Crunchy slaw", 100)
+    fake_feedr.add_menu_item("drink", "Orange juice", 295)
     fake_openai.reply_about_day = {
         "included_items": [{"item": "Lemonade", "quantity": 2}]
     }
@@ -793,7 +792,7 @@ def test_ask_suggests_a_side_before_another_drink_for_a_lunch_with_two_drinks(
 def test_ask_says_why_an_item_that_the_user_asked_for_was_not_added(
     fuelr, fake_feedr, fake_openai, db_path, change_fries, explanation
 ):
-    fries = fake_feedr.add_menu_item("sides", "Fries", 250)
+    fries = fake_feedr.add_menu_item("side", "Fries", 250)
     fuelr("propose")
     change_fries(fries, fake_feedr.user)
     fake_openai.reply_about_day = {"included_items": [{"item": "Fries", "quantity": 1}]}
@@ -832,8 +831,8 @@ def test_ask_keeps_the_main_when_a_main_that_the_user_asked_for_is_sold_out(
 def test_ask_keeps_the_earlier_changes_of_the_day(
     fuelr, fake_feedr, fake_openai, db_path
 ):
-    slaw = fake_feedr.add_menu_item("sides", "Crunchy slaw", 175)
-    lemonade = fake_feedr.add_menu_item("drinks", "Lemonade", 150)
+    slaw = fake_feedr.add_menu_item("side", "Crunchy slaw", 175)
+    lemonade = fake_feedr.add_menu_item("drink", "Lemonade", 150)
     fuelr("propose")
     fake_openai.reply_about_day = {"left_out_items": ["Crunchy slaw"]}
     fuelr("ask", "No slaw on Monday")
@@ -870,8 +869,8 @@ def test_asking_for_an_item_that_the_user_left_out_adds_the_item_again(
 ):
     # The beef leaves £4.05, which fits the slaw and the garlic bread.
     fake_feedr.meal_service()["availableSubsidy"] = 19.00
-    slaw = fake_feedr.add_menu_item("sides", "Crunchy slaw", 175)
-    garlic_bread = fake_feedr.add_menu_item("sides", "Garlic bread", 150)
+    slaw = fake_feedr.add_menu_item("side", "Crunchy slaw", 175)
+    garlic_bread = fake_feedr.add_menu_item("side", "Garlic bread", 150)
     fuelr("propose")
     fake_openai.reply_about_day = {"left_out_items": ["Crunchy slaw"]}
     fuelr("ask", "No slaw on Monday")
@@ -904,8 +903,8 @@ def test_ask_does_not_remove_an_item_of_the_lunch_for_an_item_that_does_not_fit(
     fuelr, fake_feedr, fake_openai
 ):
     # The beef leaves £3.05, which fits the slaw or the garlic bread.
-    fake_feedr.add_menu_item("sides", "Crunchy slaw", 175)
-    fake_feedr.add_menu_item("sides", "Garlic bread", 150)
+    fake_feedr.add_menu_item("side", "Crunchy slaw", 175)
+    fake_feedr.add_menu_item("side", "Garlic bread", 150)
     fuelr("propose")
     fake_openai.reply_about_day = {
         "included_items": [{"item": "Garlic bread", "quantity": 1}]
@@ -959,8 +958,8 @@ def test_propose_keeps_the_changes_that_the_user_asked_for(fuelr, fake_openai, d
 def test_propose_says_when_an_item_that_the_user_asked_for_can_no_longer_be_added(
     fuelr, fake_feedr, fake_openai
 ):
-    fries = fake_feedr.add_menu_item("sides", "Fries", 250)
-    fake_feedr.add_menu_item("sides", "Garlic bread", 150)
+    fries = fake_feedr.add_menu_item("side", "Fries", 250)
+    fake_feedr.add_menu_item("side", "Garlic bread", 150)
     fuelr("propose")
     fake_openai.reply_about_day = {"included_items": [{"item": "Fries", "quantity": 1}]}
     fuelr("ask", "Fries on Monday")
@@ -1016,7 +1015,7 @@ def test_ask_answers_a_question_about_a_day_that_has_an_order(
 def test_ask_changes_a_lunch_that_fuelr_has_ordered(
     fuelr, fake_feedr, fake_openai, db_path
 ):
-    fake_feedr.add_menu_item("drinks", "Lemonade", 150)
+    fake_feedr.add_menu_item("drink", "Lemonade", 150)
     fuelr("propose")
     fuelr("approve")
     fake_feedr.requests.clear()
@@ -1052,12 +1051,11 @@ def test_ask_does_not_count_an_item_that_fuelr_has_ordered_as_sold_out(
 ):
     fuelr("propose")
     fuelr("approve")
-    fake_feedr.add_menu_item("drinks", "Lemonade", 150)
+    fake_feedr.add_menu_item("drink", "Lemonade", 150)
     # The vendor can serve no more lunches that day. The beef that fuelr has
     # ordered stays the user's, because cancelling the beef would free the beef.
-    for category in ("mains", "drinks"):
-        for item in fake_feedr.menu_items(category=category):
-            item["quantityRemaining"] = 0
+    for item in fake_feedr.menu_items():
+        item["quantityRemaining"] = 0
     fake_openai.reply_about_day = {
         "included_items": [{"item": "Lemonade", "quantity": 1}]
     }
@@ -1094,7 +1092,7 @@ def test_ask_does_not_change_a_day_whose_ordering_has_closed(
 
 def test_ask_says_so_when_feedr_has_no_menu_for_the_day(fuelr, fake_feedr, fake_openai):
     fuelr("propose")
-    fake_feedr.delivery_slots[MONDAY] = (200, {"data": {"me": {"ccMenu": None}}})
+    fake_feedr.menus[MONDAY] = (200, {"data": {"me": {"ccMenu": None}}})
 
     code, out, _ = fuelr("ask", "What is on Monday?")
 
@@ -1177,7 +1175,7 @@ def test_ask_judges_the_sides_of_the_day_before_ask_changes_the_lunch(
 ):
     fuelr("propose")
     # The vendor adds a sauce to the menu after `propose` has run.
-    fake_feedr.add_menu_item("sides", "Mint chutney", 130)
+    fake_feedr.add_menu_item("side", "Mint chutney", 130)
     fake_openai.sides_not_eaten_on_their_own = {"Mint chutney"}
     fake_openai.reply_about_day = {"forget_earlier_changes": True}
 
@@ -1192,7 +1190,7 @@ def test_ask_judges_the_sides_of_the_day_before_ask_changes_the_lunch(
 def test_ask_can_add_a_side_that_is_eaten_only_with_other_food(
     fuelr, fake_feedr, fake_openai
 ):
-    fake_feedr.add_menu_item("sides", "Mint chutney", 130)
+    fake_feedr.add_menu_item("side", "Mint chutney", 130)
     fake_openai.sides_not_eaten_on_their_own = {"Mint chutney"}
     assert fuelr("propose")[1] == BEEF_ON_MONDAY
     fake_openai.reply_about_day = {
@@ -1214,7 +1212,6 @@ def test_a_second_day_with_the_same_menu_keeps_its_own_changes(
     fuelr, fake_feedr, fake_openai, db_path
 ):
     fake_feedr.add_lunch_day(TUESDAY, delivery_start="2026-12-15T12:00:00.000Z")
-    fake_feedr.menus[TUESDAY] = (200, copy.deepcopy(fake_feedr.menus[MONDAY][1]))
     fuelr("propose")
     fake_openai.days_named = ["Tuesday 15 December 2026"]
     fake_openai.reply_about_day = {
@@ -1498,7 +1495,7 @@ def test_ask_opens_every_item_that_the_model_needs(fuelr, fake_feedr, fake_opena
     for name in names:
         # The bowls cost more than the £3.05 that the beef leaves, so `propose`
         # reads none of the option groups of the bowls.
-        fake_feedr.add_option_groups(fake_feedr.add_menu_item("sides", name, 500))
+        fake_feedr.add_option_groups(fake_feedr.add_menu_item("side", name, 500))
     fuelr("propose")
     fake_feedr.requests.clear()
     fake_openai.items_to_open = names
@@ -1670,8 +1667,8 @@ def keep_chicken_and_loaded_fries(fuelr, fake_feedr, fake_openai) -> tuple[dict,
     """
     chicken, beef, _ = fake_feedr.menu_items()
     beef["quantityRemaining"] = 0
-    fake_feedr.add_menu_item("sides", "Loaded fries", 400)
-    fake_feedr.add_menu_item("drinks", "Lemonade", 150)
+    fake_feedr.add_menu_item("side", "Loaded fries", 400)
+    fake_feedr.add_menu_item("drink", "Lemonade", 150)
     fuelr("propose")
     fake_openai.reply_about_day = {"number_of_drinks": 0}
     fuelr("ask", "No drink on Monday")
@@ -1727,7 +1724,7 @@ def test_propose_reads_the_option_groups_of_an_item_once(
     chicken, _ = keep_chicken_and_loaded_fries(fuelr, fake_feedr, fake_openai)
     (loaded_fries,) = [
         item
-        for item in fake_feedr.menu_items(category="sides")
+        for item in fake_feedr.menu_items()
         if item["liveMenuItem"]["name"] == "Loaded fries"
     ]
     fake_feedr.add_option_groups(loaded_fries)
@@ -1784,7 +1781,7 @@ def test_a_main_that_the_user_asked_for_comes_back_whenever_it_is_back_in_stock(
     fuelr, fake_feedr, fake_openai
 ):
     chicken = fake_feedr.menu_items()[0]
-    fake_feedr.add_menu_item("drinks", "Lemonade", 150)
+    fake_feedr.add_menu_item("drink", "Lemonade", 150)
     fuelr("propose")
     fake_openai.reply_about_day = {
         "included_items": [{"item": CHICKEN, "quantity": 1}],
@@ -1828,7 +1825,7 @@ def test_fuelr_picks_from_every_main_when_no_main_fits_next_to_the_sides(
     fuelr, fake_feedr, fake_openai
 ):
     salad = fake_feedr.menu_items()[2]
-    fake_feedr.add_menu_item("sides", "Sharing platter", 900)
+    fake_feedr.add_menu_item("side", "Sharing platter", 900)
     fuelr("propose")
     fake_openai.reply_about_day = {
         "included_items": [
@@ -1858,7 +1855,7 @@ def test_fuelr_picks_from_every_main_when_no_main_fits_next_to_the_sides(
 def test_a_main_that_fuelr_picks_after_not_the_main_stays_in_the_lunch(
     fuelr, fake_feedr, fake_openai
 ):
-    fake_feedr.add_menu_item("drinks", "Lemonade", 150)
+    fake_feedr.add_menu_item("drink", "Lemonade", 150)
     fuelr("propose")
     fake_openai.reply_about_day = {"left_out_items": [BEEF]}
 
@@ -1873,7 +1870,7 @@ def test_a_main_that_fuelr_picks_after_not_the_main_stays_in_the_lunch(
     )
     # A main that uses more of the credit joins the menu, and the lunch keeps
     # the chicken.
-    fake_feedr.add_menu_item("mains", "Steak plate", 1500)
+    fake_feedr.add_menu_item("main", "Steak plate", 1500)
     assert fuelr("propose")[1] == out
 
 
@@ -1889,11 +1886,11 @@ def test_fuelr_proposes_another_side_in_place_of_a_side_that_fuelr_picked(
     fuelr("ask", "No drink and no fries on Monday")
     # The garlic mayo would use more of the credit than the garlic bread, but
     # the model judges the garlic mayo to be eaten only with other food.
-    fake_feedr.add_menu_item("sides", "Garlic mayo", 150)
+    fake_feedr.add_menu_item("side", "Garlic mayo", 150)
     fake_openai.sides_not_eaten_on_their_own.add("Garlic mayo")
     (slaw,) = [
         item
-        for item in fake_feedr.menu_items(category="sides")
+        for item in fake_feedr.menu_items()
         if item["liveMenuItem"]["name"] == "Crunchy slaw"
     ]
     slaw["quantityRemaining"] = 0
@@ -1915,8 +1912,8 @@ def test_fuelr_proposes_another_side_in_place_of_a_side_that_fuelr_picked(
 def test_fuelr_says_so_when_no_side_can_take_the_place_of_a_side_that_fuelr_picked(
     fuelr, fake_feedr, fake_openai
 ):
-    slaw = fake_feedr.add_menu_item("sides", "Crunchy slaw", 125)
-    fake_feedr.add_menu_item("drinks", "Lemonade", 150)
+    slaw = fake_feedr.add_menu_item("side", "Crunchy slaw", 125)
+    fake_feedr.add_menu_item("drink", "Lemonade", 150)
     fuelr("propose")
     fake_openai.reply_about_day = {"number_of_drinks": 0}
     fuelr("ask", "No drink on Monday")
@@ -1943,12 +1940,12 @@ def test_the_drink_that_fuelr_picks_for_another_drink_stays_in_the_lunch(
     lunch = fuelr("ask", "Another drink instead of the slaw on Monday")[1]
     # The orange juice would use more of the £1.55 that the lemonade leaves
     # than the sparkling water that fuelr picked.
-    fake_feedr.add_menu_item("drinks", "Orange juice", 155)
+    fake_feedr.add_menu_item("drink", "Orange juice", 155)
 
     assert fuelr("propose")[1] == lunch
     (water,) = [
         item
-        for item in fake_feedr.menu_items(category="drinks")
+        for item in fake_feedr.menu_items()
         if item["liveMenuItem"]["name"] == "Sparkling water"
     ]
     water["quantityRemaining"] = 0
@@ -1975,7 +1972,7 @@ def test_fuelr_says_once_why_a_lunch_has_fewer_drinks_than_the_user_asked_for(
     fuelr("ask", "Another drink instead of the slaw on Monday")
     (water,) = [
         item
-        for item in fake_feedr.menu_items(category="drinks")
+        for item in fake_feedr.menu_items()
         if item["liveMenuItem"]["name"] == "Sparkling water"
     ]
     water["quantityRemaining"] = 0
@@ -2028,7 +2025,7 @@ def test_lunch_after_all_brings_back_the_lunch_from_before_no_lunch(
 ):
     beef = fake_feedr.menu_items()[1]
     beef["quantityRemaining"] = 0
-    fake_feedr.add_menu_item("sides", "Crunchy slaw", 175)
+    fake_feedr.add_menu_item("side", "Crunchy slaw", 175)
     fuelr("propose")
     fake_openai.reply_about_day = {"no_lunch": True}
     fuelr("ask", "No lunch on Monday")
@@ -2102,7 +2099,7 @@ def test_ask_adds_the_suggested_side_when_the_user_answers_yes(
     ((*_, saved_overrides),) = saved_lunches(db_path)
     slaw_core_id, garlic_bread_core_id = (
         item["liveMenuItem"]["_id"]
-        for item in fake_feedr.menu_items(category="sides")
+        for item in fake_feedr.menu_items()
         if item["liveMenuItem"]["name"] in ("Crunchy slaw", "Garlic bread")
     )
     assert saved_overrides == overrides(
@@ -2175,7 +2172,7 @@ def test_ask_says_why_a_suggested_side_that_sold_out_meanwhile_was_not_added(
     fake_openai.reply_about_day = {"number_of_drinks": 0}
     (garlic_bread,) = [
         item
-        for item in fake_feedr.menu_items(category="sides")
+        for item in fake_feedr.menu_items()
         if item["liveMenuItem"]["name"] == "Garlic bread"
     ]
     monkeypatch.setattr(

@@ -123,7 +123,7 @@ def test_approve_orders_the_proposed_lunch(fuelr, db_path):
 
 
 def test_approve_orders_two_of_one_item(fuelr, fake_feedr, fake_openai):
-    lemonade = fake_feedr.add_menu_item("drinks", "Lemonade", 150)
+    lemonade = fake_feedr.add_menu_item("drink", "Lemonade", 150)
     fake_feedr.add_option_groups(lemonade)
     fuelr("propose")
     fake_openai.reply_about_day = {
@@ -165,7 +165,7 @@ def test_approve_skips_a_day_with_no_lunch(fuelr, fake_feedr):
 
 
 def test_approve_needs_no_openai_api_key(fuelr, fake_feedr, fake_openai, keychain):
-    fake_feedr.add_menu_item("sides", "Crunchy slaw", 175)
+    fake_feedr.add_menu_item("side", "Crunchy slaw", 175)
     fuelr("propose")
     requests_sent_by_propose = len(fake_openai.requests)
     del keychain[OPENAI_API_KEY]
@@ -186,7 +186,6 @@ def test_approve_sends_the_requests_feedr_expects(fuelr, fake_feedr):
     assert len(fake_feedr.sent("GetTokensFromRefreshToken")) == 1
     # `approve` reads the user's Feedr profile and the menu of the day again.
     assert len(fake_feedr.sent("LunchDays")) == 1
-    assert len(fake_feedr.sent("DeliverySlots")) == 1
     assert len(fake_feedr.sent("Menu")) == 1
 
     (place_order,) = fake_feedr.sent("PlaceOrder")
@@ -492,8 +491,8 @@ def test_approve_orders_a_lunch_with_a_side_a_drink_and_an_option_choice(
     fuelr, fake_feedr, db_path
 ):
     fake_feedr.add_option_groups(beef(fake_feedr))
-    fake_feedr.add_menu_item("sides", "Seasonal greens", 175)
-    fake_feedr.add_menu_item("drinks", "Sparkling water", 125)
+    fake_feedr.add_menu_item("side", "Seasonal greens", 175)
+    fake_feedr.add_menu_item("drink", "Sparkling water", 125)
     fuelr("propose")
 
     code, out, err = fuelr("approve")
@@ -554,7 +553,7 @@ def test_approve_reads_the_option_groups_only_of_a_pick_with_option_choices(
     fuelr, fake_feedr
 ):
     fake_feedr.add_option_groups(beef(fake_feedr))
-    fake_feedr.add_menu_item("sides", "Seasonal greens", 175)
+    fake_feedr.add_menu_item("side", "Seasonal greens", 175)
     fuelr("propose")
     fake_feedr.requests.clear()
 
@@ -662,8 +661,8 @@ def test_approve_does_not_order_a_main_that_now_needs_an_option_choice(
 def test_approve_does_not_order_a_lunch_that_now_costs_more_than_the_credit(
     fuelr, fake_feedr
 ):
-    fake_feedr.add_menu_item("sides", "Seasonal greens", 175)
-    water = fake_feedr.add_menu_item("drinks", "Sparkling water", 125)
+    fake_feedr.add_menu_item("side", "Seasonal greens", 175)
+    water = fake_feedr.add_menu_item("drink", "Sparkling water", 125)
     fuelr("propose")
     # The lunch cost £17.95 when fuelr proposed it. Each item still costs less
     # than the credit of £18.00.
@@ -700,9 +699,9 @@ def test_approve_counts_the_option_choices_in_the_price_of_the_lunch(fuelr, fake
 def test_approve_does_not_order_a_lunch_with_a_side_that_is_no_longer_on_the_menu(
     fuelr, fake_feedr
 ):
-    fake_feedr.add_menu_item("sides", "Seasonal greens", 175)
+    greens = fake_feedr.add_menu_item("side", "Seasonal greens", 175)
     fuelr("propose")
-    fake_feedr.menu_items(category="sides").clear()
+    fake_feedr.menu_items().remove(greens)
 
     code, out, _ = fuelr("approve")
 
@@ -718,8 +717,8 @@ def test_approve_does_not_order_a_lunch_with_a_side_that_is_no_longer_on_the_men
 @pytest.mark.parametrize(
     ("category", "name", "why_not"),
     [
-        ("sides", "Seasonal greens", "Seasonal greens is not a Halal side"),
-        ("drinks", "Sparkling water", "Sparkling water is not a Halal drink"),
+        ("side", "Seasonal greens", "Seasonal greens is not a Halal side"),
+        ("drink", "Sparkling water", "Sparkling water is not a Halal drink"),
     ],
 )
 def test_approve_does_not_order_a_side_or_a_drink_without_the_label_of_a_preference(
@@ -743,7 +742,7 @@ def test_approve_does_not_order_a_side_or_a_drink_without_the_label_of_a_prefere
 def test_approve_does_not_order_a_lunch_with_a_drink_that_has_sold_out(
     fuelr, fake_feedr
 ):
-    water = fake_feedr.add_menu_item("drinks", "Sparkling water", 125)
+    water = fake_feedr.add_menu_item("drink", "Sparkling water", 125)
     fuelr("propose")
     water["quantityRemaining"] = 0
 
@@ -1130,7 +1129,7 @@ def order_beef_and_lemonade(fuelr, fake_feedr) -> dict:
     The beef costs £14.95 and the lemonade £1.50, so the order leaves £1.55 of
     the credit. Returns the lemonade in Feedr's own shape.
     """
-    lemonade = fake_feedr.add_menu_item("drinks", LEMONADE, 150)
+    lemonade = fake_feedr.add_menu_item("drink", LEMONADE, 150)
     fuelr("propose")
     fuelr("approve")
     return lemonade
@@ -1306,7 +1305,7 @@ def test_approve_keeps_the_ordered_main_when_a_main_that_uses_more_credit_comes_
 ):
     beef_item = beef(fake_feedr)
     beef_item["quantityRemaining"] = 0
-    fake_feedr.add_menu_item("drinks", LEMONADE, 150)
+    fake_feedr.add_menu_item("drink", LEMONADE, 150)
     fuelr("propose")
     fuelr("approve")
     beef_item["quantityRemaining"] = 120
