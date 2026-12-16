@@ -14,8 +14,9 @@ from datetime import date, datetime
 from functools import partial
 
 import httpx
+import keyring.errors
 
-from fuelr import feedr, llm, picker, store
+from fuelr import feedr, llm, order_checks, picker, profile_requests, store
 from fuelr.goals import GOAL_AIMS, GOAL_NUTRIENTS, Goal
 from fuelr.menus import MenuChecks, MenuPreferences
 from fuelr.nutrition import Nutrition
@@ -382,6 +383,38 @@ class ProfileChanged(Exception):
 
 
 @dataclass(frozen=True)
+class FeedrProfile:
+    """The account and both sets of settings the user saw on Feedr."""
+
+    user_id: str
+    allergens: frozenset[str]
+    required_dietary_labels: frozenset[str]
+
+    @classmethod
+    def from_user(cls, user: feedr.CanteenUser) -> FeedrProfile:
+        return cls(user.user_id, user.allergens, user.required_dietary_labels)
+
+    def preview(self, request: profile_requests.Request) -> FeedrProfile:
+        """Applies only the named settings to the profile read from Feedr."""
+        return replace(
+            self,
+            allergens=(self.allergens | request.add_allergens)
+            - request.remove_allergens,
+            required_dietary_labels=(self.required_dietary_labels | request.add_labels)
+            - request.remove_labels,
+        )
+
+
+@dataclass(frozen=True)
+class FeedrProfileUpdate:
+    """The checks after a verified update. None means the recalculation failed."""
+
+    recalculated: int | None
+    changed_lunches: list[picker.LunchProposal]
+    order_warnings: list[order_checks.OrderWarning]
+
+
+@dataclass(frozen=True)
 class MessageReply:
     """The reply to each part of a message.
 
@@ -395,6 +428,8 @@ class MessageReply:
     profile: store.Profile | None = None
     profile_change: ProfileChange | None = None
     use_feedr_profile: bool = False
+    feedr_request: profile_requests.Request | None = None
+    feedr_profile: FeedrProfile | None = None
 
 
 @dataclass(frozen=True)
@@ -1727,6 +1762,16 @@ def respond_to_message(
     saved, and the lunch is made again with them, also for a message that asks
     only a question.
     """
+    # Resolve explicit requests about Feedr settings locally. Neither the
+    # message nor the settings from Feedr belong in a model request.
+    if answers is None and (request := profile_requests.parse_request(message)):
+        if request.action in ("list", "clarify"):
+            return MessageReply(feedr_request=request)
+        with feedr.client() as http:
+            user = feedr.canteen_user(http, _renew_saved_session(http))
+        return MessageReply(
+            feedr_request=request, feedr_profile=FeedrProfile.from_user(user)
+        )
     openai_api_key = _load_openai_api_key()
     with feedr.client() as http:
         session = _renew_saved_session(http)
@@ -1875,6 +1920,134 @@ def _check_menus(
     return checks, checked
 
 
+def save_feedr_profile_change(
+    before: FeedrProfile, after: FeedrProfile
+) -> FeedrProfileUpdate:
+    """Saves one group of Feedr settings after the user's confirmation.
+
+    Feedr accepts a complete set of flags for each group. Read them again
+    before writing so a change on Feedr while the user was deciding does
+    not clear another setting. Never retry an uncertain write.
+    """
+    change_allergens = after.allergens != before.allergens
+    change_diet = after.required_dietary_labels != before.required_dietary_labels
+    if before.user_id != after.user_id or change_allergens == change_diet:
+        raise ValueError("Expected one changed group for the same Feedr account.")
+    with feedr.client() as http:
+        session = _renew_saved_session(http)
+        if FeedrProfile.from_user(feedr.canteen_user(http, session)) != before:
+            raise feedr.FeedrError(
+                "Your Feedr account or settings changed. Nothing was saved. "
+                "Ask again to review your current settings."
+            )
+        try:
+            if change_allergens:
+                feedr.update_user_allergens(
+                    http, session, before.user_id, after.allergens
+                )
+            else:
+                feedr.update_user_dietary_preferences(
+                    http, session, before.user_id, after.required_dietary_labels
+                )
+        except feedr.FeedrError, httpx.HTTPError:
+            # A response can be lost after Feedr has saved the change. The
+            # fresh read below can still confirm what is on the account.
+            pass
+        try:
+            user = feedr.canteen_user(http, session)
+        except (feedr.FeedrError, httpx.HTTPError) as error:
+            raise feedr.FeedrError(
+                "fuelr could not confirm the update. Check your settings and "
+                "orders on Feedr before trying again."
+            ) from error
+        if FeedrProfile.from_user(user) != after:
+            raise feedr.FeedrError(
+                "Your Feedr settings do not match the requested change. "
+                "Check your profile and orders on Feedr."
+            )
+
+        # The setting is already saved on Feedr. Report the two checks
+        # separately so a failed menu refresh cannot hide an order warning.
+        warnings = order_checks.check_orders(http, session, user)
+        try:
+            recalculated, changed = _recalculate_pending_lunches(http, session, user)
+        except (
+            feedr.FeedrError,
+            httpx.HTTPError,
+            keyring.errors.KeyringError,
+            llm.LLMError,
+            sqlite3.Error,
+            ProfileChanged,
+        ):
+            recalculated, changed = None, []
+        return FeedrProfileUpdate(recalculated, changed, warnings)
+
+
+def _pending_lunches(
+    saved: list[store.SavedLunchProposal],
+) -> dict[str, store.SavedLunchProposal]:
+    """Finds proposals without an order, leaving skipped days alone."""
+    return {
+        lunch.feedr_date: lunch
+        for lunch in saved
+        if lunch.status is store.LunchProposalStatus.PROPOSED
+        and not lunch.order_item_ids
+        and not lunch.ordered_by_user
+        and not lunch.overrides.no_lunch
+    }
+
+
+def _recalculate_pending_lunches(
+    http: httpx.Client, session: feedr.Session, user: feedr.CanteenUser
+) -> tuple[int, list[picker.LunchProposal]]:
+    """Picks again from every eligible item after adding or removing a restriction."""
+    with closing(store.connect()) as db:
+        previous = store.load_lunch_proposals(db, user.user_id)
+        pending = _pending_lunches(previous)
+        menus = []
+        for day in user.lunch_days:
+            if day.date not in pending or day.has_order or not day.menu_is_published:
+                continue
+            menu = feedr.day_menu(http, session, day)
+            if menu is not None and menu.orders_are_open and not menu.ordered_items:
+                menus.append(menu)
+        if not menus:
+            return 0, []
+        checks, menus = _check_menus(
+            http, session, db, user.user_id, _load_openai_api_key(), menus
+        )
+        refreshed = []
+        changed = []
+        for menu in menus:
+            saved = pending[menu.lunch_day.date]
+            # Pick from the whole menu again. On an edited day, choose
+            # fuelr's main around the sides and drinks the edit kept. Keep
+            # a main the user chose explicitly whenever the main still fits.
+            overrides = replace(
+                saved.overrides,
+                included_items=tuple(
+                    item
+                    for item in saved.overrides.included_items
+                    if not item.picked_by_fuelr
+                    or item.category is not feedr.ItemCategory.MAIN
+                ),
+            )
+            lunch = checks.propose_lunch(
+                http, session, menu, user, overrides, [], [], False
+            )
+            # Only the picks change. A side kept by the last edit can
+            # come back when the user removes the restriction.
+            lunch = replace(lunch, overrides=saved.overrides)
+            refreshed.append(lunch)
+            if _proposal_change(saved.picks, lunch):
+                changed.append(lunch)
+        if not store.save_refreshed_lunches(
+            db, user.user_id, checks.preferences.profile, previous, refreshed
+        ):
+            raise ProfileChanged
+        return len(refreshed), changed
+
+
 def save_profile_change(change: ProfileChange) -> list[picker.LunchProposal]:
     """Saves the confirmed profile and returns the lunches that changed.
 
@@ -1884,14 +2057,7 @@ def save_profile_change(change: ProfileChange) -> list[picker.LunchProposal]:
     """
     with closing(store.connect()) as db:
         previous = store.load_lunch_proposals(db, change.user_id)
-        pending = {
-            lunch.feedr_date: lunch
-            for lunch in previous
-            if lunch.status is store.LunchProposalStatus.PROPOSED
-            and not lunch.order_item_ids
-            and not lunch.ordered_by_user
-            and not lunch.overrides.no_lunch
-        }
+        pending = _pending_lunches(previous)
         if not pending:
             if not store.save_profile(db, change.user_id, change.before, change.after):
                 raise ProfileChanged

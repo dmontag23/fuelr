@@ -3273,8 +3273,8 @@ def test_a_failed_check_of_the_second_menu_leaves_the_profile_and_both_lunches_a
     assert saved_lunches(db_path) == before
 
 
-def test_ask_leaves_allergies_intolerances_and_dietary_preferences_to_feedr(
-    fuelr, fake_openai, db_path, type_into_terminal
+def test_the_model_cannot_turn_a_restriction_into_a_profile_update(
+    fuelr, fake_openai, fake_feedr, db_path, type_into_terminal
 ):
     # Even if the model also suggests saving peanuts, the allergy belongs in
     # Feedr. There must be no question to which a yes would save it.
@@ -3285,12 +3285,11 @@ def test_ask_leaves_allergies_intolerances_and_dietary_preferences_to_feedr(
     }
     type_into_terminal("y\n")
 
-    assert fuelr("ask", "I'm allergic to peanuts") == (
-        0,
-        "Set allergies, intolerances, and dietary preferences in your Feedr profile. "
-        "Ask separately about foods or drinks you avoid.\n",
-        "",
-    )
+    code, out, err = fuelr("ask", "I have a medical restriction")
+    assert (code, err) == (0, "")
+    assert "Edit my Feedr profile" in out
+    assert not fake_feedr.sent("UpdateUserAllergens")
+    assert not fake_feedr.sent("UpdateUserDietaryPreferences")
     assert saved_profiles(db_path) == {}
 
 

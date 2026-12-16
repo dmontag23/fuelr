@@ -75,7 +75,7 @@ An OpenAI model checks the foods, drinks, and sides and estimates missing figure
 
 When no main on a day's menu can be proposed, fuelr says why. fuelr saves the proposals and does not place any order.
 
-Later checks keep each lunch, including its option choices, while it still fits. A new main, a cheaper side, or a change to the menu order leaves the proposal alone. If something sells out or no longer fits, fuelr tries to replace it while keeping the rest of the lunch. You can change your goals or ask for a fresh pick with `fuelr ask "Go back to the original lunch on Thursday"`.
+Routine checks with `fuelr propose` and the daily job keep each lunch, including its option choices, while it still fits. A new main, a cheaper side, or a change to the menu order leaves the proposal alone. If something sells out or no longer fits, fuelr tries to replace it while keeping the rest of the lunch. You can change your goals or ask for a fresh pick with `fuelr ask "Go back to the original lunch on Thursday"`.
 
 For a day whose lunch fuelr has ordered, `fuelr propose` shows each item that you have since ordered for that day on Feedr's website, and `fuelr approve` asks whether to keep it.
 
@@ -101,11 +101,32 @@ For a goal on just one day, run `fuelr ask "Maximize protein on Thursday"` or `f
 
 When you change goals, fuelr can switch a main it picked and tells you what changed. On days where you edited the items, the new main must fit alongside the rest of the lunch. If you chose the main or explicitly asked to keep it, fuelr keeps it as long as it still passes the checks. For edits unrelated to goals, fuelr asks before switching to a better main, then offers any sides and drinks that fit.
 
-Set allergies, intolerances, and dietary preferences in Feedr. The food and drink checks in fuelr rely on the model's reading of the vendor's descriptions and can miss ingredients.
+### Feedr allergies and dietary preferences
+
+To view or edit the settings on your Feedr account, run
+
+```sh
+fuelr ask "Show my Feedr profile"
+fuelr ask "What dietary restrictions can I set?"
+fuelr ask "Edit my Feedr profile"
+```
+
+The editor lists the 14 allergens and five dietary preferences supported by Feedr. An `[x]` marks an active setting. Choose a number to preview switching that setting on or off. Press Enter to cancel. The editor keeps the name of the setting out of your shell history.
+
+You can also ask directly, for example `fuelr ask "I'm allergic to peanuts"`, `fuelr ask "Remove sesame from my Feedr allergies"`, `fuelr ask "I'm now vegetarian"`, or `fuelr ask "I'm no longer vegan"`. Ask about allergies and dietary preferences separately. Feedr has separate settings for peanuts and tree nuts. If you just say "nuts", fuelr asks you to choose.
+
+Check the proposed additions, removals, and remaining settings. Only `y` or `yes` at **Update your Feedr profile?** saves a change. fuelr reads the account again before saving, stops if it has changed, and verifies the result on Feedr.
+
+- **Open proposals** are recalculated whenever you add or remove a restriction through `fuelr ask`. fuelr considers newly eligible mains, options, sides, and drinks using your goals and credit. It respects your edits and skips days you asked to leave out. It reports how many lunches it recalculated and shows the ones that changed. If no main fits, fuelr clears the proposal and explains why.
+- **Placed orders** stay unchanged. fuelr flags conflicts and any items or options it cannot check, including orders placed on the website. Review these orders on Feedr. If a check fails after the update, the settings are already saved. Run `fuelr propose` to refresh pending lunches.
+
+The settings on Feedr are separate from your local food and drink preferences. For example, "I don't eat peanuts" changes your fuelr exclusions. It never sets a Feedr allergy. The model's reading of vendor descriptions can miss ingredients. The Feedr checks use the vendor's declarations for each item and option.
+
+### Menus and lunch changes
 
 After `fuelr propose`, run `fuelr ask "Show me the full menu for Thursday"` to compare the day's mains, sides, drinks, and options. The menu shows figures per serving and prices before options. It includes sold-out items and items outside your preferences. Viewing the menu leaves your proposal and order unchanged.
 
-To ask about a menu or change a lunch, name the day. You can include a profile change in the same message. Your change to the lunch still applies if you decline the profile change.
+To ask about a menu or change a lunch, name the day. You can include a local fuelr profile change in the same message. Your change to the lunch still applies if you decline the profile change. Send Feedr settings requests separately.
 
 - `fuelr ask "What other mains are there on Tuesday?"`
 - `fuelr ask "Swap the main for the beef on Tuesday"`
@@ -128,7 +149,7 @@ When a lunch that fuelr has ordered also has items that you ordered on Feedr's w
 
 For a day on which you ordered on Feedr's website, and fuelr did not place an order on that same day, the items that you ordered are that day's lunch. You can change that lunch like any other, for example `fuelr ask "Cancel my Coke on Thursday"`, `fuelr ask "Add a side on Thursday"`, or `fuelr ask "Swap my main for the beef on Thursday"`. fuelr keeps without asking each item that you order for that day on Feedr's website, and adds only what you ask for: no main, side, or drink of its own, even after you cancel your main.
 
-For `ask`, fuelr sends OpenAI your message, today's date, and the lunch dates you can ask about. For the full menu, fuelr runs any missing menu checks and prints the figures itself. For other questions and changes about a lunch, it also sends the day's menu, credit, lunch, earlier changes, the relevant options, and your saved fuelr profile. fuelr never sends OpenAI the allergies or dietary preferences it reads from Feedr.
+fuelr handles the editor and recognised Feedr settings requests locally. Other `ask` messages, including unrecognised phrasing, can go to OpenAI with today's date and the lunch dates you can ask about. Use the editor to keep sensitive details out of your message. For the full menu, fuelr runs any missing menu checks and prints the figures itself. For other questions and changes about a lunch, it also sends the day's menu, credit, lunch, earlier changes, the relevant options, and your saved fuelr profile. fuelr never sends OpenAI the allergies or dietary preferences it reads from Feedr.
 
 ```sh
 fuelr approve

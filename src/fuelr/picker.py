@@ -1704,7 +1704,7 @@ def _fits_feedr_profile(choice: feedr.OptionChoice, user: feedr.CanteenUser) -> 
     """
     return (
         user.required_dietary_labels <= choice.dietary_labels
-        and _find_reason_about_allergens(choice.allergens, user) is None
+        and find_reason_about_allergens(choice.allergens, user) is None
     )
 
 
@@ -1770,7 +1770,7 @@ def _find_reason_about_profile(
     item: feedr.MenuItem | feedr.OptionChoice, user: feedr.CanteenUser
 ) -> ReasonItemIsLeftOut | None:
     """Checks the user's allergens before the foods and drinks the user avoids."""
-    reason = _find_reason_about_allergens(item.allergens, user)
+    reason = find_reason_about_allergens(item.allergens, user)
     if reason is not None:
         return reason
     if item.excluded_by_profile:
@@ -1778,7 +1778,7 @@ def _find_reason_about_profile(
     return None
 
 
-def _find_reason_about_allergens(
+def find_reason_about_allergens(
     allergens: frozenset[str] | None, user: feedr.CanteenUser
 ) -> ReasonItemIsLeftOut | None:
     """Finds why the allergens of an item or of an option choice keep the item

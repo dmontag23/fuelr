@@ -48,6 +48,11 @@ class FakeFeedr:
         # The responses to the GraphQL operations `Me` and `LunchDays`.
         self.me = (200, fixture("feedr_me"))
         self.lunch_days = (200, fixture("feedr_lunch_days"))
+        # By default each profile change updates the flags that the next
+        # request for `LunchDays` reads. A test can give a different response
+        # for a change that Feedr did not save.
+        self.update_user_allergens: tuple[int, dict | str] | None = None
+        self.update_user_dietary_preferences: tuple[int, dict | str] | None = None
         # The responses to the GraphQL operation `Menu`, by the day that the
         # request names. The menu in the fixtures has three mains, no sides, and
         # no drinks.
@@ -130,6 +135,23 @@ class FakeFeedr:
                         )
                     except KeyError, TypeError:
                         continue
+            elif sent["operationName"] == "UpdateUserAllergens":
+                if self.update_user_allergens is not None:
+                    status, body = self.update_user_allergens
+                else:
+                    flags = sent["variables"]["input"]
+                    self.user["allergens"] = flags
+                    status, body = 200, {"data": {"updateUserAllergens": flags}}
+            elif sent["operationName"] == "UpdateUserDietaryPreferences":
+                if self.update_user_dietary_preferences is not None:
+                    status, body = self.update_user_dietary_preferences
+                else:
+                    flags = sent["variables"]["input"]
+                    self.user["dietaryPreferences"] = flags
+                    status, body = (
+                        200,
+                        {"data": {"updateUserDietaryPreferences": flags}},
+                    )
             elif sent["operationName"] == "Menu":
                 status, body = self.menus[day]
                 # A test can give the day an error or no menu, so the ordered

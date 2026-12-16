@@ -14,7 +14,7 @@ from datetime import date
 import httpx
 import keyring.errors
 
-from fuelr import core, feedr, llm, picker, store
+from fuelr import core, feedr, llm, picker, profile_requests, store
 from fuelr.goals import Goal
 from fuelr.nutrition import Nutrition
 
@@ -48,6 +48,7 @@ def main(argv: list[str] | None = None) -> int:
         help=(
             'your message, for example "swap the main for the beef on Tuesday", '
             '"show the full menu for Thursday", "show my profile", '
+            '"edit my Feedr profile", '
             '"I don\'t eat pork", "maximize protein on Friday", '
             'or "I aim for 150 g of protein a day"'
         ),
@@ -177,16 +178,16 @@ def ask(message: list[str]) -> None:
     # separate arguments, e.g. `fuelr ask no drink on Tuesday`.
     text = " ".join(message)
     reply = core.respond_to_message(text)
+    if reply.feedr_request is not None:
+        _answer_feedr_request(reply.feedr_request, reply.feedr_profile)
+        return
     # A change to one lunch takes effect even when the user decides against
     # saving a change to the profile in the same message.
     _show_reply_about_day(text, reply.day_reply)
 
     parts = []
     if reply.use_feedr_profile:
-        parts.append(
-            "Set allergies, intolerances, and dietary preferences in your "
-            "Feedr profile. Ask separately about foods or drinks you avoid."
-        )
+        parts.append(_CLARIFY_FEEDR_SETTINGS)
     if reply.profile is not None:
         parts.append(_describe_profile("Your saved fuelr profile", reply.profile))
     change = reply.profile_change
@@ -216,6 +217,144 @@ def ask(message: list[str]) -> None:
                 print(_describe_lunch_proposal(proposal))
         else:
             print("Profile not saved.")
+
+
+_CLARIFY_FEEDR_SETTINGS = (
+    "Which Feedr setting do you mean? "
+    'Run `fuelr ask "Edit my Feedr profile"` to choose an exact setting. '
+    "No Feedr settings changed."
+)
+
+_ALLERGY_NAMES = {
+    key: label.capitalize() for key, label in feedr.ALLERGEN_NAMES_IN_WEB_APP.items()
+}
+_DIETARY_NAMES = feedr.DIETARY_NAMES_IN_WEB_APP
+
+
+def _name_settings(names: dict[str, str], selected: frozenset[str]) -> str:
+    return ", ".join(name for key, name in names.items() if key in selected) or "None"
+
+
+def _choose_feedr_setting(
+    profile: core.FeedrProfile,
+) -> profile_requests.Request | None:
+    """Lets the user choose a setting without typing it into the shell."""
+    if not sys.stdin.isatty():
+        print("Run this command in a terminal to edit your Feedr profile.")
+        return None
+    choices = {}
+    for title, names, selected in (
+        ("Allergies", _ALLERGY_NAMES, profile.allergens),
+        ("Dietary preferences", _DIETARY_NAMES, profile.required_dietary_labels),
+    ):
+        print(_style_text(title, _BOLD))
+        for key, name in names.items():
+            number = len(choices) + 1
+            choices[str(number)] = key
+            mark = "x" if key in selected else " "
+            print(f"  {number:2}  [{mark}] {name}")
+    try:
+        answer = input("Choose one number to switch on or off, or Enter to cancel. ")
+    except EOFError:
+        print()
+        return None
+    key = choices.get(answer.strip())
+    if key is None:
+        if answer.strip():
+            print("Choose a single number from the list.")
+        return None
+    setting = frozenset({key})
+    if key in _ALLERGY_NAMES:
+        if key in profile.allergens:
+            return profile_requests.Request("change", remove_allergens=setting)
+        return profile_requests.Request("change", add_allergens=setting)
+    if key in profile.required_dietary_labels:
+        return profile_requests.Request("change", remove_labels=setting)
+    return profile_requests.Request("change", add_labels=setting)
+
+
+def _answer_feedr_request(
+    request: profile_requests.Request, profile: core.FeedrProfile | None
+) -> None:
+    """Shows the current Feedr settings or asks before changing one group."""
+    if request.action == "list":
+        print(_style_text("Feedr allergies", _BOLD))
+        print("  " + ", ".join(_ALLERGY_NAMES.values()))
+        print(_style_text("Feedr dietary preferences", _BOLD))
+        print("  " + ", ".join(_DIETARY_NAMES.values()))
+        print('Run `fuelr ask "Edit my Feedr profile"` to choose a setting.')
+        return
+    if profile is None:
+        print(_CLARIFY_FEEDR_SETTINGS)
+        return
+    if request.action == "edit":
+        choice = _choose_feedr_setting(profile)
+        if choice is None:
+            print("Feedr profile unchanged.")
+            return
+        request = choice
+    after = profile.preview(request)
+    if after == profile:
+        print(_style_text("Your Feedr profile", _BOLD))
+        print(f"  Allergies: {_name_settings(_ALLERGY_NAMES, profile.allergens)}")
+        labels = _name_settings(_DIETARY_NAMES, profile.required_dietary_labels)
+        print(f"  Dietary preferences: {labels}")
+        if request.action == "change":
+            print("Your settings already match. Nothing changed.")
+        return
+
+    if profile.allergens != after.allergens:
+        title = "Feedr allergies"
+        names = _ALLERGY_NAMES
+        old, new = profile.allergens, after.allergens
+    else:
+        title = "Feedr dietary preferences"
+        names = _DIETARY_NAMES
+        old, new = profile.required_dietary_labels, after.required_dietary_labels
+    print(_style_text(title, _BOLD))
+    for key, name in names.items():
+        if key in new - old:
+            print(f"  + {name}")
+        elif key in old - new:
+            print(_style_text(f"  - {name} (remove)", _YELLOW))
+        elif key in old:
+            print(f"    {name} (unchanged)")
+    print(f"  After saving: {_name_settings(names, new)}")
+    print("fuelr will recalculate open proposals and leave placed orders unchanged.")
+    if not _ask_for_confirmation("Update your Feedr profile?"):
+        print("Feedr profile unchanged.")
+        return
+    result = core.save_feedr_profile_change(profile, after)
+    print("Feedr profile updated and verified.")
+    if result.order_warnings:
+        print(_style_text("Review these orders on Feedr. No orders changed.", _YELLOW))
+        for warning in result.order_warnings:
+            day = _name_day(warning.day) if warning.day else "Upcoming order"
+            item = f" · {warning.item_name}" if warning.item_name else ""
+            print(f"  {day}{item}  {warning.reason}")
+    if result.recalculated:
+        noun = "lunch" if result.recalculated == 1 else "lunches"
+        print(
+            f"Recalculated {result.recalculated} proposed {noun}. "
+            f"{len(result.changed_lunches)} changed."
+        )
+    elif result.recalculated == 0:
+        print("No open proposals to recalculate.")
+    for proposal in result.changed_lunches:
+        print()
+        print(_describe_lunch_proposal(proposal))
+    failures = []
+    if any(warning.request_failed for warning in result.order_warnings):
+        failures.append(
+            "fuelr could not check all placed orders. Review them on Feedr."
+        )
+    if result.recalculated is None:
+        failures.append(
+            "fuelr could not refresh your proposals. Run `fuelr propose` "
+            "before approving any lunches."
+        )
+    if failures:
+        raise feedr.FeedrError(" ".join(failures))
 
 
 def _describe_profile(heading: str, profile: store.Profile) -> str:
@@ -1349,14 +1488,10 @@ def _name_items(required_dietary_labels: frozenset[str], noun: str) -> str:
     """Names the items that have the dietary labels, e.g. "Kosher mains"."""
     # The names are the names that Feedr's profile page gives to the dietary
     # preferences.
-    names = {
-        "vegan": "Vegan",
-        "vegetarian": "Vegetarian",
-        "halal": "Halal",
-        "kosher": "Kosher",
-    }
     names_of_required_labels = [
-        name for label, name in names.items() if label in required_dietary_labels
+        name
+        for label, name in _DIETARY_NAMES.items()
+        if label in required_dietary_labels and label != "noRefinedSugar"
     ]
     if names_of_required_labels:
         noun = f"{_join_in_words(names_of_required_labels, 'and')} {noun}"

@@ -9,6 +9,7 @@ import json
 import math
 import time
 import urllib.parse
+from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import date, datetime
 from itertools import batched
@@ -68,6 +69,10 @@ DIETARY_PREFERENCE_LABELS = {
     "halal": "halal",
     "kosher": "kosher",
     "refinedSugar": "noRefinedSugar",
+}
+DIETARY_NAMES_IN_WEB_APP = {
+    label: "No added refined sugar" if label == "noRefinedSugar" else label.capitalize()
+    for label in DIETARY_PREFERENCE_LABELS.values()
 }
 
 _ME_QUERY = "query Me { me { id firstName account { name } } }"
@@ -642,23 +647,21 @@ def canteen_user(http: httpx.Client, session: Session) -> CanteenUser:
     """Reads the user's allergens, dietary preferences, office timezone, and
     upcoming lunch days.
     """
-    user = _call_graphql(http, session, "LunchDays", _LUNCH_DAYS_QUERY).get("me")
+    data = _call_graphql(http, session, "LunchDays", _LUNCH_DAYS_QUERY)
+    if not isinstance(data, dict):
+        raise _unreadable_response()
+    user = data.get("me")
     if user is None:
         raise SignInRequired("Feedr returned no user for this session")
     try:
+        preferences = _read_profile_flags(
+            user["dietaryPreferences"], DIETARY_PREFERENCE_LABELS
+        )
         return CanteenUser(
-            user_id=str(user["id"]),
-            # A response without the allergens or without the dietary
-            # preferences is treated as unreadable, and not as a user who has
-            # set none. `propose` uses the allergens and the dietary preferences
-            # to keep mains that the user cannot eat away from the user, so
-            # `propose` must not continue without the allergens and the dietary
-            # preferences.
-            allergens=frozenset(name for name in ALLERGENS if user["allergens"][name]),
+            user_id=_read_user_id(user["id"]),
+            allergens=_read_profile_flags(user["allergens"], ALLERGENS),
             required_dietary_labels=frozenset(
-                label
-                for preference, label in DIETARY_PREFERENCE_LABELS.items()
-                if user["dietaryPreferences"][preference]
+                DIETARY_PREFERENCE_LABELS[name] for name in preferences
             ),
             timezone=ZoneInfo(user["accountLocation"]["timezone"]),
             lunch_days=[
@@ -675,6 +678,92 @@ def canteen_user(http: httpx.Client, session: Session) -> CanteenUser:
         )
     except (KeyError, TypeError, ValueError) as error:
         raise _unreadable_response() from error
+
+
+def _read_user_id(value: object) -> str:
+    if not isinstance(value, str) or not value or value.strip() != value:
+        raise _unreadable_response()
+    return value
+
+
+def _read_profile_flags(values: object, names: Collection[str]) -> frozenset[str]:
+    """Reads all the flags before fuelr uses or changes any of them.
+
+    Feedr takes the whole set on each update. Reading a missing or null flag
+    as false could clear a saved allergy on a change to a different allergy.
+    """
+    if (
+        not isinstance(values, dict)
+        or values.keys() - {"__typename"} != set(names)
+        or any(not isinstance(values[name], bool) for name in names)
+    ):
+        raise _unreadable_response()
+    return frozenset(name for name in names if values[name])
+
+
+def update_user_allergens(
+    http: httpx.Client, session: Session, user_id: str, allergens: frozenset[str]
+) -> None:
+    """Sets the complete list of allergens that the user confirmed."""
+    if not allergens.issubset(ALLERGENS):
+        raise FeedrError("Feedr does not recognise one of those allergens.")
+    _update_profile_flags(
+        http,
+        session,
+        user_id,
+        "UpdateUserAllergens",
+        "updateUserAllergens",
+        {name: name in allergens for name in ALLERGENS},
+    )
+
+
+def update_user_dietary_preferences(
+    http: httpx.Client,
+    session: Session,
+    user_id: str,
+    required_dietary_labels: frozenset[str],
+) -> None:
+    """Sets the dietary preferences using Feedr's names for the profile flags."""
+    if not required_dietary_labels.issubset(DIETARY_PREFERENCE_LABELS.values()):
+        raise FeedrError("Feedr does not recognise one of those dietary preferences.")
+    _update_profile_flags(
+        http,
+        session,
+        user_id,
+        "UpdateUserDietaryPreferences",
+        "updateUserDietaryPreferences",
+        {
+            name: label in required_dietary_labels
+            for name, label in DIETARY_PREFERENCE_LABELS.items()
+        },
+    )
+
+
+def _update_profile_flags(
+    http: httpx.Client,
+    session: Session,
+    user_id: str,
+    operation: str,
+    field: str,
+    flags: dict[str, bool],
+) -> None:
+    """Sends just the requested group of settings and checks Feedr's answer."""
+    mutation = (
+        f"mutation {operation}($id: ID!, $input: {operation}Input!) {{ "
+        f"{field}(id: $id, input: $input) {{ {' '.join(flags)} }} }}"
+    )
+    data = _call_graphql(
+        http,
+        session,
+        operation,
+        mutation,
+        {"id": _read_user_id(user_id), "input": flags},
+    )
+    if not isinstance(data, dict):
+        raise _unreadable_response()
+    saved = _read_profile_flags(data.get(field), flags)
+    if saved != {name for name, enabled in flags.items() if enabled}:
+        raise FeedrError("Feedr returned different settings. Check your Feedr profile.")
 
 
 def day_menu(

@@ -393,6 +393,32 @@ def save_profile(
     return True
 
 
+def save_refreshed_lunches(
+    db: sqlite3.Connection,
+    user_id: str,
+    profile: Profile,
+    previous: list[SavedLunchProposal],
+    refreshed: list[picker.LunchProposal],
+) -> bool:
+    """Updates only the pending lunches checked after a change on Feedr.
+
+    A user can edit or approve a lunch while the menus are being checked.
+    Never overwrite that change or save the user's Feedr settings here.
+    """
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        if (
+            load_profile(db, user_id) != profile
+            or load_lunch_proposals(db, user_id) != previous
+        ):
+            return False
+        db.executemany(
+            _SAVE_LUNCH_PROPOSAL,
+            [_to_saved_lunch_proposal(user_id, lunch) for lunch in refreshed],
+        )
+    return True
+
+
 def save_lunch_proposals(
     db: sqlite3.Connection,
     user_id: str,
