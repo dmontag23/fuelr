@@ -321,6 +321,7 @@ class MenuChecks:
         ordered_by_user: bool,
         *,
         switch_for_goals: bool = False,
+        previous_picks: tuple[picker.IncludedItem, ...] = (),
     ) -> picker.LunchProposal:
         """Picks the lunch and adds up only the items that are in it."""
         by_id = {item.core_id: item for item in menu.items}
@@ -356,6 +357,7 @@ class MenuChecks:
             ordered_by_user,
             ranking,
             switch_for_goals=switch_for_goals,
+            previous_picks=previous_picks,
         )
         figures = nutrition.LunchNutrition(
             picks=tuple(self._figures_for_pick(pick) for pick in lunch.picks),

@@ -68,13 +68,17 @@ def test_goals_in_priority_order(fuelr, fake_feedr, fake_openai, goals, winner):
     assert fake_openai.requests == []
 
 
-def test_goals_that_tie_use_price_and_then_menu_order(fuelr, fake_feedr):
+@pytest.mark.parametrize(
+    ("chicken_price", "winner"), [(1195, "Slow-cooked beef"), (1495, "Roast chicken")]
+)
+def test_goals_that_tie_use_price_and_then_menu_order(
+    fuelr, fake_feedr, chicken_price, winner
+):
     set_goals(fake_feedr, Goal("fat_g", "minimize", None, 1))
     for item in fake_feedr.menu_items():
         fake_feedr.item_details[item["liveMenuItem"]["_id"]] = {"macros_fat": 0}
-    assert "Slow-cooked beef" in fuelr("propose")[1]
-    fake_feedr.menu_items()[0]["liveVariation"]["priceCustomerFacing"] = 1495
-    assert "Roast chicken" in fuelr("propose")[1]
+    fake_feedr.menu_items()[0]["liveVariation"]["priceCustomerFacing"] = chicken_price
+    assert winner in fuelr("propose")[1]
 
 
 def test_required_choices_are_counted_when_comparing_mains(

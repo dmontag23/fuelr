@@ -1952,7 +1952,12 @@ def test_the_first_fitting_option_is_used_and_the_main_needs_enough_choices(
     assert out == BEEF_WITH_VEGETABLES_ON_MONDAY
 
     group["minQty"] = 3
-    assert propose()[1] == CHICKEN_ON_MONDAY
+    assert propose()[1] == (
+        CHICKEN_ON_MONDAY
+        + "  Slow-cooked beef with mash has a required option with no choice "
+        "that fits your fuelr profile, so fuelr proposes Roast chicken with "
+        "rice and greens in its place.\n"
+    )
     assert len(fake_openai.requests) == 1
 
 
@@ -1974,12 +1979,12 @@ def test_only_the_preference_checks_change_with_the_user_or_profile(
     assert len(fake_openai.requests) == 1
 
     fake_feedr.user["id"] = first_user
-    set_profile(fake_feedr, store.Profile(foods_not_eaten=("olives",)))
-    fake_openai.excluded_names.clear()
+    set_profile(fake_feedr, store.Profile(foods_not_eaten=("chicken",)))
+    fake_openai.excluded_names = {"Roast chicken with rice and greens"}
     assert "~100 kcal" in propose()[1]
     first, second = fake_openai.sent("check menu")
     assert json.loads(first["input"])["foods_not_eaten"] == ["beef"]
-    assert json.loads(second["input"])["foods_not_eaten"] == ["olives"]
+    assert json.loads(second["input"])["foods_not_eaten"] == ["chicken"]
     assert all(
         fields["required"] == ["contains_food_not_eaten"]
         for fields in second["text"]["format"]["schema"]["properties"].values()

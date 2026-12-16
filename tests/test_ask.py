@@ -1901,14 +1901,10 @@ CHICKEN_AND_LOADED_FRIES_ON_MONDAY = "Mon 14 Dec · Example Kitchen\n" + lunch_t
 )
 # The lunch that `propose` proposes once the chicken has sold out. The beef
 # fits the credit, but not next to the loaded fries.
-SALAD_IN_PLACE_OF_CHICKEN_ON_MONDAY = (
-    "Mon 14 Dec · Example Kitchen\n"
-    + lunch_table(
-        ("  £8.95  Roast squash and lentil salad", ONE_ITEM),
-        ("  £4.00  Loaded fries", ONE_ITEM),
-        (" £12.95  Total · £18.00 credit", TWO_ITEMS),
-    )
-    + f"  {CHICKEN} is sold out, so fuelr proposes {SALAD} in its place.\n"
+SALAD_AND_LOADED_FRIES_ON_MONDAY = "Mon 14 Dec · Example Kitchen\n" + lunch_table(
+    ("  £8.95  Roast squash and lentil salad", ONE_ITEM),
+    ("  £4.00  Loaded fries", ONE_ITEM),
+    (" £12.95  Total · £18.00 credit", TWO_ITEMS),
 )
 
 
@@ -1932,9 +1928,15 @@ def test_fuelr_proposes_a_main_that_fits_next_to_the_sides_in_place_of_a_sold_ou
 
     code, out, _ = fuelr("propose")
 
-    assert (code, out) == (0, SALAD_IN_PLACE_OF_CHICKEN_ON_MONDAY)
-    # Each run says so while the chicken is sold out.
-    assert fuelr("propose")[1] == SALAD_IN_PLACE_OF_CHICKEN_ON_MONDAY
+    assert (code, out) == (
+        0,
+        SALAD_AND_LOADED_FRIES_ON_MONDAY
+        + f"  {CHICKEN} is sold out, so fuelr proposes {SALAD} in its place.\n",
+    )
+    # A later menu addition does not displace the replacement or cause
+    # the same switch to be announced twice.
+    fake_feedr.add_menu_item("main", "Salmon", 1395)
+    assert fuelr("propose")[1] == SALAD_AND_LOADED_FRIES_ON_MONDAY
 
 
 def test_propose_reads_the_option_groups_of_an_item_once(
@@ -1958,7 +1960,7 @@ def test_propose_reads_the_option_groups_of_an_item_once(
     assert len(fake_feedr.sent("OptionGroups")) == 1
 
 
-def test_the_main_comes_back_when_the_main_is_back_in_stock(
+def test_the_replacement_stays_when_fuelrs_original_main_is_back_in_stock(
     fuelr, fake_feedr, fake_openai
 ):
     chicken, _ = keep_chicken_and_loaded_fries(fuelr, fake_feedr, fake_openai)
@@ -1968,7 +1970,7 @@ def test_the_main_comes_back_when_the_main_is_back_in_stock(
 
     code, out, _ = fuelr("propose")
 
-    assert (code, out) == (0, CHICKEN_AND_LOADED_FRIES_ON_MONDAY)
+    assert (code, out) == (0, SALAD_AND_LOADED_FRIES_ON_MONDAY)
 
 
 def test_a_change_keeps_the_main_that_fuelr_proposed_in_place_of_a_sold_out_main(

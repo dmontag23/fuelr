@@ -528,6 +528,26 @@ class NoLunchProposalForDay(Exception):
         self.day_of_month = day_of_month
 
 
+@dataclass(frozen=True)
+class ProposalChange:
+    """The items of a new or changed proposal for the daily notification.
+
+    A new day has no previous proposal. An empty tuple means that the picker
+    could not propose a lunch.
+    """
+
+    day: date
+    before: tuple[str, ...] | None
+    after: tuple[str, ...]
+
+
+def daily_proposals() -> list[ProposalChange]:
+    """Checks the same menus as `propose` and reports changes saved by this run."""
+    with store.lunch_session(daily=True):
+        _, changes = _propose_lunches()
+    return changes
+
+
 def propose_lunches() -> list[picker.LunchProposal | ItemsNotOrderedByFuelr]:
     """Proposes a lunch for each lunch day that is open and has no order yet.
 
@@ -541,6 +561,13 @@ def propose_lunches() -> list[picker.LunchProposal | ItemsNotOrderedByFuelr]:
     proposal and leaves the lunch as it is, because `propose` cannot ask the
     user whether to keep the items.
     """
+    proposals, _ = _propose_lunches()
+    return proposals
+
+
+def _propose_lunches() -> tuple[
+    list[picker.LunchProposal | ItemsNotOrderedByFuelr], list[ProposalChange]
+]:
     # Read the OpenAI API key before anything else, so that a missing key is
     # reported at once. Otherwise a missing key would be reported only when a
     # menu needs a judgement or an estimate, which can first happen
@@ -670,25 +697,37 @@ def propose_lunches() -> list[picker.LunchProposal | ItemsNotOrderedByFuelr]:
             # lunch of the day through `ask`, so that a change stays when
             # `propose` runs again.
             lunch_proposals = []
+            changes = []
             for menu in menus:
                 order_of_day = orders_of_days_by_feedr_date.get(
                     menu.lunch_day.date, _NO_ORDER_OF_DAY
                 )
-                saved_lunch_proposal = saved_lunch_proposals.get(menu.lunch_day.date)
-                lunch_proposals.append(
-                    checks.propose_lunch(
-                        http,
-                        session,
-                        menu,
-                        user,
-                        picker.LunchOverrides()
-                        if saved_lunch_proposal is None
-                        else saved_lunch_proposal.overrides,
-                        order_of_day.items_kept_by_user,
-                        order_of_day.items_user_asked_to_cancel,
-                        order_of_day.ordered_by_user,
-                    )
+                saved = saved_lunch_proposals.get(menu.lunch_day.date)
+                overrides = saved.overrides if saved else picker.LunchOverrides()
+                previous = None
+                previous_picks = ()
+                if saved and saved.status is store.LunchProposalStatus.PROPOSED:
+                    previous = saved.picks
+                    # Recheck the last picks without recording any automatic
+                    # choice as a new request by the user.
+                    if previous:
+                        previous_picks = _keep_lunch(
+                            overrides, previous, keep_free_choices=True
+                        ).included_items
+                lunch = checks.propose_lunch(
+                    http,
+                    session,
+                    menu,
+                    user,
+                    overrides,
+                    order_of_day.items_kept_by_user,
+                    order_of_day.items_user_asked_to_cancel,
+                    order_of_day.ordered_by_user,
+                    previous_picks=previous_picks,
                 )
+                lunch_proposals.append(lunch)
+                if change := _proposal_change(previous, lunch):
+                    changes.append(change)
             store.save_lunch_proposals(
                 db,
                 user.user_id,
@@ -699,13 +738,51 @@ def propose_lunches() -> list[picker.LunchProposal | ItemsNotOrderedByFuelr]:
         lunch_proposal.lunch_day.date: lunch_proposal
         for lunch_proposal in lunch_proposals
     }
-    return [
+    proposals = [
         lunch_proposals_by_feedr_date.get(lunch_day.date)
         or items_without_answer_by_feedr_date[lunch_day.date]
         for lunch_day in user.lunch_days
         if lunch_day.date in lunch_proposals_by_feedr_date
         or lunch_day.date in items_without_answer_by_feedr_date
     ]
+    return proposals, changes
+
+
+def _proposal_change(
+    previous: list[store.SavedPick] | None, lunch: picker.LunchProposal
+) -> ProposalChange | None:
+    """Ignores changes to prices, nutrition, and the order of the picks."""
+    if lunch.overrides.no_lunch:
+        return None
+    picks = [store.SavedPick.from_order_item(pick) for pick in lunch.picks]
+    if previous is not None and Counter(map(_proposal_item_key, previous)) == Counter(
+        map(_proposal_item_key, picks)
+    ):
+        return None
+    return ProposalChange(
+        lunch.day,
+        None if previous is None else tuple(map(_name_pick, previous)),
+        tuple(map(_name_pick, picks)),
+    )
+
+
+def _proposal_item_key(
+    pick: store.SavedPick,
+) -> tuple[str, int, tuple[tuple[str, str, str], ...]]:
+    # Both proposals have the ids of the choices. Two choices can have
+    # the same name in different groups.
+    choices = sorted(
+        (choice.group_id, choice.choice_id, choice.name)
+        for choice in pick.option_choices
+    )
+    return pick.core_id, pick.quantity, tuple(choices)
+
+
+def _name_pick(pick: store.SavedPick) -> str:
+    name = pick.name if pick.quantity == 1 else f"{pick.quantity} × {pick.name}"
+    if pick.option_choices:
+        name += f" ({', '.join(choice.name for choice in pick.option_choices)})"
+    return name
 
 
 def approve_lunch_proposals(
@@ -3031,7 +3108,10 @@ def _chosen_option_groups(
 
 
 def _keep_lunch(
-    overrides: picker.LunchOverrides, lunch: list[store.SavedPick]
+    overrides: picker.LunchOverrides,
+    lunch: list[store.SavedPick],
+    *,
+    keep_free_choices: bool = False,
 ) -> picker.LunchOverrides:
     """Keeps the items of a lunch in the changes of the day, so that the lunch
     stays as the user saw the lunch.
@@ -3065,13 +3145,18 @@ def _keep_lunch(
         # Keep a paid choice that fuelr picked. Otherwise a request to leave
         # out the drink could also remove the extra chicken the user saw
         # with the main. A group the user chose takes precedence.
-        paid_groups = {
-            choice.group_id for choice in pick.option_choices if choice.price_pence
+        # On a menu refresh, keep free choices too, e.g. the rice when
+        # the vendor changes the order of the bases. These choices belong
+        # only to this proposal, so a new goal can still change the base.
+        groups_to_keep = {
+            choice.group_id
+            for choice in pick.option_choices
+            if keep_free_choices or choice.price_pence
         }
-        if paid_groups:
+        if groups_to_keep:
             kept = {group.group_id: group for group in item.option_groups}
             for group in _chosen_option_groups(pick.option_choices):
-                if group.group_id in paid_groups:
+                if group.group_id in groups_to_keep:
                     kept.setdefault(group.group_id, group)
             item = replace(item, option_groups=tuple(kept.values()))
         items_of_lunch.append(item)
@@ -3105,11 +3190,15 @@ def _load_openai_api_key() -> str:
     return openai_api_key
 
 
+class NotSignedIn(feedr.FeedrError):
+    """The Keychain has no saved Feedr session."""
+
+
 def _renew_saved_session(http: httpx.Client) -> feedr.Session:
     """Renews the Feedr session with the saved refresh token."""
     refresh_token = store.load_refresh_token()
     if refresh_token is None:
-        raise feedr.FeedrError("You are not signed in to Feedr. Run `fuelr login`.")
+        raise NotSignedIn("You are not signed in to Feedr. Run `fuelr login`.")
     session = feedr.renew_session(http, refresh_token)
     # Cognito can replace the refresh token when Cognito renews a session.
     # Cognito then stops accepting the replaced refresh token, so save the

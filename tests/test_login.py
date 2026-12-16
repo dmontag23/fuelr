@@ -14,7 +14,7 @@ SAVED_TOKEN = ("fuelr", "feedr-refresh-token")
 
 
 @pytest.fixture
-def login(monkeypatch, capsys, fake_feedr, keychain):
+def login(monkeypatch, capsys, fake_feedr, keychain, db_path):
     """Runs `fuelr login` with typed-in credentials.
 
     Returns (exit code, stdout, stderr).

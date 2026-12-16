@@ -71,7 +71,15 @@ def main(argv: list[str] | None = None) -> int:
     del arguments["command"]
     run = arguments.pop("run")
     try:
-        run(**arguments)
+        with store.lunch_session():
+            run(**arguments)
+    except store.DailyCheckInProgress:
+        print(
+            "The daily check is updating your lunches. "
+            "Run `fuelr propose` in a minute to review them.",
+            file=sys.stderr,
+        )
+        return 1
     except core.NoLunchProposalForDay as error:
         print(
             "fuelr has no lunch proposal to approve for day "

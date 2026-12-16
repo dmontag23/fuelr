@@ -16,6 +16,33 @@ uvx keyring set fuelr openai-api-key
 
 The last command asks for an OpenAI API key and saves the key in the macOS Keychain. To replace the key, run the last command again.
 
+### Daily check on macOS
+
+After signing in with `fuelr login`, you can have fuelr check Feedr each day at **9:00 am local time**. Run this once from the Mac account that uses fuelr.
+
+```sh
+"$(uv tool dir)/fuelr/bin/python" -m fuelr.schedule install
+```
+
+This installs a launchd job for your account. To set a different time, repeat the command with `--time 08:30`. The job uses the Python installation that ran the command. Run the installer again if you move or replace that installation.
+
+The check proposes lunches as new days open, including when a week appears one day at a time. It checks existing proposals against the latest menus, credit, and preferences. A macOS notification tells you about new days, replacements, or a failed check. Unchanged lunches stay quiet. Allow notifications if macOS asks. If a notification fails, fuelr keeps the new proposals and does not repeat the alert on an unchanged run.
+
+Run `fuelr propose` to review, and use `fuelr ask` for changes. **Only `fuelr approve` places or cancels orders.** The daily check waits for commands in progress. If a command starts during the check, fuelr asks you to review the lunches once the check finishes.
+
+To run the job now and inspect its status, use
+
+```sh
+launchctl kickstart "gui/$(id -u)/com.github.dmontag23.fuelr.daily"
+launchctl print "gui/$(id -u)/com.github.dmontag23.fuelr.daily"
+```
+
+Once the job finishes, look for `last exit code = 0`. If the check failed, run `fuelr propose` in a terminal to see the error. To remove the daily job, run
+
+```sh
+"$(uv tool dir)/fuelr/bin/python" -m fuelr.schedule uninstall
+```
+
 ## Use
 
 ```sh
@@ -47,6 +74,8 @@ Feedr supplied the unmarked figures. A `~` means fuelr estimated that figure or 
 An OpenAI model checks the foods, drinks, and sides and estimates missing figures. For those checks, fuelr sends the model the relevant item names, categories, descriptions, ingredients, available nutrition figures, option names, and your saved lists of foods and drinks. It reuses the results on later menus.
 
 When no main on a day's menu can be proposed, fuelr says why. fuelr saves the proposals and does not place any order.
+
+Later checks keep each lunch, including its option choices, while it still fits. A new main, a cheaper side, or a change to the menu order leaves the proposal alone. If something sells out or no longer fits, fuelr tries to replace it while keeping the rest of the lunch. You can change your goals or ask for a fresh pick with `fuelr ask "Go back to the original lunch on Thursday"`.
 
 For a day whose lunch fuelr has ordered, `fuelr propose` shows each item that you have since ordered for that day on Feedr's website, and `fuelr approve` asks whether to keep it.
 
@@ -89,7 +118,7 @@ To ask about a menu or change a lunch, name the day. You can include a profile c
 
 fuelr keeps each change for its day, so `fuelr propose` makes that day's lunch with the change again. A change keeps the rest of the lunch as you saw it, the main included, and fuelr adds nothing that you don't ask for. When a change leaves credit, `fuelr ask` lists the sides and drinks that fit it and asks whether to add them. `fuelr propose` lists them too, and fuelr adds them if you ask. An item or an option that you ask for still has to pass the checks of your Feedr profile and fit the credit that the rest of the lunch leaves, and fuelr says why when it does not. To make room, say what the item replaces, for example `fuelr ask "Another drink instead of the slaw on Wednesday"`.
 
-When an item of a changed lunch can no longer be ordered, for example because it has sold out, fuelr says so. fuelr proposes another main in place of the main, so that the lunch keeps a main, and another side or drink in place of a side or drink that fuelr picked. fuelr proposes nothing in place of a side or drink that you asked for. When the item can be ordered again before your next change to that day, the item comes back.
+When a main becomes unavailable, fuelr tries to find another main. It also tries to replace a side or drink it picked. A replacement stays in the proposal while it still fits. If you explicitly requested an item, fuelr keeps trying to include it when it comes back. It leaves out a side or drink you requested while it is unavailable.
 
 You can also change a lunch that fuelr has ordered, or ask for no lunch that day. Your order on Feedr stays as it is until you run `fuelr approve` for the day.
 
@@ -119,6 +148,7 @@ Once `fuelr approve` has cancelled your lunch, you can place a new order for the
 
 ## What fuelr saves on your Mac
 
+- The optional daily schedule lives in `~/Library/LaunchAgents/com.github.dmontag23.fuelr.daily.plist`. It contains the Python command and time. The job and the CLI use `fuelr.lock` next to the database to keep their runs apart.
 - **Keychain:** two items with the service name `fuelr`. fuelr uses the item with the account name `feedr-refresh-token` to renew your Feedr session without your password, and the item with the account name `openai-api-key` to use OpenAI's API. macOS may ask whether Python can use an item. Choose Always Allow.
 - **Database:** `~/Library/Application Support/fuelr/fuelr.db`, a SQLite file with the proposed lunches, the changes that you asked for with `fuelr ask` and the lunch that each change kept, Feedr's ids for the items that fuelr ordered, your answers about the items that you ordered on Feedr's website, the days on which you ordered on Feedr's website, and whether each side that fuelr has found on a menu is eaten on its own.
 
@@ -149,3 +179,5 @@ uv run ty check
 ```
 
 `uv run prek install` adds a Git hook that runs these three checks before every commit. GitHub Actions runs the tests and these three checks on every pull request.
+
+To check the current checkout against live menus, run `uv run python -m fuelr.daily` before `uv run fuelr propose`. A second check with the same lunches should be silent. To schedule this checkout, use `uv run python -m fuelr.schedule install` and keep the checkout and its virtual environment in place. To remove the job, use `uv run python -m fuelr.schedule uninstall`.

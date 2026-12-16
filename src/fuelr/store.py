@@ -1,8 +1,11 @@
 """What fuelr saves on this Mac: a SQLite database, and secrets in the Keychain."""
 
 import enum
+import fcntl
 import json
 import sqlite3
+from collections.abc import Generator
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from datetime import date
 from pathlib import Path
@@ -291,6 +294,31 @@ class SavedItem:
     ingredients: str
     is_eaten_on_its_own: bool | None
     nutrition: Nutrition
+
+
+class DailyCheckInProgress(Exception):
+    """The daily job is still checking the proposals."""
+
+
+@contextmanager
+def lunch_session(*, daily: bool = False) -> Generator[None]:
+    """Keeps the daily check apart from commands running in the Terminal.
+
+    Wait for a command to finish before reading Feedr, so the daily job
+    cannot save an old lunch over an edit or an order. A command that
+    arrives during the check must not wait and then approve a replacement
+    the user has never seen.
+    """
+    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+    with DB_PATH.with_suffix(".lock").open("a") as lock:
+        if daily:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        else:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError as error:
+                raise DailyCheckInProgress from error
+        yield
 
 
 def connect() -> sqlite3.Connection:
