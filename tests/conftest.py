@@ -239,12 +239,13 @@ class FakeFeedr:
             list(option_choice_names),
         )
 
-    def cancel_on_website(self, day: str = MONDAY) -> None:
-        """Cancels every item that the user has ordered for one day, as the user
-        can on Feedr's website.
-        """
+    def cancel_on_website(
+        self, day: str = MONDAY, *, item_id: int | None = None
+    ) -> None:
+        """Cancels one item or the whole order for a day on Feedr's website."""
         for ordered_item in list(self.ordered_items.get(day, [])):
-            self._cancel(ordered_item["id"])
+            if item_id is None or ordered_item["id"] == item_id:
+                self._cancel(ordered_item["id"])
 
     def _add_ordered_item(
         self,

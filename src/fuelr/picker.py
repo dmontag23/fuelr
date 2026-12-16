@@ -399,7 +399,20 @@ def propose_lunch(
     # that the user did not ask for, e.g. after the user ordered only a drink,
     # or cancelled the main that the user ordered. The user is told why a main
     # that the user asked for was not added.
-    if not picks and (user_keeps_main or ordered_by_user):
+    # The user can cancel the main on Feedr's website and leave a side or a
+    # drink ordered. A change to that lunch keeps it without a main, unless
+    # the user asks for a main or goes back to the original lunch.
+    order_has_no_main = bool(menu.ordered_items) and all(
+        item.core_id in items_by_core_id
+        and not _is_main(items_by_core_id[item.core_id])
+        for item in menu.ordered_items
+    )
+    main_is_optional = (
+        user_keeps_main
+        or ordered_by_user
+        or (order_has_no_main and overrides != LunchOverrides())
+    )
+    if not picks and main_is_optional:
         if main_not_added is not None:
             included_items_not_added.insert(0, main_not_added)
     elif not picks:
@@ -454,7 +467,7 @@ def propose_lunch(
     # Feedr's website, the lunch is what the user ordered, so fuelr adds no side
     # or drink that the user did not ask for.
     adds_unasked_items = overrides == LunchOverrides() and not ordered_by_user
-    if picks or user_keeps_main or ordered_by_user:
+    if picks or main_is_optional:
         included_picks, sides_and_drinks_not_added, more_option_choices_not_used = (
             _prepare_included_items(
                 sides_and_drinks,

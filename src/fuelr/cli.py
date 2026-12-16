@@ -510,6 +510,8 @@ def _describe_ordered_lunch(lunch: core.OrderedLunch) -> str:
     # other main could be proposed.
     if not lunch.picks and not lunch.items_kept_by_user:
         lines = [_name_day(lunch.day)]
+        if not lunch.cancelled_items:
+            lines.append("  You have no order on Feedr for this day.")
     else:
         lines = [_name_day_with_vendor(lunch.day, lunch.picks)]
         lines.extend(

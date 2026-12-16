@@ -50,7 +50,7 @@ CREATE TABLE IF NOT EXISTS users (
 -- run, e.g. in the daily scheduled job. `propose` makes the new lunch from the
 -- menu with the saved changes, so a change that the user asked for stays, and
 -- the lunch stays as the user saw the lunch at the last change. `propose`
--- never changes `overrides`.
+-- keeps the changes unless the user cancels an item on Feedr's website.
 --
 -- `order_item_ids` holds Feedr's ids for the items that fuelr has ordered for
 -- the day. Feedr lists the items that the user has ordered for a day, with the
@@ -412,6 +412,44 @@ def save_order_item_ids(
         )
 
 
+def save_lunch_after_website_cancellation(
+    db: sqlite3.Connection, user_id: str, lunch: SavedLunchProposal
+) -> None:
+    """Records the picks that are still ordered and the changes that keep them.
+
+    Save both together with Feedr's ids. Otherwise a later change could put a
+    cancelled item back in the lunch, e.g. a drink that the user asked for.
+    """
+    with db:
+        db.execute(
+            "UPDATE lunch_proposals SET picks = ?, overrides = ?, order_item_ids = ?"
+            " WHERE user_id = ? AND date = ?",
+            (
+                _picks_to_json(lunch.picks),
+                _overrides_to_json(lunch.overrides),
+                json.dumps(lunch.order_item_ids) if lunch.order_item_ids else None,
+                user_id,
+                lunch.day.isoformat(),
+            ),
+        )
+
+
+def save_cancelled_lunch(db: sqlite3.Connection, user_id: str, day: date) -> None:
+    """Records that the whole lunch has been cancelled.
+
+    Keep the changes of the day, e.g. no lunch, but forget the order and the
+    answers about its items. A later order on Feedr's website is a new lunch.
+    """
+    with db:
+        db.execute(
+            "UPDATE lunch_proposals SET status = 'ordered', picks = '[]',"
+            " order_item_ids = NULL,"
+            " kept_order_item_ids = NULL, order_item_ids_to_cancel = NULL,"
+            " ordered_by_user = 0 WHERE user_id = ? AND date = ?",
+            (user_id, day.isoformat()),
+        )
+
+
 def save_answers_about_items_not_ordered_by_fuelr(
     db: sqlite3.Connection,
     user_id: str,
@@ -508,19 +546,20 @@ def _to_saved_lunch_proposal(
         lunch_proposal.day.isoformat(),
         lunch_proposal.lunch_day.date,
         lunch_proposal.credit_pence,
-        # `ensure_ascii=False` keeps a name such as "Jalapeño wrap" readable in
-        # the database.
-        json.dumps(
-            [
-                # JSON has no type for an enum, so the category is saved as
-                # the value of the category, e.g. "main".
-                asdict(SavedPick.from_order_item(pick))
-                | {"category": pick.item.category.value}
-                for pick in lunch_proposal.picks
-            ],
-            ensure_ascii=False,
+        _picks_to_json(
+            [SavedPick.from_order_item(pick) for pick in lunch_proposal.picks]
         ),
         _overrides_to_json(lunch_proposal.overrides),
+    )
+
+
+def _picks_to_json(picks: list[SavedPick]) -> str:
+    """The JSON in which the database saves the picks of a lunch."""
+    # JSON has no type for an enum, so save the value of the category, e.g.
+    # "main". `ensure_ascii=False` keeps a name such as "Jalapeño wrap" readable.
+    return json.dumps(
+        [asdict(pick) | {"category": pick.category.value} for pick in picks],
+        ensure_ascii=False,
     )
 
 

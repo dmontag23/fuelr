@@ -61,6 +61,8 @@ When an item of a changed lunch can no longer be ordered, for example because it
 
 You can also change a lunch that fuelr has ordered, or ask for no lunch that day. Your order on Feedr stays as it is until you run `fuelr approve` for the day.
 
+If you cancel part of an ordered lunch on Feedr's website, fuelr keeps the items that are still ordered. For example, if you cancel your lemonade and then ask for a side, fuelr adds the side without ordering the lemonade again. You can ask for the lemonade again if you change your mind.
+
 When a lunch that fuelr has ordered also has items that you ordered on Feedr's website, `fuelr ask` and `fuelr approve` first ask whether to keep each item. An item that you keep is part of the lunch and counts against your credit, and fuelr makes the rest of the lunch around it. fuelr cancels an item that you don't keep, and you can cancel a kept item later, for example `fuelr ask "Cancel the Coke on Thursday"`. fuelr asks once for each item.
 
 For a day on which you ordered on Feedr's website, and fuelr did not place an order on that same day, the items that you ordered are that day's lunch. You can change that lunch like any other, for example `fuelr ask "Cancel my Coke on Thursday"`, `fuelr ask "Add a side on Thursday"`, or `fuelr ask "Swap my main for the beef on Thursday"`. fuelr keeps without asking each item that you order for that day on Feedr's website, and adds only what you ask for: no main, side, or drink of its own, even after you cancel your main.
@@ -80,6 +82,8 @@ For a lunch that fuelr has ordered and that you have changed with `fuelr ask`, `
 For a lunch that fuelr has ordered, `fuelr approve 17` asks whether to keep each item that you have since ordered for that day on Feedr's website, and cancels straight away an item that you don't keep. `fuelr approve` with no day does this for each day on which `fuelr propose` showed such an item.
 
 For a day on which you ordered on Feedr's website, and fuelr did not place an order on that same day, `fuelr approve` orders and cancels what you asked for with `fuelr ask`, and otherwise leaves the day as it is. `fuelr approve 24` shows the items that you ordered for the 24th.
+
+Once `fuelr approve` has cancelled your lunch, you can place a new order for the same day on Feedr's website. The earlier request for no lunch does not apply to the new order.
 
 ## What fuelr saves on your Mac
 
