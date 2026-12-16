@@ -5,13 +5,10 @@ dependencies.
 import json
 import sqlite3
 import sys
-from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 from lunch_table import ONE_ITEM, THREE_ITEMS, TWO_ITEMS, lunch_table
-
-from fuelr import cli
 
 # The lunch day in the fixtures, and the day after it, as Feedr names the days.
 MONDAY = "2026-12-14T00:00:00.000Z"
@@ -65,24 +62,6 @@ SESSION_HAS_ENDED = (
         ]
     },
 )
-
-
-@pytest.fixture
-def fuelr(capsys, fake_feedr, keychain, db_path) -> Callable[..., tuple[int, str, str]]:
-    """Runs a fuelr command for a user who has signed in, with the OpenAI API key
-    that the operator configured.
-
-    Returns (exit code, stdout, stderr).
-    """
-    keychain[SAVED_TOKEN] = "refresh-token-1"
-    keychain[OPENAI_API_KEY] = "sk-made-up-key"
-
-    def run(*arguments: str) -> tuple[int, str, str]:
-        code = cli.main(list(arguments))
-        captured = capsys.readouterr()
-        return code, captured.out, captured.err
-
-    return run
 
 
 def saved_lunches(db_path: Path) -> list[tuple[str, str, list[str]]]:
@@ -654,6 +633,20 @@ def test_approve_does_not_order_when_an_option_group_now_needs_more_choices(
     served_with, _ = fake_feedr.add_option_groups(beef(fake_feedr))
     fuelr("propose")
     served_with["minQty"] = 2
+
+    code, out, _ = fuelr("approve")
+
+    assert (code, out) == (0, BEEF_NOT_ORDERED_WITH_PROPOSED_OPTIONS)
+    assert fake_feedr.sent("PlaceOrder") == []
+
+
+def test_approve_does_not_order_when_an_option_group_now_allows_fewer_choices(
+    fuelr, fake_feedr
+):
+    served_with, _ = fake_feedr.add_option_groups(beef(fake_feedr))
+    served_with["minQty"] = served_with["maxQty"] = 2
+    fuelr("propose")
+    served_with["minQty"] = served_with["maxQty"] = 1
 
     code, out, _ = fuelr("approve")
 

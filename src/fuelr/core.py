@@ -16,6 +16,7 @@ from functools import partial
 import httpx
 
 from fuelr import feedr, llm, picker, store
+from fuelr.goals import GOAL_AIMS, GOAL_NUTRIENTS, Goal
 from fuelr.menus import MenuChecks, MenuPreferences
 from fuelr.nutrition import Nutrition
 
@@ -29,7 +30,9 @@ and ask the user before saving anything in their profile.
 
 Set asks_about_day for a question about a menu or a change to a lunch, even \
 when the day is missing ("swap the main") or unavailable. A request about \
-the profile alone needs no lunch day.
+the profile alone needs no lunch day. A nutrition goal for a particular \
+day is a change to that lunch. For "maximize protein on Tuesday", set \
+asks_about_day and give Tuesday, leaving both standing goal lists empty.
 Set show_full_menu when the only lunch request is to list the whole menu, \
 with or without nutrition figures, e.g. "Show me the full menu with macros \
 for Thursday". Also set asks_about_day. The message can still ask about \
@@ -81,9 +84,9 @@ body measurements, age, health information, or reasons in any field.
 # lunch of one day.
 _DAY_REPLY_INSTRUCTIONS = """\
 You help a user with their office lunch for one day. An app proposes the \
-lunch: a main, and then sides and drinks that use the rest of the user's \
-credit for the day. The user can ask a question about the day's menu, or ask \
-the app to change the lunch.
+lunch within the user's credit for the day, taking account of their goals. \
+The user can ask a question about the day's menu, or ask the app to change \
+the lunch.
 
 The input is JSON with these fields:
 - message: what the user wrote.
@@ -106,7 +109,8 @@ website. The app keeps an item that the user ordered on Feedr's website \
 unless the user asks to remove it, and then cancels it. The list is empty \
 when the lunch has no items.
 - earlier_changes: the changes that the user asked for earlier for this day, \
-in the form of your answer.
+including goals for this day alone. Those goals take priority over profile \
+goals and replace profile goals for the same nutrients.
 - options: only when you opened items, the options of those items. Each \
 option group has a key, a name, the number of choices that the user has to \
 take, the maximum number of choices that the user can take, which is null \
@@ -121,15 +125,17 @@ items that the message needs. The app then sends the message again with the \
 options of those items.
 
 When the message asks to change the lunch, give only the change that the \
-message asks for. The app keeps the earlier changes and the other items of \
-the lunch, the main included, and adds no item that the user does not ask \
-for. A main that you include takes the place of the main of the lunch, so for \
-a second main, e.g. "add the salad too", include the main of the lunch as \
-well. When a change leaves credit, the app suggests sides and drinks that fit \
-it.
+message asks for. A change to a goal lets the app reconsider its picks, \
+including the main, but the app keeps items the user specifically requested. \
+Other changes keep the rest of the lunch. A main that you include replaces \
+the main of the lunch. For a second main, e.g. "add the salad too", include \
+the main of the lunch as well. When a change leaves credit, the app suggests \
+sides and drinks that fit it.
 - included_items: each item that the user asks for, with how many of the item \
 the lunch should have. For "another lemonade", when the lunch has one \
-lemonade, give the lemonade with 2.
+lemonade, give the lemonade with 2. If the user explicitly asks to keep \
+the main, include that main with its current quantity. Otherwise leave an \
+unchanged main out of included_items.
 - option_groups of an included item: each option group of the item that the \
 user asks to change, with every choice that the group should have, also the \
 choices of the lunch that stay. For "focaccia instead of the greens", give \
@@ -150,6 +156,21 @@ earlier changes before it makes the change that you give.
 - no_lunch: true when the user asks for no lunch on the day, e.g. "no lunch \
 on Thursday, I'm out with friends". false when the user asks for lunch again \
 on a day for which the earlier changes ask for no lunch. Otherwise null.
+- goals: only goals that the message asks to set or change for this day. \
+Give one entry per nutrient. Use maximize for as much as possible, minimize \
+for as little as possible, and target for a specific amount. Give amounts in \
+kcal or grams for the whole day. The app aims for one third at lunch, so \
+"50 g of protein at lunch on Monday" is protein_g target 150 and "2,100 kcal \
+for the day on Monday" is kcal target 2100. Give null for daily_amount when \
+minimizing or maximizing without an amount. Give priority only for an \
+explicit order, starting at 1 with ties allowed, otherwise null. For a change \
+to just the priority or amount, leave the aim and other unchanged field null.
+- goals_to_remove: the nutrients whose goals for this day the user asks to \
+remove, e.g. all the goals in earlier_changes for "use my usual goals".
+For a goal alone, leave the item lists empty. The app compares the items \
+itself. Leave both goal lists empty for questions, standing goals, and goals \
+for another day. Leave out hard limits and unsupported nutrients. Never \
+include body measurements, age, health information, or reasons in the reply.
 
 When the message asks a question, answer the question in answer, from the \
 menu, the lunch, and the options. Keep the answer short, in plain text \
@@ -312,13 +333,12 @@ class ReasonLunchIsNotChanged(enum.Enum):
 
     MENU_IS_NOT_AVAILABLE = enum.auto()
     ORDERING_IS_CLOSED = enum.auto()
+    SUGGESTION_CHANGED = enum.auto()
 
 
 @dataclass(frozen=True)
 class ReplyAboutDay:
-    """What `ask` replies to a message about the lunch of one day, or to a yes to
-    the sides and drinks that fuelr suggests for the lunch of one day.
-    """
+    """What `ask` replies to a message about a lunch or a yes to a suggestion."""
 
     day: date
     # The model's answer to a question in the message. Empty when the message
@@ -391,6 +411,8 @@ class _ChangeToLunch:
     # True when the message asks for no lunch on the day, and False when the
     # message asks for lunch again. None when the message asks for neither.
     no_lunch: bool | None
+    # None keeps the earlier goals of the day. An empty tuple removes them.
+    goals: tuple[Goal, ...] | None = None
 
 
 # A change that changes nothing in the lunch. `ask` makes it when the user has
@@ -1779,8 +1801,9 @@ def _check_menus(
 def save_profile_change(change: ProfileChange) -> list[picker.LunchProposal]:
     """Saves the confirmed profile and returns the lunches that changed.
 
-    Only a change to foods or drinks affects the picker so far. Check all
-    the menus first, so a failure leaves the old profile and lunches together.
+    Check all the menus first, so a failure leaves the old profile and
+    lunches together. A change to goals alone keeps the food and drink
+    checks that still apply.
     """
     with closing(store.connect()) as db:
         previous = store.load_lunch_proposals(db, change.user_id)
@@ -1792,13 +1815,19 @@ def save_profile_change(change: ProfileChange) -> list[picker.LunchProposal]:
             and not lunch.ordered_by_user
             and not lunch.overrides.no_lunch
         }
-        if change.before.exclusions == change.after.exclusions or not pending:
+        if not pending:
             if not store.save_profile(db, change.user_id, change.before, change.after):
                 raise ProfileChanged
             return []
 
-        preferences = MenuPreferences(change.after, {})
+        exclusions = (
+            store.load_item_preferences(db, change.user_id)
+            if change.before.exclusions == change.after.exclusions
+            else {}
+        )
+        preferences = MenuPreferences(change.after, exclusions)
         checks = MenuChecks(db, preferences)
+        goals_changed = change.before.goals != change.after.goals
         refreshed = []
         changed = []
         openai_api_key = _load_openai_api_key()
@@ -1816,10 +1845,29 @@ def save_profile_change(change: ProfileChange) -> list[picker.LunchProposal]:
                     continue
                 menu = checks.check_menu(http, session, db, openai_api_key, menu)
                 lunch = checks.propose_lunch(
-                    http, session, menu, user, saved.overrides, [], [], False
+                    http,
+                    session,
+                    menu,
+                    user,
+                    saved.overrides,
+                    [],
+                    [],
+                    False,
+                    switch_for_goals=goals_changed,
                 )
-                refreshed.append(lunch)
                 picks = [store.SavedPick.from_order_item(pick) for pick in lunch.picks]
+                if goals_changed:
+                    lunch = _note_main_change(saved, lunch)
+                    # Keep a paid choice that came with a switch on an edited
+                    # day. The main remains fuelr's pick for future goals.
+                    if (
+                        lunch.previous_main is not None
+                        and lunch.overrides.has_item_changes
+                    ):
+                        lunch = replace(
+                            lunch, overrides=_keep_lunch(lunch.overrides, picks)
+                        )
+                refreshed.append(lunch)
                 if picks != saved.picks:
                     changed.append(lunch)
         if not store.save_profile(
@@ -1847,6 +1895,23 @@ def add_sides_and_drinks_to_lunch(
     longer be added, e.g. because the item has sold out since, is not added,
     and the user is told why.
     """
+    return _accept_suggestion(day, sides_and_drinks)
+
+
+def switch_main_of_lunch(lunch: picker.LunchProposal) -> ReplyAboutDay:
+    """Switches to the main the user accepted, keeping the rest of the lunch."""
+    if lunch.better_main is None:
+        raise ValueError("The lunch has no suggested main.")
+    return _accept_suggestion(lunch.day, [lunch.better_main.pick], switching=lunch)
+
+
+def _accept_suggestion(
+    day: date,
+    items: Collection[feedr.OrderItem],
+    *,
+    switching: picker.LunchProposal | None = None,
+) -> ReplyAboutDay:
+    """Reads the menu and order again before the picker makes the change."""
     openai_api_key = _load_openai_api_key()
     with feedr.client() as http:
         session = _renew_saved_session(http)
@@ -1878,25 +1943,49 @@ def add_sides_and_drinks_to_lunch(
                     day, "", None, ReasonLunchIsNotChanged.MENU_IS_NOT_AVAILABLE
                 )
             day_to_change = _read_day_to_change(db, user.user_id, lunch_proposal, menu)
-            change = _ChangeToLunch(
-                included_items=[
-                    picker.IncludedItem(
-                        core_id=order_item.item.core_id,
-                        name=order_item.item.name,
-                        category=order_item.item.category,
-                        quantity=order_item.quantity,
+            expected_picks = None
+            if switching is not None:
+                # A yes replaces just the main the user saw. Another terminal
+                # or an order on the website can have changed that lunch.
+                saved = day_to_change.lunch_proposal
+                order = day_to_change.order_of_day
+                if (
+                    saved.overrides != switching.overrides
+                    or saved.picks
+                    != [store.SavedPick.from_order_item(p) for p in switching.picks]
+                    or order.items_without_answer
+                    or order.items_kept_by_user != switching.items_kept_by_user
+                ):
+                    return ReplyAboutDay(
+                        day, "", None, ReasonLunchIsNotChanged.SUGGESTION_CHANGED
                     )
-                    for order_item in sides_and_drinks
-                ],
-                left_out_items=[],
-                number_of_sides=None,
-                number_of_drinks=None,
-                forget_earlier_changes=False,
-                no_lunch=None,
+                expected_picks = [*items, *switching.picks[1:]]
+            change = replace(
+                _NO_CHANGE_TO_LUNCH,
+                included_items=[_accepted_item(item) for item in items],
             )
             return _change_lunch_of_day(
-                http, session, db, user, openai_api_key, day_to_change, change, ""
+                http,
+                session,
+                db,
+                user,
+                openai_api_key,
+                day_to_change,
+                change,
+                "",
+                expected_picks=expected_picks,
             )
+
+
+def _accepted_item(pick: feedr.OrderItem) -> picker.IncludedItem:
+    """Keeps the choices in the price the user accepted, e.g. a paid base."""
+    return picker.IncludedItem(
+        core_id=pick.item.core_id,
+        name=pick.item.name,
+        category=pick.item.category,
+        quantity=pick.quantity,
+        option_groups=_chosen_option_groups(pick.option_choices),
+    )
 
 
 def _read_day_to_change(
@@ -1938,6 +2027,8 @@ def _change_lunch_of_day(
     day_to_change: _DayToChange,
     change: _ChangeToLunch,
     answer: str,
+    *,
+    expected_picks: list[feedr.OrderItem] | None = None,
 ) -> ReplyAboutDay:
     """Makes a change to the lunch of one day, saves the changed lunch, and
     returns the reply that `ask` prints, with the model's answer.
@@ -1960,21 +2051,22 @@ def _change_lunch_of_day(
     # from that lunch. "Go back to the original lunch" alone keeps no lunch, so
     # that the day has no changes.
     lunch = lunch_proposal.picks
+    changes_items = bool(
+        change.included_items
+        or change.left_out_items
+        or change.number_of_sides is not None
+        or change.number_of_drinks is not None
+        or change.no_lunch
+    )
     if change.forget_earlier_changes:
         lunch = []
-        if (
-            change.included_items
-            or change.left_out_items
-            or change.number_of_sides is not None
-            or change.number_of_drinks is not None
-            or change.no_lunch
-        ):
+        if changes_items:
             original_lunch_proposal = checks.propose_lunch(
                 http,
                 session,
                 menu,
                 user,
-                picker.LunchOverrides(),
+                picker.LunchOverrides(goals=change.goals or ()),
                 order_of_day.items_kept_by_user,
                 order_of_day.items_user_asked_to_cancel,
                 order_of_day.ordered_by_user,
@@ -1983,6 +2075,15 @@ def _change_lunch_of_day(
                 store.SavedPick.from_order_item(pick)
                 for pick in original_lunch_proposal.picks
             ]
+    elif (
+        change.goals is not None
+        and not changes_items
+        and not lunch_proposal.overrides.has_item_changes
+        and order_of_day == _NO_ORDER_OF_DAY
+    ):
+        # A goal alone leaves fuelr free to pick the whole lunch, including
+        # sides and drinks, until the user changes an item or has an order.
+        lunch = []
     overrides, items_kept_by_user_to_cancel = _apply_change(
         lunch_proposal.overrides, change, lunch, order_of_day.items_kept_by_user, menu
     )
@@ -2000,6 +2101,7 @@ def _change_lunch_of_day(
             order_of_day,
             {item.order_item_id: False for item in items_kept_by_user_to_cancel},
         )
+    goals_changed = overrides.goals != lunch_proposal.overrides.goals
     changed_lunch_proposal = checks.propose_lunch(
         http,
         session,
@@ -2009,17 +2111,28 @@ def _change_lunch_of_day(
         order_of_day.items_kept_by_user,
         order_of_day.items_user_asked_to_cancel,
         order_of_day.ordered_by_user,
+        switch_for_goals=goals_changed,
     )
+    # Restoring the original lunch also clears the day's goals. Only mention
+    # a goal change on a reset if the user also set new goals.
+    if goals_changed and (not change.forget_earlier_changes or change.goals):
+        changed_lunch_proposal = _note_main_change(
+            lunch_proposal, changed_lunch_proposal
+        )
+    # A switch must still fit next to the other items at the price offered.
+    # A price rise while the user was deciding could otherwise remove a side.
+    if expected_picks is not None and changed_lunch_proposal.picks != expected_picks:
+        return ReplyAboutDay(day, "", None, ReasonLunchIsNotChanged.SUGGESTION_CHANGED)
     # Keep the lunch that `ask` shows the user, so that the lunch stays as the
     # user sees the lunch now, e.g. with the main that fuelr picks after "not
     # the chicken", or with the drink that fuelr picks for "another drink".
     # After "go back to the original lunch", the day has no changes, and
     # `propose` proposes the lunch of a day that the user has not changed.
-    if overrides != picker.LunchOverrides():
+    if overrides.has_item_changes:
         changed_lunch_proposal = replace(
             changed_lunch_proposal,
             overrides=_keep_lunch(
-                overrides,
+                changed_lunch_proposal.overrides,
                 [
                     store.SavedPick.from_order_item(pick)
                     for pick in changed_lunch_proposal.picks
@@ -2070,6 +2183,29 @@ def _change_lunch_of_day(
         None,
         changes_order_on_feedr=changes_order_on_feedr,
     )
+
+
+def _note_main_change(
+    saved: store.SavedLunchProposal, lunch: picker.LunchProposal
+) -> picker.LunchProposal:
+    """Names the old main when a change of goals switched fuelr's pick."""
+    if (
+        saved.picks
+        and lunch.picks
+        and saved.picks[0].category is feedr.ItemCategory.MAIN
+        and lunch.picks[0].item.category is feedr.ItemCategory.MAIN
+        and saved.picks[0].core_id != lunch.picks[0].item.core_id
+        and not any(
+            missed.included_item.category is feedr.ItemCategory.MAIN
+            for missed in lunch.included_items_not_added
+        )
+        and not any(
+            item.category is feedr.ItemCategory.MAIN and not item.picked_by_fuelr
+            for item in lunch.overrides.included_items
+        )
+    ):
+        return replace(lunch, previous_main=saved.picks[0].name)
+    return lunch
 
 
 def _ask_model_about_message(
@@ -2149,13 +2285,6 @@ def _message_schema(day_keys: list[str]) -> dict:
     else:
         days = {"type": "array", "items": {"type": "string"}, "maxItems": 0}
     names = {"type": "array", "items": {"type": "string"}}
-    nutrient = {"type": "string", "enum": list(store.GOAL_NUTRIENTS)}
-    goal = {
-        "nutrient": nutrient,
-        "aim": {"type": ["string", "null"], "enum": [*store.GOAL_AIMS, None]},
-        "daily_amount": {"type": ["number", "null"]},
-        "priority": {"type": ["integer", "null"]},
-    }
     properties = {
         "asks_about_day": {"type": "boolean"},
         "days": days,
@@ -2166,6 +2295,26 @@ def _message_schema(day_keys: list[str]) -> dict:
         "drinks_not_drunk": names,
         "foods_eaten_again": names,
         "drinks_drunk_again": names,
+        **_goal_changes_schema(),
+    }
+    return {
+        "type": "object",
+        "properties": properties,
+        "required": list(properties),
+        "additionalProperties": False,
+    }
+
+
+def _goal_changes_schema() -> dict:
+    """A goal has the same fields for a day and for the saved profile."""
+    nutrient = {"type": "string", "enum": list(GOAL_NUTRIENTS)}
+    goal = {
+        "nutrient": nutrient,
+        "aim": {"type": ["string", "null"], "enum": [*GOAL_AIMS, None]},
+        "daily_amount": {"type": ["number", "null"]},
+        "priority": {"type": ["integer", "null"]},
+    }
+    return {
         "goals": {
             "type": "array",
             "items": {
@@ -2176,12 +2325,6 @@ def _message_schema(day_keys: list[str]) -> dict:
             },
         },
         "goals_to_remove": {"type": "array", "items": nutrient},
-    }
-    return {
-        "type": "object",
-        "properties": properties,
-        "required": list(properties),
-        "additionalProperties": False,
     }
 
 
@@ -2209,14 +2352,9 @@ def _read_profile_change(answer: dict, profile: store.Profile) -> store.Profile 
     if answer["use_feedr_profile"]:
         foods, drinks, foods_eaten_again, drinks_drunk_again = [], [], [], []
 
-    goals = answer.get("goals")
-    to_remove = names("goals_to_remove")
-    if not isinstance(goals, list) or any(
-        nutrient not in store.GOAL_NUTRIENTS for nutrient in to_remove
-    ):
-        raise llm.LLMError(_UNREADABLE_ANSWER)
+    goals = _read_goal_changes(answer, profile.goals)
     if not (
-        foods or drinks or foods_eaten_again or drinks_drunk_again or goals or to_remove
+        foods or drinks or foods_eaten_again or drinks_drunk_again or goals is not None
     ):
         return None
     return store.Profile(
@@ -2226,14 +2364,25 @@ def _read_profile_change(answer: dict, profile: store.Profile) -> store.Profile 
         drinks_not_drunk=_change_names(
             profile.drinks_not_drunk, drinks, drinks_drunk_again
         ),
-        goals=_change_goals(profile.goals, goals, to_remove),
+        goals=profile.goals if goals is None else goals,
     )
 
 
-def _change_goals(
-    saved: tuple[store.Goal, ...], changes: list, removed: list[str]
-) -> tuple[store.Goal, ...]:
-    """Keeps each goal that the user did not ask to change."""
+def _read_goal_changes(
+    answer: dict, saved: tuple[Goal, ...], standing: tuple[Goal, ...] = ()
+) -> tuple[Goal, ...] | None:
+    """Returns the updated goals, or None when the user left the goals alone."""
+    changes = answer.get("goals")
+    removed = answer.get("goals_to_remove")
+    if (
+        not isinstance(changes, list)
+        or not isinstance(removed, list)
+        or any(nutrient not in GOAL_NUTRIENTS for nutrient in removed)
+        or len(set(removed)) != len(removed)
+    ):
+        raise llm.LLMError(_UNREADABLE_ANSWER)
+    if not changes and not removed:
+        return None
     goals = {goal.nutrient: goal for goal in saved if goal.nutrient not in removed}
     changed = set(removed)
     for change in changes:
@@ -2245,24 +2394,28 @@ def _change_goals(
         }:
             raise llm.LLMError(_UNREADABLE_ANSWER)
         nutrient = change["nutrient"]
-        if nutrient not in store.GOAL_NUTRIENTS or nutrient in changed:
+        if nutrient not in GOAL_NUTRIENTS or nutrient in changed:
             raise llm.LLMError(_UNREADABLE_ANSWER)
         changed.add(nutrient)
-        # The model sees no saved profile in the first request. Keep the
-        # amount and aim for "make protein my first priority", and keep the
-        # priority for "change my protein target to 160 g".
+        # "Make protein my first priority on Monday" keeps the aim and the
+        # amount of Monday's goal, or the standing goal if Monday has none.
         previous = goals.get(nutrient)
         aim = change["aim"]
         amount = change["daily_amount"]
         priority = change["priority"]
-        if aim is None and previous is not None:
-            aim = previous.aim
+        if aim is None:
+            original = previous or next(
+                (goal for goal in standing if goal.nutrient == nutrient), None
+            )
+            if original is None:
+                raise llm.LLMError(_UNREADABLE_ANSWER)
+            aim = original.aim
             if amount is None:
-                amount = previous.daily_amount
+                amount = original.daily_amount
         if priority is None:
             priority = previous.priority if previous is not None else 1
         try:
-            goals[nutrient] = store.Goal(nutrient, aim, amount, priority)
+            goals[nutrient] = Goal(nutrient, aim, amount, priority)
         except ValueError as error:
             raise llm.LLMError(_UNREADABLE_ANSWER) from error
     return tuple(goals.values())
@@ -2403,6 +2556,7 @@ def _ask_model_about_day(
             "number_of_sides": overrides.number_of_sides,
             "number_of_drinks": overrides.number_of_drinks,
             "no_lunch": overrides.no_lunch,
+            "goals": [asdict(goal) for goal in overrides.goals],
         },
     }
     answer = llm.ask_model(
@@ -2418,7 +2572,9 @@ def _ask_model_about_day(
     )
     keys_of_items_to_open = _read_items_to_open(answer, items_by_key)
     if not keys_of_items_to_open:
-        return _read_reply_about_day(answer, items_by_key, {}, {})
+        return _read_reply_about_day(
+            answer, items_by_key, {}, {}, overrides.goals, profile.goals
+        )
     option_groups_by_key: dict[str, tuple[str, feedr.OptionGroup]] = {}
     choices_by_key: dict[str, tuple[str, feedr.OptionChoice]] = {}
     options_of_opened_items = []
@@ -2466,7 +2622,12 @@ def _ask_model_about_day(
         ),
     )
     return _read_reply_about_day(
-        answer, items_by_key, option_groups_by_key, choices_by_key
+        answer,
+        items_by_key,
+        option_groups_by_key,
+        choices_by_key,
+        overrides.goals,
+        profile.goals,
     )
 
 
@@ -2520,6 +2681,7 @@ def _day_reply_schema(
         "number_of_drinks": {"type": ["integer", "null"]},
         "forget_earlier_changes": {"type": "boolean"},
         "no_lunch": {"type": ["boolean", "null"]},
+        **_goal_changes_schema(),
     }
     if keys_of_items_to_open:
         properties["items_to_open"] = {
@@ -2552,6 +2714,8 @@ def _read_reply_about_day(
     items_by_key: dict[str, feedr.MenuItem],
     option_groups_by_key: dict[str, tuple[str, feedr.OptionGroup]],
     choices_by_key: dict[str, tuple[str, feedr.OptionChoice]],
+    goals_of_day: tuple[Goal, ...],
+    standing_goals: tuple[Goal, ...],
 ) -> tuple[str, _ChangeToLunch | None]:
     """Reads the model's answer and the change from the response of the model."""
     # OpenAI returns an answer that matches the answer schema. fuelr still
@@ -2618,8 +2782,11 @@ def _read_reply_about_day(
         number_of_drinks=numbers[1],
         forget_earlier_changes=forget_earlier_changes,
         no_lunch=no_lunch,
+        goals=_read_goal_changes(
+            answer, () if forget_earlier_changes else goals_of_day, standing_goals
+        ),
     )
-    if change == _ChangeToLunch([], [], None, None, False, None):
+    if change == _NO_CHANGE_TO_LUNCH:
         return text, None
     return text, change
 
@@ -2838,8 +3005,28 @@ def _apply_change(
             no_lunch=change.no_lunch
             if change.no_lunch is not None
             else overrides.no_lunch and not change.included_items,
+            goals=overrides.goals if change.goals is None else change.goals,
         ),
         items_kept_by_user_to_cancel,
+    )
+
+
+def _chosen_option_groups(
+    choices: list[store.SavedOptionChoice] | list[feedr.OptionChoice],
+) -> tuple[picker.ChosenOptionGroup, ...]:
+    """Groups the choices of an item as the picker expects them in a change."""
+    names = {choice.group_id: choice.group_name for choice in choices}
+    return tuple(
+        picker.ChosenOptionGroup(
+            group_id,
+            name,
+            tuple(
+                picker.ChosenChoice(choice.choice_id, choice.name)
+                for choice in choices
+                if choice.group_id == group_id
+            ),
+        )
+        for group_id, name in names.items()
     )
 
 
@@ -2866,17 +3053,28 @@ def _keep_lunch(
         for included_item in overrides.included_items
         if not included_item.picked_by_fuelr
     }
-    items_of_lunch = [
-        items_asked_for.pop(pick.core_id, None)
-        or picker.IncludedItem(
+    items_of_lunch = []
+    for pick in lunch:
+        item = items_asked_for.pop(pick.core_id, None) or picker.IncludedItem(
             core_id=pick.core_id,
             name=pick.name,
             category=pick.category,
             quantity=pick.quantity,
             picked_by_fuelr=True,
         )
-        for pick in lunch
-    ]
+        # Keep a paid choice that fuelr picked. Otherwise a request to leave
+        # out the drink could also remove the extra chicken the user saw
+        # with the main. A group the user chose takes precedence.
+        paid_groups = {
+            choice.group_id for choice in pick.option_choices if choice.price_pence
+        }
+        if paid_groups:
+            kept = {group.group_id: group for group in item.option_groups}
+            for group in _chosen_option_groups(pick.option_choices):
+                if group.group_id in paid_groups:
+                    kept.setdefault(group.group_id, group)
+            item = replace(item, option_groups=tuple(kept.values()))
+        items_of_lunch.append(item)
     return replace(
         overrides,
         included_items=tuple(items_of_lunch + list(items_asked_for.values())),

@@ -2,7 +2,6 @@
 
 import enum
 import json
-import math
 import sqlite3
 from dataclasses import asdict, dataclass
 from datetime import date
@@ -12,6 +11,7 @@ from typing import Self
 import keyring
 
 from fuelr import feedr, picker
+from fuelr.goals import Goal as Goal
 from fuelr.nutrition import Nutrition
 
 DB_PATH = Path.home() / "Library" / "Application Support" / "fuelr" / "fuelr.db"
@@ -148,36 +148,6 @@ CREATE TABLE IF NOT EXISTS item_preferences (
 _KEYCHAIN_SERVICE_NAME = "fuelr"
 _REFRESH_TOKEN_ACCOUNT_NAME = "feedr-refresh-token"
 _OPENAI_API_KEY_ACCOUNT_NAME = "openai-api-key"
-
-GOAL_NUTRIENTS = ("kcal", "protein_g", "carbs_g", "fat_g")
-GOAL_AIMS = ("minimize", "maximize", "target")
-
-
-@dataclass(frozen=True)
-class Goal:
-    """One of the user's goals, e.g. to eat 150 g of protein a day.
-
-    Priority 1 comes first. Goals can share a priority.
-    """
-
-    nutrient: str
-    aim: str
-    daily_amount: int | float | None
-    priority: int
-
-    def __post_init__(self) -> None:
-        if self.nutrient not in GOAL_NUTRIENTS:
-            raise ValueError("Unknown nutrient")
-        if self.aim not in GOAL_AIMS:
-            raise ValueError("Unknown aim")
-        if type(self.priority) is not int or self.priority < 1:
-            raise ValueError("A priority must be a positive integer")
-        amount = self.daily_amount
-        if amount is None:
-            if self.aim == "target":
-                raise ValueError("A target needs a daily amount")
-        elif type(amount) not in (int, float) or not 0 < amount < math.inf:
-            raise ValueError("A daily amount must be a positive, finite number")
 
 
 @dataclass(frozen=True)
@@ -374,11 +344,11 @@ def save_profile(
             return False
         if before.exclusions != after.exclusions:
             db.execute("DELETE FROM item_preferences WHERE user_id = ?", (user_id,))
-            _save_item_preferences(db, user_id, exclusions or {})
-            db.executemany(
-                _SAVE_LUNCH_PROPOSAL,
-                [_to_saved_lunch_proposal(user_id, lunch) for lunch in refreshed or []],
-            )
+        _save_item_preferences(db, user_id, exclusions or {})
+        db.executemany(
+            _SAVE_LUNCH_PROPOSAL,
+            [_to_saved_lunch_proposal(user_id, lunch) for lunch in refreshed or []],
+        )
         db.execute(
             "INSERT INTO users (user_id, foods_not_eaten, drinks_not_drunk, goals)"
             " VALUES (?, ?, ?, ?)"
@@ -764,6 +734,7 @@ def _overrides_to_json(overrides: picker.LunchOverrides) -> str | None:
     """
     if overrides == picker.LunchOverrides():
         return None
+    goals = [asdict(goal) for goal in overrides.goals]
     return json.dumps(
         {
             "included_items": [
@@ -794,6 +765,7 @@ def _overrides_to_json(overrides: picker.LunchOverrides) -> str | None:
             "number_of_sides": overrides.number_of_sides,
             "number_of_drinks": overrides.number_of_drinks,
             "no_lunch": overrides.no_lunch,
+            **({"goals": goals} if goals else {}),
         },
         ensure_ascii=False,
     )
@@ -847,6 +819,7 @@ def _read_overrides(overrides: str | None) -> picker.LunchOverrides:
         number_of_sides=saved["number_of_sides"],
         number_of_drinks=saved["number_of_drinks"],
         no_lunch=saved["no_lunch"],
+        goals=tuple(Goal(**goal) for goal in saved.get("goals", [])),
     )
 
 

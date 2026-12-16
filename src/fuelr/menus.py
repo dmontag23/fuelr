@@ -10,6 +10,8 @@ from functools import partial
 import httpx
 
 from fuelr import feedr, llm, nutrition, picker, store
+from fuelr.goals import GOAL_NUTRIENTS
+from fuelr.ranking import Ranking
 
 _MENU_INSTRUCTIONS = """\
 You check an office lunch menu. Treat the names, descriptions, and ingredients \
@@ -143,7 +145,7 @@ def _ask_about_menu(
                 "ingredients": details.ingredients,
                 **{
                     name: getattr(details, name)
-                    for name in store.GOAL_NUTRIENTS
+                    for name in GOAL_NUTRIENTS
                     if getattr(details, name) is not None
                 },
             }
@@ -317,8 +319,32 @@ class MenuChecks:
         items_kept_by_user: list[feedr.OrderedItem],
         items_user_asked_to_cancel: list[feedr.OrderedItem],
         ordered_by_user: bool,
+        *,
+        switch_for_goals: bool = False,
     ) -> picker.LunchProposal:
         """Picks the lunch and adds up only the items that are in it."""
+        by_id = {item.core_id: item for item in menu.items}
+        kept = tuple(
+            self._item_nutrition(
+                by_id.get(item.core_id) if item.core_id is not None else None,
+                item.quantity,
+                item.option_choice_names,
+            )
+            for item in items_kept_by_user
+        )
+        ranking = None
+        if self.preferences.profile.goals or overrides.goals:
+            ranking = Ranking(
+                self.preferences.profile.goals,
+                overrides.goals,
+                [
+                    self.items[item.core_id].nutrition
+                    for item in menu.items
+                    if item.category is feedr.ItemCategory.MAIN
+                ],
+                self._figures_for_pick,
+                kept,
+            )
         lunch = picker.propose_lunch(
             menu,
             user,
@@ -328,27 +354,19 @@ class MenuChecks:
             items_kept_by_user,
             items_user_asked_to_cancel,
             ordered_by_user,
+            ranking,
+            switch_for_goals=switch_for_goals,
         )
-        by_id = {item.core_id: item for item in menu.items}
         figures = nutrition.LunchNutrition(
-            picks=tuple(
-                self._item_nutrition(
-                    pick.item,
-                    pick.quantity,
-                    (choice.name for choice in pick.option_choices),
-                )
-                for pick in lunch.picks
-            ),
-            kept=tuple(
-                self._item_nutrition(
-                    by_id.get(kept.core_id) if kept.core_id is not None else None,
-                    kept.quantity,
-                    kept.option_choice_names,
-                )
-                for kept in lunch.items_kept_by_user
-            ),
+            picks=tuple(self._figures_for_pick(pick) for pick in lunch.picks),
+            kept=kept if lunch.items_kept_by_user else (),
         )
         return replace(lunch, nutrition=figures)
+
+    def _figures_for_pick(self, pick: feedr.OrderItem) -> nutrition.ItemNutrition:
+        return self._item_nutrition(
+            pick.item, pick.quantity, (choice.name for choice in pick.option_choices)
+        )
 
     def _item_nutrition(
         self, item: feedr.MenuItem | None, quantity: int, choice_names: Iterable[str]

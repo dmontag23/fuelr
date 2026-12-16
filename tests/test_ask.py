@@ -8,7 +8,7 @@ beef, which leaves £3.05 of the credit.
 import json
 import re
 import sqlite3
-from collections.abc import Callable, Collection, Sequence
+from collections.abc import Collection, Sequence
 from contextlib import closing
 from pathlib import Path
 
@@ -26,11 +26,8 @@ from lunch_table import (
     lunch_table,
 )
 
-from fuelr import cli
-
 MONDAY = "2026-12-14T00:00:00.000Z"
 TUESDAY = "2026-12-15T00:00:00.000Z"
-SAVED_TOKEN = ("fuelr", "feedr-refresh-token")
 OPENAI_API_KEY = ("fuelr", "openai-api-key")
 
 CHICKEN = "Roast chicken with rice and greens"
@@ -111,24 +108,6 @@ SERVED_WITH_ID = "64c0ffee0000000000000301"
 ADD_A_SAUCE_ID = "64c0ffee0000000000000302"
 ROAST_VEGETABLES_ID = "64c0ffee0000000000000402"
 PEPPERCORN_SAUCE_ID = "64c0ffee0000000000000404"
-
-
-@pytest.fixture
-def fuelr(capsys, fake_feedr, keychain, db_path) -> Callable[..., tuple[int, str, str]]:
-    """Runs a fuelr command for a user who has signed in, with the OpenAI API key
-    that the operator configured.
-
-    Returns (exit code, stdout, stderr).
-    """
-    keychain[SAVED_TOKEN] = "refresh-token-1"
-    keychain[OPENAI_API_KEY] = "sk-made-up-key"
-
-    def run(*arguments: str) -> tuple[int, str, str]:
-        code = cli.main(list(arguments))
-        captured = capsys.readouterr()
-        return code, captured.out, captured.err
-
-    return run
 
 
 def saved_lunches(db_path: Path) -> list[tuple]:
@@ -421,8 +400,11 @@ def test_ask_sends_the_model_the_menu_and_the_lunch_of_the_day(
         "number_of_sides": None,
         "number_of_drinks": None,
         "no_lunch": False,
+        "goals": [],
     }
     item_keys = ["item_1", "item_2", "item_3", "item_4", "item_5"]
+    (find_day,) = fake_openai.sent("find day")
+    profile_changes = find_day["text"]["format"]["schema"]["properties"]
     assert reply_about_day["text"]["format"]["schema"] == {
         "type": "object",
         "properties": {
@@ -447,6 +429,8 @@ def test_ask_sends_the_model_the_menu_and_the_lunch_of_the_day(
             "number_of_drinks": {"type": ["integer", "null"]},
             "forget_earlier_changes": {"type": "boolean"},
             "no_lunch": {"type": ["boolean", "null"]},
+            "goals": profile_changes["goals"],
+            "goals_to_remove": profile_changes["goals_to_remove"],
             # Only an item with options can be opened.
             "items_to_open": {
                 "type": "array",
@@ -461,6 +445,8 @@ def test_ask_sends_the_model_the_menu_and_the_lunch_of_the_day(
             "number_of_drinks",
             "forget_earlier_changes",
             "no_lunch",
+            "goals",
+            "goals_to_remove",
             "items_to_open",
         ],
         "additionalProperties": False,
@@ -1029,6 +1015,7 @@ def test_ask_keeps_the_earlier_changes_of_the_day(
         "number_of_sides": None,
         "number_of_drinks": None,
         "no_lunch": False,
+        "goals": [],
     }
 
 
@@ -1340,12 +1327,15 @@ def test_ask_needs_the_openai_api_key(fuelr, fake_feedr, fake_openai, keychain):
     [
         '{"answer": 3}',
         '{"answer": "", "included_items": [{"item": "item_9", "quantity": 1}],'
+        ' "goals": [], "goals_to_remove": [],'
         ' "left_out_items": [], "number_of_sides": null, "number_of_drinks": null,'
         ' "forget_earlier_changes": false, "no_lunch": null}',
         '{"answer": "", "included_items": [], "left_out_items": [],'
+        ' "goals": [], "goals_to_remove": [],'
         ' "number_of_sides": -1, "number_of_drinks": null,'
         ' "forget_earlier_changes": false, "no_lunch": null}',
         '{"answer": "", "included_items": [], "left_out_items": [],'
+        ' "goals": [], "goals_to_remove": [],'
         ' "number_of_sides": null, "number_of_drinks": null,'
         ' "forget_earlier_changes": false, "no_lunch": "yes"}',
     ],
@@ -1769,6 +1759,8 @@ def test_an_answer_with_an_unknown_option_group_or_choice_is_reported(
         "number_of_drinks": None,
         "forget_earlier_changes": False,
         "no_lunch": None,
+        "goals": [],
+        "goals_to_remove": [],
     }
     beef_with_option_group = {
         "item": "item_2",
@@ -2964,10 +2956,9 @@ def test_ask_shows_the_profile_before_saving_exactly_what_the_user_agrees_to(
         "  Foods you avoid: pork and mushrooms\n"
         "  Drinks you avoid: orange juice\n"
         "  Goals:\n"
-        "    Priority 1: target 150 g of protein a day\n"
+        "    Priority 1: target 150 g of protein a day (50 g at lunch)\n"
         "    Priority 2: minimize calories (2,000 kcal a day)\n"
-        "    Priority 2: maximize carbs\n\n"
-        "fuelr does not use your goals to pick lunches yet.\n"
+        "    Priority 2: maximize carbs\n"
     )
     assert (code, out, err) == (
         0,

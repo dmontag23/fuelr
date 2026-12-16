@@ -8,13 +8,14 @@ import sys
 import textwrap
 import unicodedata
 from collections.abc import Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import date
 
 import httpx
 import keyring.errors
 
 from fuelr import core, feedr, llm, picker, store
+from fuelr.goals import Goal
 from fuelr.nutrition import Nutrition
 
 # The codes that a terminal reads as text styles.
@@ -47,7 +48,8 @@ def main(argv: list[str] | None = None) -> int:
         help=(
             'your message, for example "swap the main for the beef on Tuesday", '
             '"show the full menu for Thursday", "show my profile", '
-            '"I don\'t eat pork", or "I aim for 150 g of protein a day"'
+            '"I don\'t eat pork", "maximize protein on Friday", '
+            'or "I aim for 150 g of protein a day"'
         ),
     )
     ask_parser.set_defaults(run=ask)
@@ -184,12 +186,6 @@ def ask(message: list[str]) -> None:
         parts.append(
             _describe_profile("Your fuelr profile after this change", change.after)
         )
-    if (reply.profile is not None and reply.profile.goals) or (
-        change is not None and change.after.goals
-    ):
-        parts.append(
-            _style_text("fuelr does not use your goals to pick lunches yet.", _YELLOW)
-        )
     if not parts:
         if reply.day_reply is None:
             print(
@@ -229,8 +225,8 @@ def _describe_profile(heading: str, profile: store.Profile) -> str:
     return "\n".join(lines)
 
 
-def _describe_goal(goal: store.Goal) -> str:
-    """Names the aim and the daily amount that the user gave, if any."""
+def _describe_goal(goal: Goal) -> str:
+    """Names the aim, the daily amount, and what a target means for lunch."""
     nutrient = {
         "kcal": "calories",
         "protein_g": "protein",
@@ -240,11 +236,11 @@ def _describe_goal(goal: store.Goal) -> str:
     if goal.daily_amount is None:
         return f"{goal.aim} {nutrient}"
     amount = f"{goal.daily_amount:,}".removesuffix(".0")
-    if goal.aim == "target":
-        if goal.nutrient == "kcal":
-            return f"target {amount} kcal a day"
-        return f"target {amount} g of {nutrient} a day"
     unit = "kcal" if goal.nutrient == "kcal" else "g"
+    if goal.aim == "target" and goal.lunch_amount is not None:
+        daily = f"{amount} kcal" if unit == "kcal" else f"{amount} g of {nutrient}"
+        lunch = f"{goal.lunch_amount:,.1f}".removesuffix(".0")
+        return f"target {daily} a day ({lunch} {unit} at lunch)"
     return f"{goal.aim} {nutrient} ({amount} {unit} a day)"
 
 
@@ -278,14 +274,14 @@ def _show_reply_about_day(
         return
     parts = [reply.answer] if reply.answer else []
     lunch_proposal = reply.lunch_proposal
-    # fuelr asks whether to add the sides and drinks that fuelr suggests only
-    # when the user can answer the question in a terminal. When nothing can
-    # answer the question, e.g. when a script runs `fuelr ask` with its input
-    # from a file, the line that suggests the sides and drinks says instead
-    # that fuelr adds them if the user asks.
+    # When the user cannot answer a question, e.g. when a script reads
+    # messages from a file, the proposal tells the user how to ask instead.
     if (
         lunch_proposal is None
-        or not lunch_proposal.suggested_sides_and_drinks
+        or (
+            lunch_proposal.better_main is None
+            and not lunch_proposal.suggested_sides_and_drinks
+        )
         or not sys.stdin.isatty()
     ):
         parts.extend(_describe_reply_about_day(reply))
@@ -296,13 +292,25 @@ def _show_reply_about_day(
             )
         print("\n\n".join(parts))
         return
-    # The question takes the place of the line that suggests the sides and
-    # drinks.
-    parts.append(
-        _describe_lunch_proposal(replace(lunch_proposal, suggested_sides_and_drinks=[]))
-    )
+    parts.append(_describe_lunch_proposal(lunch_proposal, asking=True))
     print("\n\n".join(parts))
-    if _ask_whether_to_add_sides_and_drinks(lunch_proposal):
+    # A switch can leave room for a side that did not fit before. Wait
+    # for the user's answer before offering any sides and drinks.
+    if lunch_proposal.better_main is not None and _ask_for_confirmation(
+        f"  Switch the main on {_name_day(reply.day)} to "
+        f"{_name_and_price(lunch_proposal.better_main.pick)}?"
+    ):
+        reply = core.switch_main_of_lunch(lunch_proposal)
+        print()
+        lunch_proposal = reply.lunch_proposal
+        if lunch_proposal is None:
+            print("\n\n".join(_describe_reply_about_day(reply)))
+            return
+        print(_describe_lunch_proposal(lunch_proposal, asking=True))
+    if (
+        lunch_proposal.suggested_sides_and_drinks
+        and _ask_whether_to_add_sides_and_drinks(lunch_proposal)
+    ):
         reply = core.add_sides_and_drinks_to_lunch(
             reply.day, lunch_proposal.suggested_sides_and_drinks
         )
@@ -345,7 +353,9 @@ def approve(days_of_month: list[int]) -> None:
         )
 
 
-def _describe_lunch_proposal(lunch_proposal: picker.LunchProposal) -> str:
+def _describe_lunch_proposal(
+    lunch_proposal: picker.LunchProposal, *, asking: bool = False
+) -> str:
     """Describes a lunch proposal in lines of text.
 
     Each kind of information has one style: the day is bold, the vendor is cyan,
@@ -381,9 +391,54 @@ def _describe_lunch_proposal(lunch_proposal: picker.LunchProposal) -> str:
     for number_not_reached in lunch_proposal.numbers_not_reached:
         explanation = _explain_why_number_was_not_reached(number_not_reached)
         lines.append(f"  {_style_text(explanation, _YELLOW)}")
-    if lunch_proposal.suggested_sides_and_drinks:
+    if goals := lunch_proposal.overrides.goals:
+        lines.append("  Goals for this day only")
+        for goal in sorted(goals, key=lambda goal: goal.priority):
+            lines.append(f"    Priority {goal.priority}: {_describe_goal(goal)}")
+    if lunch_proposal.previous_main is not None:
+        lines.append(
+            f"  Switched from {lunch_proposal.previous_main} to "
+            f"{lunch_proposal.picks[0].item.name} after your goal change."
+        )
+    if lunch_proposal.better_main is not None:
+        lines.append(
+            "  "
+            + _suggest_main(lunch_proposal.better_main, lunch_proposal.picks[0])
+            + ("" if asking else " fuelr switches to it if you ask.")
+        )
+    if lunch_proposal.suggested_sides_and_drinks and not asking:
         lines.append(f"  {_suggest_sides_and_drinks(lunch_proposal)}")
     return "\n".join(lines)
+
+
+def _name_and_price(pick: feedr.OrderItem) -> str:
+    """Names a suggestion with the choices included in its price."""
+    name = _name_with_quantity(pick.item.name, pick.quantity)
+    price = _to_pounds(pick.price_pence)
+    if pick.option_choices:
+        choices = _join_in_words([choice.name for choice in pick.option_choices], "and")
+        return f"{name} ({choices} · {price})"
+    return f"{name} ({price})"
+
+
+def _suggest_main(suggestion: picker.BetterMain, current: feedr.OrderItem) -> str:
+    """Explains how much the proposed switch would change the lunch."""
+    amount = f"{abs(suggestion.difference):.1f}".removesuffix(".0")
+    if amount == "0":
+        amount = "less than 0.1"
+    elif suggestion.estimated:
+        amount = "~" + amount
+    if suggestion.nutrient == "kcal":
+        comparison = "more" if suggestion.difference > 0 else "fewer"
+        difference = f"{amount} {comparison} calories"
+    else:
+        comparison = "more" if suggestion.difference > 0 else "less"
+        nutrient = suggestion.nutrient.removesuffix("_g")
+        difference = f"{amount} g {comparison} {nutrient}"
+    return (
+        f"{_name_and_price(suggestion.pick)} fits your goals better than "
+        f"{current.item.name}, with {difference}."
+    )
 
 
 @dataclass(frozen=True)
@@ -712,11 +767,7 @@ def _ask_whether_to_add_sides_and_drinks(lunch_proposal: picker.LunchProposal) -
     """
     credit_left_pence = lunch_proposal.credit_pence - lunch_proposal.credit_used_pence
     sides_and_drinks = _join_in_words(
-        [
-            f"{_name_with_quantity(order_item.item.name, order_item.quantity)} "
-            f"({_to_pounds(order_item.price_pence)})"
-            for order_item in lunch_proposal.suggested_sides_and_drinks
-        ],
+        [_name_and_price(item) for item in lunch_proposal.suggested_sides_and_drinks],
         "and",
     )
     return _ask_for_confirmation(
@@ -745,6 +796,11 @@ def _explain_why_lunch_is_not_changed(reply: core.ReplyAboutDay) -> str:
     reason = reply.reason_lunch_is_not_changed
     if reason is core.ReasonLunchIsNotChanged.MENU_IS_NOT_AVAILABLE:
         explanation = f"Feedr has no menu for {day}."
+    elif reason is core.ReasonLunchIsNotChanged.SUGGESTION_CHANGED:
+        explanation = (
+            f"The lunch or menu for {day} changed. fuelr did not switch the main. "
+            "Ask again to see the latest options."
+        )
     else:
         explanation = (
             f"fuelr did not change the lunch, because ordering for {day} has closed."
@@ -815,11 +871,7 @@ def _suggest_sides_and_drinks(lunch_proposal: picker.LunchProposal) -> str:
     """
     credit_left_pence = lunch_proposal.credit_pence - lunch_proposal.credit_used_pence
     sides_and_drinks = _join_in_words(
-        [
-            f"{_name_with_quantity(order_item.item.name, order_item.quantity)} "
-            f"({_to_pounds(order_item.price_pence)})"
-            for order_item in lunch_proposal.suggested_sides_and_drinks
-        ],
+        [_name_and_price(item) for item in lunch_proposal.suggested_sides_and_drinks],
         "and",
     )
     return (

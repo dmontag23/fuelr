@@ -4,9 +4,12 @@ import enum
 from collections.abc import Callable, Collection
 from dataclasses import dataclass, replace
 from datetime import date
+from itertools import combinations, product
 
 from fuelr import feedr
+from fuelr.goals import Goal
 from fuelr.nutrition import LunchNutrition
+from fuelr.ranking import Ranking
 
 # Reads the option groups of a menu item from Feedr. Each read is one request
 # to Feedr, so the picker reads the option groups only of an item that the
@@ -143,6 +146,13 @@ class LunchOverrides:
     # other changes stay, so that they apply again when the user asks for lunch
     # again.
     no_lunch: bool = False
+    # Goals for the day take precedence over standing goals.
+    goals: tuple[Goal, ...] = ()
+
+    @property
+    def has_item_changes(self) -> bool:
+        """A goal alone leaves the picker free to choose the whole lunch."""
+        return replace(self, goals=()) != LunchOverrides()
 
 
 @dataclass(frozen=True)
@@ -208,6 +218,16 @@ class NumberNotReached:
 
 
 @dataclass(frozen=True)
+class BetterMain:
+    """A main that fits the rest of the lunch and improves the deciding goal."""
+
+    pick: feedr.OrderItem
+    nutrient: str
+    difference: float
+    estimated: bool
+
+
+@dataclass(frozen=True)
 class LunchProposal:
     """What fuelr proposes for one lunch day."""
 
@@ -264,6 +284,8 @@ class LunchProposal:
     # The figures for the lunch exclude the sides and drinks that fuelr only
     # suggests. MenuChecks adds the figures once the picker has made the lunch.
     nutrition: LunchNutrition = LunchNutrition()
+    better_main: BetterMain | None = None
+    previous_main: str | None = None
 
     @property
     def credit_used_pence(self) -> int:
@@ -284,6 +306,9 @@ def propose_lunch(
     items_kept_by_user: Collection[feedr.OrderedItem],
     items_user_asked_to_cancel: Collection[feedr.OrderedItem],
     ordered_by_user: bool,
+    ranking: Ranking | None = None,
+    *,
+    switch_for_goals: bool = False,
 ) -> LunchProposal:
     """Proposes a main, and sides and drinks for the credit that the main leaves.
 
@@ -378,8 +403,34 @@ def propose_lunch(
         for included_item in overrides.included_items
         if included_item.category is not feedr.ItemCategory.MAIN
     ]
+    # When the main has a choice of bases, compare them with the rest of
+    # the lunch. A paid upgrade must not displace a side the user kept.
+    kept_sides = []
+    if (
+        ranking is not None
+        and sides_and_drinks
+        and any(
+            (item := items_by_core_id.get(main.core_id)) is not None
+            and item.needs_option_choice
+            for main in mains_asked_for + mains_picked_by_fuelr
+        )
+    ):
+        kept_sides, _, _ = _prepare_included_items(
+            sides_and_drinks,
+            items_by_core_id,
+            user,
+            credit_pence,
+            read_option_groups,
+            None,
+        )
     picks, included_items_not_added, option_choices_not_used = _prepare_included_items(
-        mains_asked_for, items_by_core_id, user, credit_pence, read_option_groups
+        mains_asked_for,
+        items_by_core_id,
+        user,
+        credit_pence,
+        read_option_groups,
+        ranking,
+        kept_sides,
     )
     # The main of the lunch when the main can no longer be proposed, e.g.
     # because the main has sold out: the main that fuelr picked, or else the
@@ -393,6 +444,8 @@ def propose_lunch(
             user,
             credit_pence,
             read_option_groups,
+            ranking,
+            kept_sides,
         )
         option_choices_not_used.extend(more_option_choices_not_used)
         main_not_added = next(iter(mains_not_added), None)
@@ -416,37 +469,51 @@ def propose_lunch(
     main_is_optional = (
         user_keeps_main
         or ordered_by_user
-        or (order_has_no_main and overrides != LunchOverrides())
+        or (order_has_no_main and overrides.has_item_changes)
     )
     if not picks and main_is_optional:
         if main_not_added is not None:
             included_items_not_added.insert(0, main_not_added)
     elif not picks:
         credit_for_main_pence = credit_pence
+        sides_and_drinks_that_fit = []
         # On a lunch that the user has changed, the main that fuelr picks has to
         # fit next to the sides and drinks that the lunch keeps, so that a main
         # that has sold out, or "not the chicken", does not cost the user a
         # side or a drink that the user has seen in the lunch.
-        if overrides != LunchOverrides():
+        if overrides.has_item_changes:
             sides_and_drinks_that_fit, _, _ = _prepare_included_items(
                 sides_and_drinks,
                 items_by_core_id,
                 user,
                 credit_pence,
                 read_option_groups,
+                ranking,
             )
             credit_for_main_pence -= sum(
                 pick.price_pence for pick in sides_and_drinks_that_fit
             )
         main, reasons_for_no_main = _pick_main(
-            menu, user, left_out_core_ids, read_option_groups, credit_for_main_pence
+            menu,
+            user,
+            left_out_core_ids,
+            read_option_groups,
+            credit_for_main_pence,
+            ranking,
+            sides_and_drinks_that_fit,
         )
         # When no main fits next to the sides and drinks, fuelr picks from every
         # main that fits the credit. The sides and drinks that then no longer
         # fit are not added, and the user is told why.
         if main is None and credit_for_main_pence < credit_pence:
             main, reasons_for_no_main = _pick_main(
-                menu, user, left_out_core_ids, read_option_groups, credit_pence
+                menu,
+                user,
+                left_out_core_ids,
+                read_option_groups,
+                credit_pence,
+                ranking,
+                [],
             )
         if main is not None:
             picks = [main]
@@ -472,7 +539,8 @@ def propose_lunch(
     # that `propose` would propose. On a day on which the user ordered on
     # Feedr's website, the lunch is what the user ordered, so fuelr adds no side
     # or drink that the user did not ask for.
-    adds_unasked_items = overrides == LunchOverrides() and not ordered_by_user
+    adds_unasked_items = not overrides.has_item_changes and not ordered_by_user
+    better_main = None
     if picks or main_is_optional:
         included_picks, sides_and_drinks_not_added, more_option_choices_not_used = (
             _prepare_included_items(
@@ -481,10 +549,64 @@ def propose_lunch(
                 user,
                 credit_pence - sum(pick.price_pence for pick in picks),
                 read_option_groups,
+                ranking,
+                picks,
             )
         )
         picks.extend(included_picks)
         option_choices_not_used.extend(more_option_choices_not_used)
+        # Only reconsider a main that a previous edit kept from fuelr's
+        # picks. A main the user named, or ordered directly, stays put.
+        can_switch = (
+            not mains_asked_for
+            and not user_keeps_main
+            and not ordered_by_user
+            and bool(picks)
+            and any(
+                kept.core_id == picks[0].item.core_id for kept in mains_picked_by_fuelr
+            )
+        )
+
+        def find_better_main() -> BetterMain | None:
+            if not can_switch or ranking is None:
+                return None
+            remaining = credit_pence - sum(pick.price_pence for pick in picks[1:])
+            alternative, _ = _pick_main(
+                menu,
+                user,
+                left_out_core_ids | {picks[0].item.core_id},
+                read_option_groups,
+                remaining,
+                ranking,
+                picks[1:],
+            )
+            if alternative is None:
+                return None
+            change = ranking.improvement(picks, [alternative, *picks[1:]])
+            return BetterMain(alternative, *change) if change is not None else None
+
+        if switch_for_goals and (replacement := find_better_main()) is not None:
+            # A change of goals asks for a new pick. Save the switch as
+            # fuelr's choice so that another change of goals can switch it
+            # again. Recalculate the remaining credit before suggesting sides.
+            old_id = picks[0].item.core_id
+            picks[0] = replacement.pick
+            new_main = replacement.pick.item
+            overrides = replace(
+                overrides,
+                included_items=tuple(
+                    IncludedItem(
+                        new_main.core_id,
+                        new_main.name,
+                        new_main.category,
+                        1,
+                        picked_by_fuelr=True,
+                    )
+                    if kept.core_id == old_id
+                    else kept
+                    for kept in overrides.included_items
+                ),
+            )
         filled_credit = _fill_credit(
             menu,
             user,
@@ -497,11 +619,16 @@ def propose_lunch(
             left_out_core_ids,
             adds_unasked_items,
             sides_and_drinks_not_added,
+            ranking,
         )
         picks.extend(filled_credit.sides_and_drinks)
         included_items_not_added.extend(filled_credit.sides_and_drinks_not_added)
         suggested_sides_and_drinks = filled_credit.suggested_sides_and_drinks
         numbers_not_reached = filled_credit.numbers_not_reached
+        if not switch_for_goals:
+            # An unrelated edit keeps the chosen main. Offer a switch only
+            # if it leaves room for the sides and drinks the user just added.
+            better_main = find_better_main()
     return LunchProposal(
         lunch_day=menu.lunch_day,
         day=day,
@@ -515,6 +642,7 @@ def propose_lunch(
         option_choices_not_used=option_choices_not_used,
         numbers_not_reached=numbers_not_reached,
         suggested_sides_and_drinks=suggested_sides_and_drinks,
+        better_main=better_main,
     )
 
 
@@ -553,7 +681,7 @@ def find_proposed_option_choices(
     Returns None when the item can no longer be ordered with the proposed
     option choices: Feedr no longer offers one of the option choices, one of
     the option choices can no longer be proposed to the user, or Feedr now
-    requires more choices from an option group than fuelr proposed. `approve`
+    requires more choices or allows fewer than fuelr proposed. `approve`
     asks this before `approve` orders an item, because the option groups of
     the item and the user's Feedr profile can change between the proposal and
     the order.
@@ -578,6 +706,9 @@ def find_proposed_option_choices(
         )
         if number_of_choices < option_group.number_of_required_choices:
             return None
+        maximum = option_group.maximum_number_of_choices
+        if maximum is not None and number_of_choices > maximum:
+            return None
     return option_choices
 
 
@@ -587,8 +718,10 @@ def _pick_main(
     left_out_core_ids: set[str],
     read_option_groups: ReadOptionGroups,
     credit_pence: int,
+    ranking: Ranking | None,
+    other_picks: list[feedr.OrderItem],
 ) -> tuple[feedr.OrderItem | None, ReasonsItemsAreLeftOut | None]:
-    """Picks the main that uses the most of a credit.
+    """Picks the main that fits the goals, breaking ties by price and menu order.
 
     The credit is the credit of the day, or the credit that the sides and
     drinks of a lunch leave. Never picks a main that the user left out. Returns
@@ -609,8 +742,16 @@ def _pick_main(
     # with the same price in the order in which Feedr lists the mains, so of
     # two mains with the same price, the main that Feedr lists first is tried
     # first.
+    candidates = []
     for main in sorted(fitting_mains, key=lambda main: -main.price_pence):
-        choices_or_reason = _choose_option_choices(main, user, read_option_groups)
+        choices_or_reason = _choose_option_choices(
+            main,
+            user,
+            read_option_groups,
+            ranking=ranking,
+            credit_pence=credit_pence,
+            other_picks=other_picks,
+        )
         if isinstance(choices_or_reason, ReasonItemIsLeftOut):
             reasons_mains_are_left_out.add(choices_or_reason)
             continue
@@ -621,7 +762,11 @@ def _pick_main(
         if main_with_option_choices.price_pence > credit_pence:
             reasons_mains_are_left_out.add(ReasonItemIsLeftOut.COSTS_MORE_THAN_CREDIT)
             continue
-        return main_with_option_choices, None
+        if ranking is None:
+            return main_with_option_choices, None
+        candidates.append(main_with_option_choices)
+    if candidates and ranking is not None:
+        return ranking.best(candidates, lambda pick: [pick, *other_picks]), None
     return None, replace(
         reasons_for_no_main,
         reasons_items_are_left_out=frozenset(reasons_mains_are_left_out),
@@ -660,8 +805,9 @@ def _fill_credit(
     left_out_core_ids: set[str],
     adds_unasked_items: bool,
     sides_and_drinks_not_added: list[IncludedItemNotAdded],
+    ranking: Ranking | None,
 ) -> _FilledCredit:
-    """Fills the credit that the lunch leaves with sides and drinks.
+    """Fills the credit that the lunch leaves with sides, drinks, and paid extras.
 
     `picks` are the items that the lunch has already: the main and the items
     that the lunch keeps. `items_kept_by_user` are the items of the day's order
@@ -679,7 +825,11 @@ def _fill_credit(
     drinks after "another drink", the fill also first adds sides or drinks
     until the lunch has the number.
 
-    The fill then keeps the lunch balanced: when the lunch has as many sides as
+    With goals, the fill compares each addition with the lunch so far. A paid
+    extra can take the place of a side or drink on a lunch that the user has
+    not changed. The fill adds an extra by replacing the pick it belongs to.
+
+    Without goals, the fill keeps the lunch balanced. When it has as many sides as
     drinks, the fill adds a side and a drink together, and otherwise the fill
     first adds an item of the category that the lunch has fewer of. A side and
     a drink that fit the credit together are therefore added even when one
@@ -689,8 +839,8 @@ def _fill_credit(
 
     Never adds more sides or more drinks than the user asked for, and never
     adds an item of `left_out_core_ids` or an item that the lunch has already.
-    Stops when no other side or drink fits the credit that is left. A side or a
-    drink is added at most once.
+    Stops when nothing else fits the credit. A side or a drink is added at
+    most once.
     """
     core_ids_in_lunch = {pick.item.core_id for pick in picks} | {
         item.core_id for item in items_kept_by_user
@@ -716,12 +866,13 @@ def _fill_credit(
     candidates = {
         item.core_id: feedr.OrderItem(item, []) for item in fitting_sides_and_drinks
     }
-    # The candidates that need an option choice and have none yet. fuelr makes
-    # the option choices of a candidate only when the candidate is about to be
-    # added, because fuelr has to ask Feedr for the option groups of the
-    # candidate, and each read is one request to Feedr.
+    # Without goals, fuelr can wait to read an item's option groups from Feedr
+    # until it is about to add the item. With goals, the fill needs the figures
+    # of the required choices when it compares the items.
     ids_of_candidates_without_option_choices = {
-        item.core_id for item in fitting_sides_and_drinks if item.needs_option_choice
+        item.core_id
+        for item in fitting_sides_and_drinks
+        if ranking is None and item.needs_option_choice
     }
     categories = (feedr.ItemCategory.SIDE, feedr.ItemCategory.DRINK)
     # The category and the quantity of each item that the user keeps. An item
@@ -794,37 +945,58 @@ def _fill_credit(
             for category, number in numbers_to_reach.items()
             if numbers_in_lunch[category] < number
         }
-        next_sides_and_drinks = _find_next_sides_and_drinks(
-            [
-                candidate
-                for candidate in candidates.values()
-                if candidate.item.category in categories_below_number
-            ],
-            credit_left_pence,
-            numbers_in_lunch,
-        )
-        # Whether the next sides and drinks are for a number to reach, which
-        # the fill adds to every lunch.
-        added_for_number = bool(next_sides_and_drinks)
-        if not next_sides_and_drinks:
-            for category in categories_below_number:
-                credit_left_when_number_was_not_reached.setdefault(
-                    category, credit_left_pence
-                )
-            categories_with_room = {
-                category
-                for category, number in numbers_asked_for.items()
-                if number is None or numbers_in_lunch[category] < number
-            }
+        candidates_with_room = [
+            candidate
+            for candidate in candidates.values()
+            if (limit := numbers_asked_for[candidate.item.category]) is None
+            or numbers_in_lunch[candidate.item.category] < limit
+        ]
+        if ranking is None:
             next_sides_and_drinks = _find_next_sides_and_drinks(
                 [
                     candidate
                     for candidate in candidates.values()
-                    if candidate.item.category in categories_with_room
+                    if candidate.item.category in categories_below_number
                 ],
                 credit_left_pence,
                 numbers_in_lunch,
             )
+            added_for_number = bool(next_sides_and_drinks)
+            if not added_for_number:
+                next_sides_and_drinks = _find_next_sides_and_drinks(
+                    candidates_with_room, credit_left_pence, numbers_in_lunch
+                )
+        else:
+            lunch = picks + sides_and_drinks + suggested_sides_and_drinks
+            next_lunch, added_for_number = _fill_by_goals(
+                ranking,
+                user,
+                read_option_groups,
+                lunch,
+                candidates_with_room,
+                credit_left_pence,
+                numbers_in_lunch,
+                numbers_to_reach,
+                adds_unasked_items,
+            )
+            next_sides_and_drinks = next_lunch[len(lunch) :]
+            # A paid extra changes the price of an item already in the lunch.
+            # An extra alone can win this round and still leave room for more.
+            updated = next_lunch[: len(lunch)]
+            if updated != lunch:
+                credit_left_pence -= sum(
+                    after.price_pence - before.price_pence
+                    for before, after in zip(lunch, updated, strict=True)
+                )
+                picks[:] = updated[: len(picks)]
+                sides_and_drinks[:] = updated[len(picks) :]
+                if not next_sides_and_drinks:
+                    continue
+        if not added_for_number:
+            for category in categories_below_number:
+                credit_left_when_number_was_not_reached.setdefault(
+                    category, credit_left_pence
+                )
         if not next_sides_and_drinks:
             return _end_fill(
                 sides_and_drinks,
@@ -867,6 +1039,188 @@ def _fill_credit(
             else:
                 option_choices, _ = choices_or_reason
                 candidates[item.core_id] = feedr.OrderItem(item, option_choices)
+
+
+def _fill_by_goals(
+    ranking: Ranking,
+    user: feedr.CanteenUser,
+    read_option_groups: ReadOptionGroups,
+    lunch: list[feedr.OrderItem],
+    candidates: list[feedr.OrderItem],
+    credit_left_pence: int,
+    numbers_in_lunch: dict[feedr.ItemCategory, int],
+    numbers_to_reach: dict[feedr.ItemCategory, int],
+    adds_unasked_items: bool,
+) -> tuple[list[feedr.OrderItem], bool]:
+    """Compares the next additions and says whether they fill a number requested.
+
+    Compare up to two additions at a time, as for a side and a drink. Two
+    cheaper sides can together get closer to a protein target than either an
+    expensive side or a side and a drink. Reconsider the options on each round
+    because the lunch can now be closer to the target.
+    """
+    available = []
+    for candidate in candidates:
+        if candidate.price_pence > credit_left_pence:
+            continue
+        if candidate.item.needs_option_choice:
+            choices = _choose_option_choices(
+                candidate.item,
+                user,
+                read_option_groups,
+                ranking=ranking,
+                credit_pence=credit_left_pence,
+                other_picks=lunch,
+            )
+            if isinstance(choices, ReasonItemIsLeftOut):
+                continue
+            candidate = replace(candidate, option_choices=choices[0])
+        if candidate.price_pence <= credit_left_pence:
+            available.append(candidate)
+
+    remaining = {
+        category: number - numbers_in_lunch[category]
+        for category, number in numbers_to_reach.items()
+    }
+    requested = [pick for pick in available if remaining[pick.item.category] > 0]
+    items = requested or available
+    pairs = [
+        [first, second]
+        for index, first in enumerate(items)
+        for second in items[index + 1 :]
+        if first.price_pence + second.price_pence <= credit_left_pence
+        and (
+            not requested
+            or first.item.category is not second.item.category
+            or remaining[first.item.category] >= 2
+        )
+    ]
+    # Reach the number the user asked for even when fewer items would get
+    # closer to a goal, e.g. two drinks when the user minimizes calories.
+    if requested and pairs and sum(max(count, 0) for count in remaining.values()) > 2:
+        pairs = _keep_room_for_requested_items(
+            pairs, requested, remaining, credit_left_pence
+        )
+    lunches = [lunch + pair for pair in pairs]
+    paired_ids = {item.item.core_id for pair in pairs for item in pair}
+    if not requested and adds_unasked_items and credit_left_pence > 0:
+        for with_extra, left in _lunches_with_extra(
+            lunch, user, read_option_groups, credit_left_pence
+        ):
+            partners = [item for item in available if item.price_pence <= left]
+            paired_ids.update(item.item.core_id for item in partners)
+            lunches.extend([*with_extra, item] for item in partners)
+            # Two extras can beat a single side. Check the vendor's limit
+            # again after adding the first, e.g. at most two extra toppings.
+            second_extras = _lunches_with_extra(
+                with_extra, user, read_option_groups, left
+            )
+            lunches.extend(pair for pair, _ in second_extras)
+            if not partners and not second_extras:
+                lunches.append(with_extra)
+    # A single item can compete with a pair only when nothing fits beside it.
+    # For example, a light side can leave just enough credit for a sugary
+    # drink. Compare the two together with a side that uses the whole credit.
+    if not requested or not pairs:
+        lunches.extend(
+            [*lunch, item] for item in items if item.item.core_id not in paired_ids
+        )
+    if not lunches:
+        return lunch, False
+
+    def tie_break(next_lunch: list[feedr.OrderItem]) -> tuple[bool, int]:
+        sides = numbers_in_lunch[feedr.ItemCategory.SIDE]
+        drinks = numbers_in_lunch[feedr.ItemCategory.DRINK]
+        added = next_lunch[len(lunch) :]
+        added_sides = sum(
+            pick.item.category is feedr.ItemCategory.SIDE for pick in added
+        )
+        added_drinks = len(added) - added_sides
+        if sides == drinks:
+            balanced = added_sides == added_drinks == 1
+        else:
+            balanced = abs(sides + added_sides - drinks - added_drinks) < abs(
+                sides - drinks
+            )
+        return not balanced, -sum(pick.price_pence for pick in next_lunch)
+
+    # Keep filling the lunch even if every addition moves away from a goal.
+    # For a tie, prefer a balanced lunch, then the price, then menu order.
+    lunches.sort(key=tie_break)
+    return ranking.best(lunches, lambda picks: picks), bool(requested)
+
+
+def _keep_room_for_requested_items(
+    pairs: list[list[feedr.OrderItem]],
+    requested: list[feedr.OrderItem],
+    remaining: dict[feedr.ItemCategory, int],
+    credit_left_pence: int,
+) -> list[list[feedr.OrderItem]]:
+    """Keeps the pairs that leave room for the most other requested items.
+
+    For example, three drinks at £1 each can fit a credit of £3.05, but a
+    drink at £1.95 would leave too little credit for the other two drinks.
+    """
+    cheapest_first = sorted(requested, key=lambda pick: pick.price_pence)
+
+    def number_that_fit(pair: list[feedr.OrderItem]) -> int:
+        credit = credit_left_pence
+        needed = remaining.copy()
+        for pick in pair:
+            credit -= pick.price_pence
+            needed[pick.item.category] -= 1
+        count = 0
+        for pick in cheapest_first:
+            if pick.price_pence > credit:
+                break
+            if needed[pick.item.category] > 0 and pick not in pair:
+                count += 1
+                credit -= pick.price_pence
+                needed[pick.item.category] -= 1
+        return count
+
+    counts = [number_that_fit(pair) for pair in pairs]
+    most = max(counts)
+    return [pair for pair, count in zip(pairs, counts, strict=True) if count == most]
+
+
+def _lunches_with_extra(
+    lunch: list[feedr.OrderItem],
+    user: feedr.CanteenUser,
+    read_option_groups: ReadOptionGroups,
+    credit_left_pence: int,
+) -> list[tuple[list[feedr.OrderItem], int]]:
+    """Gives each lunch with one more paid extra and the credit left for it."""
+    if credit_left_pence <= 0:
+        return []
+    options = []
+    for index, pick in enumerate(lunch):
+        if not pick.item.has_option_groups:
+            continue
+        for group in read_option_groups(pick.item):
+            if group.number_of_required_choices:
+                continue
+            count = sum(
+                choice.group_id == group.group_id for choice in pick.option_choices
+            )
+            if (
+                group.maximum_number_of_choices is not None
+                and count >= group.maximum_number_of_choices
+            ):
+                continue
+            for choice in group.choices:
+                cost = choice.price_pence * pick.quantity
+                if (
+                    0 < cost <= credit_left_pence
+                    and choice not in pick.option_choices
+                    and _can_propose_option_choice(choice, user)
+                ):
+                    updated = lunch.copy()
+                    updated[index] = replace(
+                        pick, option_choices=[*pick.option_choices, choice]
+                    )
+                    options.append((updated, credit_left_pence - cost))
+    return options
 
 
 def _end_fill(
@@ -1013,6 +1367,8 @@ def _prepare_included_items(
     user: feedr.CanteenUser,
     credit_left_pence: int,
     read_option_groups: ReadOptionGroups,
+    ranking: Ranking | None,
+    other_picks: list[feedr.OrderItem] | None = None,
 ) -> tuple[
     list[feedr.OrderItem], list[IncludedItemNotAdded], list[OptionChoiceNotUsed]
 ]:
@@ -1030,7 +1386,13 @@ def _prepare_included_items(
     for included_item in included_items:
         item = items_by_core_id.get(included_item.core_id)
         pick_or_reasons = _prepare_included_item(
-            included_item, item, user, credit_left_pence, read_option_groups
+            included_item,
+            item,
+            user,
+            credit_left_pence,
+            read_option_groups,
+            ranking,
+            (other_picks or []) + picks,
         )
         if isinstance(pick_or_reasons, tuple):
             pick, more_option_choices_not_used = pick_or_reasons
@@ -1052,6 +1414,8 @@ def _prepare_included_item(
     user: feedr.CanteenUser,
     credit_left_pence: int,
     read_option_groups: ReadOptionGroups,
+    ranking: Ranking | None,
+    other_picks: list[feedr.OrderItem],
 ) -> tuple[feedr.OrderItem, list[OptionChoiceNotUsed]] | ReasonsItemsAreLeftOut | None:
     """Prepares one item that the lunch keeps.
 
@@ -1069,7 +1433,19 @@ def _prepare_included_item(
     if not fitting_items:
         return reasons
     choices_or_reason = _choose_option_choices(
-        item, user, read_option_groups, included_item.option_groups
+        item,
+        user,
+        read_option_groups,
+        included_item.option_groups,
+        ranking=ranking,
+        credit_pence=credit_left_pence,
+        quantity=included_item.quantity,
+        other_picks=other_picks,
+        reserve_pence=sum(
+            pick.price_pence for pick in other_picks if not _is_main(pick.item)
+        )
+        if _is_main(item)
+        else 0,
     )
     if isinstance(choices_or_reason, ReasonItemIsLeftOut):
         return replace(
@@ -1115,6 +1491,12 @@ def _choose_option_choices(
     user: feedr.CanteenUser,
     read_option_groups: ReadOptionGroups,
     chosen_option_groups: tuple[ChosenOptionGroup, ...] = (),
+    *,
+    ranking: Ranking | None = None,
+    credit_pence: int | None = None,
+    quantity: int = 1,
+    other_picks: list[feedr.OrderItem] | None = None,
+    reserve_pence: int = 0,
 ) -> tuple[list[feedr.OptionChoice], list[OptionChoiceNotUsed]] | ReasonItemIsLeftOut:
     """Makes the option choices that Feedr requires for an item, with the choices
     that the user asked for.
@@ -1122,8 +1504,8 @@ def _choose_option_choices(
     From an option group that the user asked for choices from, takes the
     user's choices that Feedr still offers and that can be proposed to the
     user, at most as many as Feedr allows. From each option group, then takes
-    as many more choices as Feedr requires, starting with the choice that Feedr
-    lists first and skipping every choice that cannot be proposed to the user.
+    as many more choices as Feedr requires. When there are goals, compare
+    the affordable combinations. Otherwise take the first fitting choices.
     Takes no other choice from an option group that the user can leave empty.
 
     Returns the option choices, and the choices that the user asked for and
@@ -1139,7 +1521,7 @@ def _choose_option_choices(
         chosen_option_group.group_id: chosen_option_group
         for chosen_option_group in chosen_option_groups
     }
-    option_choices = []
+    groups = []
     option_choices_not_used = []
     for option_group in read_option_groups(item):
         offered_choices = {choice.choice_id: choice for choice in option_group.choices}
@@ -1170,14 +1552,14 @@ def _choose_option_choices(
                 or len(choices_of_group) < option_group.maximum_number_of_choices
             ):
                 choices_of_group.append(choice)
-        for choice in option_group.choices:
-            if len(choices_of_group) >= option_group.number_of_required_choices:
-                break
-            if choice not in choices_of_group and _can_propose_option_choice(
-                choice, user
-            ):
-                choices_of_group.append(choice)
-        if len(choices_of_group) < option_group.number_of_required_choices:
+        needed = max(0, option_group.number_of_required_choices - len(choices_of_group))
+        available = [
+            choice
+            for choice in option_group.choices
+            if choice not in choices_of_group
+            and _can_propose_option_choice(choice, user)
+        ]
+        if len(available) < needed:
             # A group can have enough choices for the user's Feedr profile
             # until fuelr leaves out a food the user avoids. Tell the user
             # which profile ruled out the item.
@@ -1187,7 +1569,40 @@ def _choose_option_choices(
             if number_that_fit_feedr_profile >= option_group.number_of_required_choices:
                 return ReasonItemIsLeftOut.HAS_REQUIRED_OPTION_EXCLUDED_BY_PROFILE
             return ReasonItemIsLeftOut.HAS_REQUIRED_OPTION_WITHOUT_FITTING_CHOICE
-        option_choices.extend(choices_of_group)
+        if ranking is None or not needed:
+            groups.append([choices_of_group + available[:needed]])
+        else:
+            groups.append(
+                [
+                    choices_of_group + list(rest)
+                    for rest in combinations(available, needed)
+                ]
+            )
+    if ranking is None:
+        return [
+            choice for group in groups for choice in group[0]
+        ], option_choices_not_used
+    # Compare complete sets of choices so that a paid base cannot take
+    # the credit needed for a second required group.
+    candidates = []
+    for selection in product(*groups):
+        pick = feedr.OrderItem(
+            item, [choice for group in selection for choice in group], quantity
+        )
+        if credit_pence is None or pick.price_pence <= credit_pence:
+            candidates.append(pick)
+    if not candidates:
+        return ReasonItemIsLeftOut.COSTS_MORE_THAN_CREDIT
+    if reserve_pence and credit_pence is not None:
+        # An explicit main still takes precedence when even its cheapest
+        # possible combination leaves too little credit for the sides.
+        candidates = [
+            pick
+            for pick in candidates
+            if pick.price_pence + reserve_pence <= credit_pence
+        ] or candidates
+    best = ranking.best(candidates, lambda pick: [*(other_picks or []), pick])
+    option_choices = best.option_choices
     return option_choices, option_choices_not_used
 
 

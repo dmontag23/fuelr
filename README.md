@@ -28,11 +28,17 @@ Asks for your Feedr email and password, signs you in, and saves the session.
 fuelr propose
 ```
 
-Proposes a lunch for each lunch day that is open for ordering and has no order yet. fuelr picks the main that uses the most of your credit. fuelr then fills the credit that the main leaves with sides and drinks: one side and one drink at a time, for as long as another side or drink fits.
+Proposes a lunch for each open day without an order. With no goals, fuelr picks the most expensive main that fits your credit, then adds sides and drinks in balanced pairs where possible.
+
+With goals, fuelr compares mains with their required choices. It aims for one third of each daily target at lunch, so 150 g of protein a day means 50 g at lunch. A goal to maximize or minimize a nutrient favours more or less of it. When you give no amount, fuelr uses the average main on that day's menu to compare different nutrients.
+
+Goals at the same priority count together. A lower priority decides between lunches within 10% of the best score at the preceding priority. If mains still tie, the higher price wins, then the earlier main on the menu.
+
+After picking the main, fuelr compares sides, drinks, and paid extras such as extra chicken. It looks up to two additions ahead and keeps filling the basket as long as something fits, even if that takes lunch past a target. Goals take priority over balancing sides and drinks, and the lunch always stays within your credit.
 
 fuelr leaves out sides you would eat only with other food, such as sauces, dips, dressings, and garnishes. It also checks the foods and drinks you avoid. A food applies to everything, including drinks. If you avoid dairy, fuelr leaves out milkshakes. If you avoid drinking orange juice, it can still pick a dessert made with orange juice.
 
-fuelr checks the allergens and dietary labels the vendor declares against your Feedr profile. For a required option, such as a base, fuelr takes the first choice that passes those checks and fits your saved food and drink preferences. It leaves optional extras out.
+fuelr checks the allergens and dietary labels the vendor declares against your Feedr profile. The same checks and your saved food and drink preferences apply to options. Without goals, fuelr takes the first fitting required choice and leaves optional extras out.
 
 Each proposed lunch shows calories, protein, carbs, and fat for each item and selected option, followed by the total. The figures include the quantity shown. For a single item with no options, fuelr prints the figures once. In a narrow terminal, the figures appear below the names.
 
@@ -55,11 +61,16 @@ Use `ask` to see or change your fuelr profile, even when there are no lunches to
 - `fuelr ask "Show my profile"`
 - `fuelr ask "I don't eat pork or drink orange juice"`
 - `fuelr ask "I aim for 2,000 kcal and 150 g of protein a day"`
+- `fuelr ask "Maximize protein first, then minimize calories"`
 - `fuelr ask "I eat pork again. Remove my calorie goal"`
 
 fuelr shows exactly what it would save. Type `y` or `yes` in the terminal to save it. You can keep separate lists of foods and drinks you avoid, and set daily goals for calories, protein, carbs, and fat. You can aim for a particular amount, as much as possible, or as little as possible, and say which goals matter most.
 
-After you confirm a change to foods or drinks, fuelr checks your open, unordered proposals again and shows the lunches that changed. It leaves existing orders alone. Daily goals are saved, but they do not affect the picks yet.
+After you confirm a change to foods, drinks, or goals, fuelr checks your open, unordered proposals again and shows the lunches that changed. It leaves existing orders alone.
+
+For a goal on just one day, run `fuelr ask "Maximize protein on Thursday"` or `fuelr ask "Aim for 50 g of protein at lunch on Thursday"`. The day's goals come first and replace your usual goals for the same nutrients. Use `fuelr ask "Use my usual goals on Thursday"` to clear them. These requests leave your saved profile alone.
+
+When you change goals, fuelr can switch a main it picked and tells you what changed. On days where you edited the items, the new main must fit alongside the rest of the lunch. If you chose the main or explicitly asked to keep it, fuelr keeps it as long as it still passes the checks. For edits unrelated to goals, fuelr asks before switching to a better main, then offers any sides and drinks that fit.
 
 Set allergies, intolerances, and dietary preferences in Feedr. The food and drink checks in fuelr rely on the model's reading of the vendor's descriptions and can miss ingredients.
 

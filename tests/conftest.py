@@ -22,7 +22,7 @@ import keyring
 import keyring.backend
 import pytest
 
-from fuelr import feedr, llm, store
+from fuelr import cli, feedr, llm, store
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -56,9 +56,13 @@ class FakeFeedr:
         # `ItemDetails`, by Feedr's id for the menu item.
         self.item_details: dict[str, dict] = {}
         # The responses to the GraphQL operation `OptionGroups`, by the id of
-        # the item that the request names. No item in the fixtures has option
-        # groups until a test calls `add_option_groups`.
-        self.option_groups: dict[str, tuple[int, dict | str]] = {}
+        # the item that the request names. The menu lists an optional group
+        # for the beef. The group offers no choices until a test calls
+        # `add_option_groups`.
+        beef = self.menu_items()[1]["liveMenuItem"]["_id"]
+        self.option_groups: dict[str, tuple[int, dict | str]] = {
+            beef: (200, {"data": {"vendor": {"liveMenuItem": {"options": []}}}})
+        }
         self._number_of_menu_items = 3
         # The responses to the GraphQL operations `PlaceOrder`, `OrderProgress`,
         # and `OrderConfirmation`. Feedr returns the status "in progress" for
@@ -631,6 +635,8 @@ class FakeOpenAI:
                 "number_of_drinks": None,
                 "forget_earlier_changes": False,
                 "no_lunch": None,
+                "goals": [],
+                "goals_to_remove": [],
             }
             properties = body["text"]["format"]["schema"]["properties"]
             if "items_to_open" in properties:
@@ -770,3 +776,17 @@ def db_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     path = tmp_path / "data" / "fuelr.db"
     monkeypatch.setattr(store, "DB_PATH", path)
     return path
+
+
+@pytest.fixture
+def fuelr(capsys, fake_feedr, keychain, db_path) -> Callable[..., tuple[int, str, str]]:
+    """Runs a command for a signed-in user and captures the exit code and output."""
+    keychain[("fuelr", "feedr-refresh-token")] = "refresh-token-1"
+    keychain[("fuelr", "openai-api-key")] = "sk-made-up-key"
+
+    def run(*arguments: str) -> tuple[int, str, str]:
+        code = cli.main(list(arguments))
+        captured = capsys.readouterr()
+        return code, captured.out, captured.err
+
+    return run
