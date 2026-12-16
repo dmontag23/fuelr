@@ -267,11 +267,12 @@ def _describe_lunch_proposal(lunch_proposal: picker.LunchProposal) -> str:
         # A lunch whose main the user ordered on Feedr's website can have no
         # item that fuelr proposes, and the day is then named without a vendor.
         lines = [_name_day_with_vendor(lunch_proposal.day, lunch_proposal.picks)]
-        for pick in lunch_proposal.picks:
-            lines.extend(_describe_pick(pick))
         lines.extend(
-            _describe_item_kept_by_user(item)
-            for item in lunch_proposal.items_kept_by_user
+            _describe_items_of_lunch(
+                lunch_proposal.picks,
+                lunch_proposal.items_kept_by_user,
+                lunch_proposal.ordered_by_user,
+            )
         )
         total = _style_text(
             _right_align_price(lunch_proposal.credit_used_pence), _BOLD_GREEN
@@ -386,14 +387,6 @@ def _explain_why_lunch_is_not_changed(reply: core.ReplyAboutDay) -> str:
     reason = reply.reason_lunch_is_not_changed
     if reason is core.ReasonLunchIsNotChanged.MENU_IS_NOT_AVAILABLE:
         explanation = f"Feedr has no menu for {day}."
-    elif reason is core.ReasonLunchIsNotChanged.DAY_HAS_ITEMS_NOT_ORDERED_BY_FUELR:
-        items = reply.items_not_ordered_by_fuelr
-        explanation = (
-            f"fuelr did not change the lunch, because your order on Feedr for "
-            f"{day} has {_name_ordered_items(items)}, which fuelr did not order. "
-            f"To change the lunch, cancel {_refer_to_items(items)} on Feedr's "
-            "website and ask again."
-        )
     else:
         explanation = (
             f"fuelr did not change the lunch, because ordering for {day} has closed."
@@ -519,10 +512,10 @@ def _describe_ordered_lunch(lunch: core.OrderedLunch) -> str:
         lines = [_name_day(lunch.day)]
     else:
         lines = [_name_day_with_vendor(lunch.day, lunch.picks)]
-        for pick in lunch.picks:
-            lines.extend(_describe_pick(pick))
         lines.extend(
-            _describe_item_kept_by_user(item) for item in lunch.items_kept_by_user
+            _describe_items_of_lunch(
+                lunch.picks, lunch.items_kept_by_user, lunch.ordered_by_user
+            )
         )
         lines.extend(_describe_cost_of_ordered_lunch(lunch))
     for cancelled_item in lunch.cancelled_items:
@@ -609,6 +602,30 @@ def _describe_items_not_ordered_by_fuelr(items: core.ItemsNotOrderedByFuelr) -> 
         f"keep {_refer_to_items(items.items)}."
     )
     return f"{_name_day(items.day)}\n  {_style_text(explanation, _YELLOW)}"
+
+
+def _describe_items_of_lunch(
+    picks: list[feedr.OrderItem] | list[store.SavedPick],
+    items_kept_by_user: list[feedr.OrderedItem],
+    ordered_by_user: bool,
+) -> list[str]:
+    """Describes the items of a lunch in lines of text: the items that fuelr
+    proposes or ordered, and the items that the user ordered on Feedr's website
+    and keeps.
+
+    The items that fuelr proposes come first, and the user's items follow, e.g.
+    a drink that the user added to a lunch that fuelr ordered. On a day on which
+    the user ordered on Feedr's website, and fuelr did not place an order on
+    that same day, the user's items come first, because the items that fuelr
+    proposes are added to them, e.g. a side that the user asked for.
+    """
+    lines_of_picks = [line for pick in picks for line in _describe_pick(pick)]
+    lines_of_items_kept_by_user = [
+        _describe_item_kept_by_user(item) for item in items_kept_by_user
+    ]
+    if ordered_by_user:
+        return lines_of_items_kept_by_user + lines_of_picks
+    return lines_of_picks + lines_of_items_kept_by_user
 
 
 def _describe_item_kept_by_user(item: feedr.OrderedItem) -> str:

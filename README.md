@@ -38,6 +38,8 @@ When no main on a day's menu can be proposed, fuelr says why. fuelr saves the pr
 
 For a day whose lunch fuelr has ordered, `fuelr propose` shows each item that you have since ordered for that day on Feedr's website, and `fuelr approve` asks whether to keep it.
 
+When you order for a day on Feedr's website, and fuelr has not placed an order on that same day, `fuelr propose` proposes no lunch for that day. The items that you ordered become that day's lunch, which you can change with `fuelr ask`.
+
 ```sh
 fuelr ask "<message>"
 ```
@@ -59,7 +61,9 @@ When an item of a changed lunch can no longer be ordered, for example because it
 
 You can also change a lunch that fuelr has ordered, or ask for no lunch that day. Your order on Feedr stays as it is until you run `fuelr approve` for the day.
 
-When a lunch that fuelr has ordered also has items that you ordered on Feedr's website, `fuelr ask` and `fuelr approve` first ask whether to keep each item. An item that you keep is part of the lunch and counts against your credit, and fuelr makes the rest of the lunch around it. fuelr cancels an item that you don't keep, and you can cancel a kept item later, for example `fuelr ask "Cancel the Coke on Thursday"`. fuelr asks once for each item. fuelr does not change a day that you ordered only on Feedr's website.
+When a lunch that fuelr has ordered also has items that you ordered on Feedr's website, `fuelr ask` and `fuelr approve` first ask whether to keep each item. An item that you keep is part of the lunch and counts against your credit, and fuelr makes the rest of the lunch around it. fuelr cancels an item that you don't keep, and you can cancel a kept item later, for example `fuelr ask "Cancel the Coke on Thursday"`. fuelr asks once for each item.
+
+For a day on which you ordered on Feedr's website, and fuelr did not place an order on that same day, the items that you ordered are that day's lunch. You can change that lunch like any other, for example `fuelr ask "Cancel my Coke on Thursday"`, `fuelr ask "Add a side on Thursday"`, or `fuelr ask "Swap my main for the beef on Thursday"`. fuelr keeps without asking each item that you order for that day on Feedr's website, and adds only what you ask for: no main, side, or drink of its own, even after you cancel your main.
 
 fuelr sends OpenAI your message, the day's menu, the day's lunch, and the options of the items that your message is about, and nothing about your Feedr profile.
 
@@ -69,16 +73,18 @@ fuelr approve
 
 Orders every proposed lunch. To order only some of the lunches, name their days of the month: `fuelr approve 17 21` orders the next lunches on the 17th and the 21st.
 
-Before fuelr orders a lunch, fuelr reads the menu of the day again. fuelr does not order a lunch that it would no longer propose, for example because the main has sold out or the lunch now costs more than your credit, and does not order for a day that already has an order on Feedr. For each lunch, fuelr says what it ordered and what your credit paid, or why it did not place an order.
+Before fuelr orders a lunch, fuelr reads the menu of the day again. fuelr does not order a lunch that it would no longer propose, for example because the main has sold out or the lunch now costs more than your credit, and does not order the proposed lunch of a day on which you have since ordered on Feedr's website. For each lunch, fuelr says what it ordered and what your credit paid, or why it did not place an order.
 
 For a lunch that fuelr has ordered and that you have changed with `fuelr ask`, `fuelr approve` changes your order on Feedr: fuelr cancels the items that the changed lunch no longer has, and orders the items that it adds. fuelr says which items it cancelled. After you ask for no lunch on a day, `fuelr approve` cancels every item of that day's order, the items that you kept included.
 
 For a lunch that fuelr has ordered, `fuelr approve 17` asks whether to keep each item that you have since ordered for that day on Feedr's website, and cancels straight away an item that you don't keep. `fuelr approve` with no day does this for each day on which `fuelr propose` showed such an item.
 
+For a day on which you ordered on Feedr's website, and fuelr did not place an order on that same day, `fuelr approve` orders and cancels what you asked for with `fuelr ask`, and otherwise leaves the day as it is. `fuelr approve 24` shows the items that you ordered for the 24th.
+
 ## What fuelr saves on your Mac
 
 - **Keychain:** two items with the service name `fuelr`. fuelr uses the item with the account name `feedr-refresh-token` to renew your Feedr session without your password, and the item with the account name `openai-api-key` to use OpenAI's API. macOS may ask whether Python can use an item. Choose Always Allow.
-- **Database:** `~/Library/Application Support/fuelr/fuelr.db`, a SQLite file with the proposed lunches, the changes that you asked for with `fuelr ask` and the lunch that each change kept, Feedr's ids for the items that fuelr ordered, your answers about the items that you ordered on Feedr's website, and whether each side that fuelr has found on a menu is eaten on its own.
+- **Database:** `~/Library/Application Support/fuelr/fuelr.db`, a SQLite file with the proposed lunches, the changes that you asked for with `fuelr ask` and the lunch that each change kept, Feedr's ids for the items that fuelr ordered, your answers about the items that you ordered on Feedr's website, the days on which you ordered on Feedr's website, and whether each side that fuelr has found on a menu is eaten on its own.
 
 Your password goes to Feedr's sign-in service and is never saved.
 

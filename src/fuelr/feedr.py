@@ -9,7 +9,7 @@ import json
 import time
 import urllib.parse
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -499,6 +499,16 @@ class DayMenu:
     # The items that the user has ordered for the day, whether through fuelr or
     # on Feedr's website.
     ordered_items: list[OrderedItem]
+
+    def delivery_day(self, timezone: ZoneInfo) -> date:
+        """The day of the lunch at the office, e.g. 14 December 2026.
+
+        Feedr gives the start of the delivery slot in UTC. The delivery day is the
+        day of that moment at the office, which is not always the day in UTC. A
+        lunch at an office in Auckland, for example, starts on the evening before
+        in UTC.
+        """
+        return self.delivery_start.astimezone(timezone).date()
 
 
 @dataclass(frozen=True)

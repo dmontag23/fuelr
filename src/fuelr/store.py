@@ -74,13 +74,25 @@ CREATE TABLE IF NOT EXISTS users (
 -- answer is about an item of Feedr's order, not a change to the lunch that
 -- fuelr proposes.
 --
+-- `ordered_by_user` is 1 for a day on which the user ordered on Feedr's
+-- website, and fuelr did not place an order on that same day. The items that
+-- the user ordered are then the lunch of the day. fuelr keeps without asking
+-- each item of the day's order that fuelr did not order, e.g. a drink that the
+-- user orders on Feedr's website later, unless the user asked fuelr to cancel
+-- the item, so `kept_order_item_ids` stays empty. fuelr adds to such a lunch
+-- only what the user asks for through `ask`. The column stays 1 after fuelr
+-- has placed an order on the day too, e.g. after the user asked for another
+-- side, because the items that the user ordered are still the lunch that fuelr
+-- adds to.
+--
 -- `status` is 'ordered' when Feedr's order for the day is the lunch in
--- `picks`. `status` is 'unconfirmed' when fuelr has sent an order for the
--- lunch and has not read Feedr's confirmation of the order, e.g. because the
--- connection dropped, so fuelr does not know the ids of the items that Feedr
--- placed. The next command that reads the order of the day then takes each
--- item that Feedr lists and that is an item of the lunch as an item that fuelr
--- ordered. `status` is 'proposed' otherwise.
+-- `picks`, with the items that the user keeps. `status` is 'unconfirmed' when
+-- fuelr has sent an order for the lunch and has not read Feedr's confirmation
+-- of the order, e.g. because the connection dropped, so fuelr does not know
+-- the ids of the items that Feedr placed. The next command that reads the
+-- order of the day then takes each item that Feedr lists and that is an item
+-- of the lunch as an item that fuelr ordered. `status` is 'proposed'
+-- otherwise.
 CREATE TABLE IF NOT EXISTS lunch_proposals (
   user_id                   TEXT NOT NULL,    -- Feedr user id
   date                      TEXT NOT NULL,    -- delivery day, e.g. 2026-12-14
@@ -93,6 +105,8 @@ CREATE TABLE IF NOT EXISTS lunch_proposals (
   order_item_ids            TEXT,             -- JSON list; NULL means none
   kept_order_item_ids       TEXT,             -- JSON list; NULL means none
   order_item_ids_to_cancel  TEXT,             -- JSON list; NULL means none
+  ordered_by_user           INTEGER NOT NULL DEFAULT 0
+    CHECK (ordered_by_user IN (0, 1)),
   PRIMARY KEY (user_id, date)
 );
 
@@ -210,10 +224,17 @@ class SavedLunchProposal:
     order_item_ids: list[int]
     # Feedr's ids for the items of the day's order that fuelr did not order and
     # that the user keeps, e.g. a drink that the user added on Feedr's website.
+    # The list is empty when `ordered_by_user` is True, because fuelr then keeps
+    # each such item without asking.
     kept_order_item_ids: list[int]
     # Feedr's ids for the items of the day's order that fuelr did not order and
     # that the user asked fuelr to cancel. The next `approve` cancels them.
     order_item_ids_to_cancel: list[int]
+    # Whether the user ordered on the day on Feedr's website, and fuelr did not
+    # place an order on that same day. The items that the user ordered are then
+    # the lunch of the day, and fuelr adds to the lunch only what the user asks
+    # for.
+    ordered_by_user: bool
 
 
 @dataclass(frozen=True)
@@ -244,10 +265,10 @@ def save_lunch_proposals(
     """Saves the lunch proposals of one run of `propose`.
 
     The lunch proposals replace every lunch proposal that an earlier run saved
-    for the user, except the lunch proposal of a day for which fuelr has ordered
-    items and Feedr still has an order. An earlier lunch proposal can be out of
-    date, for example because the user has since ordered the lunch of the day
-    on Feedr's website.
+    for the user, except the lunch proposal of a day that Feedr still has an
+    order for, and for which fuelr has ordered items or the user ordered on
+    Feedr's website. An earlier lunch proposal can be out of date, for example
+    because the day has passed.
 
     A lunch proposal with no picks is saved too. `ask` finds the days that the
     user can ask about among the saved lunch proposals, and the changes that
@@ -259,9 +280,12 @@ def save_lunch_proposals(
     proposal for a day whose order is the lunch that fuelr proposed, so without
     the saved lunch proposal fuelr would no longer know which items fuelr
     ordered for the day. The same holds for a day with an unconfirmed order,
-    whose items fuelr finds on the next read of the order. The lunch proposal of
-    any other day is removed, because the day has passed or the user has
-    cancelled the order on Feedr's website.
+    whose items fuelr finds on the next read of the order, and for a day on
+    which the user ordered on Feedr's website, and fuelr did not place an order
+    on that same day, whose lunch `propose` saved with
+    `save_lunch_ordered_by_user`. The lunch proposal of any other day is
+    removed, because the day has passed or the user has cancelled the order on
+    Feedr's website.
     """
     feedr_dates_with_order = [lunch_day.date for lunch_day in lunch_days_with_order]
     # The statement names each day that has an order with one "?". When no day
@@ -272,7 +296,8 @@ def save_lunch_proposals(
     with db:
         db.execute(
             "DELETE FROM lunch_proposals WHERE user_id = ? AND NOT"
-            " ((order_item_ids IS NOT NULL OR status = 'unconfirmed')"
+            " ((order_item_ids IS NOT NULL OR status = 'unconfirmed'"
+            " OR ordered_by_user = 1)"
             f" AND feedr_date IN ({placeholders}))",
             (user_id, *feedr_dates_with_order),
         )
@@ -312,6 +337,7 @@ def load_lunch_proposals(
             order_item_ids=json.loads(order_item_ids or "[]"),
             kept_order_item_ids=json.loads(kept_order_item_ids or "[]"),
             order_item_ids_to_cancel=json.loads(order_item_ids_to_cancel or "[]"),
+            ordered_by_user=bool(ordered_by_user),
         )
         for (
             day,
@@ -322,13 +348,45 @@ def load_lunch_proposals(
             order_item_ids,
             kept_order_item_ids,
             order_item_ids_to_cancel,
+            ordered_by_user,
         ) in db.execute(
             "SELECT date, feedr_date, status, picks, overrides, order_item_ids,"
-            " kept_order_item_ids, order_item_ids_to_cancel"
+            " kept_order_item_ids, order_item_ids_to_cancel, ordered_by_user"
             " FROM lunch_proposals WHERE user_id = ? ORDER BY date",
             (user_id,),
         )
     ]
+
+
+def save_lunch_ordered_by_user(
+    db: sqlite3.Connection,
+    user_id: str,
+    day: date,
+    feedr_date: str,
+    credit_pence: int,
+) -> None:
+    """Saves the lunch of a day on which the user ordered on Feedr's website, and
+    fuelr did not place an order on that same day.
+
+    The lunch is the items that the user ordered, which fuelr keeps without
+    asking, so the lunch proposal has no picks and no changes, and is `ordered`.
+    The lunch proposal replaces an earlier lunch proposal of the day, e.g. the
+    lunch that `propose` proposed before the user ordered on Feedr's website,
+    with the changes that the user asked for to that lunch, and with Feedr's ids
+    for items that fuelr ordered and that Feedr no longer lists.
+    """
+    with db:
+        db.execute(
+            "INSERT INTO lunch_proposals (user_id, date, feedr_date, status,"
+            " credit_pence, picks, ordered_by_user)"
+            " VALUES (?, ?, ?, 'ordered', ?, '[]', 1)"
+            " ON CONFLICT (user_id, date) DO UPDATE SET"
+            " feedr_date = excluded.feedr_date, status = 'ordered',"
+            " credit_pence = excluded.credit_pence, picks = '[]', overrides = NULL,"
+            " order_item_ids = NULL, kept_order_item_ids = NULL,"
+            " order_item_ids_to_cancel = NULL, ordered_by_user = 1",
+            (user_id, day.isoformat(), feedr_date, credit_pence),
+        )
 
 
 def save_order_item_ids(

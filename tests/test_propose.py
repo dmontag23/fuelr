@@ -86,6 +86,22 @@ def lunch_proposals(db_path: Path) -> list[tuple]:
         db.close()
 
 
+def ordered_by_user(db_path: Path) -> list[bool]:
+    """Whether the user ordered on the day of each saved lunch proposal on
+    Feedr's website, and fuelr did not place an order on that same day.
+    """
+    db = sqlite3.connect(db_path)
+    try:
+        return [
+            bool(value)
+            for (value,) in db.execute(
+                "SELECT ordered_by_user FROM lunch_proposals ORDER BY date"
+            )
+        ]
+    finally:
+        db.close()
+
+
 def side_judgements(db_path: Path) -> list[tuple[str, bool]]:
     """The saved judgements of sides, in the order that they were saved."""
     db = sqlite3.connect(db_path)
@@ -1346,14 +1362,52 @@ def test_propose_says_so_when_the_menu_has_no_mains(propose, fake_feedr):
     )
 
 
-def test_a_day_that_already_has_an_order_is_skipped(propose, fake_feedr, db_path):
+def test_propose_saves_the_lunch_of_a_day_that_the_user_ordered_on_feedr_s_website(
+    propose, fake_feedr, db_path
+):
     fake_feedr.order_on_website(chicken(fake_feedr))
 
     code, out, _ = propose()
 
+    # `propose` proposes no lunch for the day, and saves the chicken as the
+    # lunch of the day, with the credit of the day without the chicken.
+    assert (code, out) == (0, NOTHING_TO_PROPOSE)
+    assert len(fake_feedr.sent("Menu")) == 1
+    assert lunch_proposals(db_path) == [
+        ("10001", "2026-12-14", MONDAY, "ordered", 1800, [])
+    ]
+
+
+def test_propose_does_not_read_again_the_menu_of_a_lunch_ordered_on_feedr_s_website(
+    propose, fake_feedr, db_path
+):
+    fake_feedr.order_on_website(chicken(fake_feedr))
+    propose()
+    saved = lunch_proposals(db_path)
+    fake_feedr.requests.clear()
+
+    code, out, _ = propose()
+
+    # The chicken stays the lunch of the day, and `propose` needs nothing from
+    # the menu of the day.
     assert (code, out) == (0, NOTHING_TO_PROPOSE)
     assert fake_feedr.sent("Menu") == []
-    assert lunch_proposals(db_path) == []
+    assert lunch_proposals(db_path) == saved
+
+
+def test_propose_proposes_a_lunch_after_the_user_cancels_on_feedr_s_website(
+    propose, fake_feedr, db_path
+):
+    fake_feedr.order_on_website(chicken(fake_feedr))
+    propose()
+    # The user cancels the chicken on Feedr's website, so the day has no order.
+    fake_feedr.cancel_on_website()
+
+    code, out, _ = propose()
+
+    # The day is a day without an order again, so `propose` proposes the beef.
+    assert (code, out) == (0, BEEF_ON_MONDAY)
+    assert ordered_by_user(db_path) == [False]
 
 
 def test_a_day_whose_menu_is_not_published_is_skipped(propose, fake_feedr):
@@ -1415,11 +1469,15 @@ def test_propose_replaces_the_lunch_proposals_of_an_earlier_run(
 
     code, _, _ = propose()
 
+    # The chicken that the user ordered replaces Monday's lunch proposal.
     assert code == 0
     assert [
         (date, credit, [pick["name"] for pick in picks])
         for _, date, _, _, credit, picks in lunch_proposals(db_path)
-    ] == [("2026-12-15", 1200, ["Roast chicken with rice and greens"])]
+    ] == [
+        ("2026-12-14", 1800, []),
+        ("2026-12-15", 1200, ["Roast chicken with rice and greens"]),
+    ]
 
 
 def test_a_failed_run_keeps_the_lunch_proposals_of_the_earlier_run(

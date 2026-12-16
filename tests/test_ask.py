@@ -988,24 +988,46 @@ def test_propose_says_when_an_item_that_the_user_asked_for_can_no_longer_be_adde
     )
 
 
-def test_ask_does_not_change_a_day_with_items_that_fuelr_did_not_order(
+def test_ask_changes_a_lunch_ordered_on_feedr_s_website_after_propose(
     fuelr, fake_feedr, fake_openai, db_path
 ):
+    fake_feedr.add_menu_item("drink", "Lemonade", 150)
     fuelr("propose")
-    saved = saved_lunches(db_path)
-    # The user orders Monday's lunch on Feedr's website.
+    # The user orders the chicken for Monday on Feedr's website, and not the beef
+    # and the lemonade that `propose` proposed.
     fake_feedr.order_on_website(fake_feedr.menu_items()[0])
-    fake_openai.reply_about_day = {"included_items": [{"item": CHICKEN, "quantity": 1}]}
+    fake_openai.reply_about_day = {
+        "included_items": [{"item": "Lemonade", "quantity": 1}]
+    }
 
-    code, out, _ = fuelr("ask", "Swap the main for the chicken on Monday")
+    code, out, _ = fuelr("ask", "A lemonade on Monday")
 
+    # The chicken is the lunch of the day, which the lemonade is added to. `ask`
+    # does not ask whether to keep the chicken.
     assert (code, out) == (
         0,
-        "fuelr did not change the lunch, because your order on Feedr for Mon 14 "
-        "Dec has Roast chicken with rice and greens, which fuelr did not order. "
-        "To change the lunch, cancel it on Feedr's website and ask again.\n",
+        "Mon 14 Dec · Example Kitchen\n"
+        " £11.95  Roast chicken with rice and greens, which you ordered on "
+        "Feedr's website\n"
+        "  £1.50  Lemonade\n"
+        " £13.45  of your £18.00 credit\n"
+        "\n"
+        "Your order on Feedr has not changed yet. "
+        "Run `fuelr approve 14` to change it.\n",
     )
-    assert saved_lunches(db_path) == saved
+    (given,) = fake_openai.inputs("reply about day")
+    keys = {item["name"]: item["key"] for item in given["menu"]}
+    assert given["lunch"] == [
+        {
+            "item": keys[CHICKEN],
+            "quantity": 1,
+            "options": [],
+            "ordered_on_feedr_website": True,
+        }
+    ]
+    assert [(status, picks) for _, status, picks, _ in saved_lunches(db_path)] == [
+        ("proposed", [("Lemonade", 1)])
+    ]
 
 
 def test_ask_answers_a_question_about_a_day_that_has_an_order(
@@ -2487,4 +2509,139 @@ def test_fuelr_adds_no_main_to_a_lunch_whose_main_the_user_keeps(
         "\n"
         "Your order on Feedr has not changed yet. "
         "Run `fuelr approve 14` to change it.\n",
+    )
+
+
+# What `ask` does for a day on which the user ordered on Feedr's website, and
+# fuelr did not place an order on that same day.
+
+
+def test_ask_adds_no_main_to_a_lunch_ordered_on_feedr_s_website(
+    fuelr, fake_feedr, fake_openai
+):
+    lemonade = fake_feedr.add_menu_item("drink", LEMONADE, 150)
+    fake_feedr.add_menu_item("drink", COKE, 50)
+    # The user orders only a lemonade for Monday on Feedr's website.
+    fake_feedr.order_on_website(lemonade)
+    fuelr("propose")
+    fake_openai.reply_about_day = {"included_items": [{"item": COKE, "quantity": 1}]}
+
+    code, out, _ = fuelr("ask", "A Coke on Monday")
+
+    # fuelr adds the Coke that the user asked for, and no main.
+    assert (code, out) == (
+        0,
+        "Mon 14 Dec · Example Kitchen\n"
+        "  £1.50  Lemonade, which you ordered on Feedr's website\n"
+        "  £0.50  Coke\n"
+        "  £2.00  of your £18.00 credit\n"
+        "\n"
+        "Your order on Feedr has not changed yet. "
+        "Run `fuelr approve 14` to change it.\n",
+    )
+
+
+def test_going_back_to_the_original_lunch_keeps_only_what_the_user_ordered(
+    fuelr, fake_feedr, fake_openai, db_path
+):
+    fake_feedr.add_menu_item("drink", LEMONADE, 150)
+    fake_feedr.order_on_website(fake_feedr.menu_items()[0])
+    fuelr("propose")
+    fake_openai.reply_about_day = {
+        "included_items": [{"item": LEMONADE, "quantity": 1}]
+    }
+    fuelr("ask", "A lemonade on Monday")
+    fake_openai.reply_about_day = {"forget_earlier_changes": True}
+
+    code, out, _ = fuelr("ask", "Go back to the original lunch on Monday")
+
+    # The original lunch is the chicken that the user ordered. fuelr suggests
+    # the lemonade for the credit that is left, and does not add the lemonade.
+    # Feedr's order is the lunch, so `ask` does not tell the user to run
+    # `approve`.
+    assert (code, out) == (
+        0,
+        "Mon 14 Dec\n"
+        " £11.95  Roast chicken with rice and greens, which you ordered on "
+        "Feedr's website\n"
+        " £11.95  of your £18.00 credit\n"
+        "  £6.05 of your credit is left, enough for Lemonade (£1.50), which fuelr "
+        "adds if you ask.\n",
+    )
+    assert saved_lunches(db_path) == [("2026-12-14", "ordered", [], None)]
+
+
+def test_propose_shows_the_change_asked_for_a_lunch_ordered_on_feedr_s_website(
+    fuelr, fake_feedr, fake_openai
+):
+    fake_feedr.add_menu_item("drink", LEMONADE, 150)
+    fake_feedr.order_on_website(fake_feedr.menu_items()[0])
+    fuelr("propose")
+    fake_openai.reply_about_day = {
+        "included_items": [{"item": LEMONADE, "quantity": 1}]
+    }
+    fuelr("ask", "A lemonade on Monday")
+
+    code, out, _ = fuelr("propose")
+
+    # `approve` has not ordered the lemonade yet, so `propose` shows the lunch.
+    assert (code, out) == (
+        0,
+        "Mon 14 Dec · Example Kitchen\n"
+        " £11.95  Roast chicken with rice and greens, which you ordered on "
+        "Feedr's website\n"
+        "  £1.50  Lemonade\n"
+        " £13.45  of your £18.00 credit\n",
+    )
+
+
+def test_ask_adds_a_drink_that_the_user_asks_for_to_a_lunch_ordered_on_the_website(
+    fuelr, fake_feedr, fake_openai
+):
+    fake_feedr.add_menu_item("drink", LEMONADE, 150)
+    fake_feedr.order_on_website(fake_feedr.menu_items()[0])
+    fuelr("propose")
+    fake_openai.reply_about_day = {"number_of_drinks": 1}
+
+    code, out, _ = fuelr("ask", "Add a drink on Monday")
+
+    assert (code, out) == (
+        0,
+        "Mon 14 Dec · Example Kitchen\n"
+        " £11.95  Roast chicken with rice and greens, which you ordered on "
+        "Feedr's website\n"
+        "  £1.50  Lemonade\n"
+        " £13.45  of your £18.00 credit\n"
+        "\n"
+        "Your order on Feedr has not changed yet. "
+        "Run `fuelr approve 14` to change it.\n",
+    )
+
+
+def test_ask_swaps_the_main_of_a_lunch_ordered_on_feedr_s_website(
+    fuelr, fake_feedr, fake_openai
+):
+    fake_feedr.order_on_website(fake_feedr.menu_items()[0])
+    fuelr("propose")
+    fake_openai.reply_about_day = {
+        "included_items": [{"item": BEEF, "quantity": 1}],
+        "left_out_items": [CHICKEN],
+    }
+
+    code, out, _ = fuelr("ask", "Swap my main for the beef on Monday")
+
+    # The beef can use the credit of the chicken, because `approve` cancels the
+    # chicken before `approve` orders the beef.
+    assert (code, out) == (
+        0,
+        BEEF_ON_MONDAY + "\n"
+        "Your order on Feedr has not changed yet. "
+        "Run `fuelr approve 14` to change it.\n",
+    )
+    assert fuelr("approve", "14")[:2] == (
+        0,
+        "Mon 14 Dec · Example Kitchen\n"
+        " £14.95  Slow-cooked beef with mash\n"
+        " £14.95  ordered and paid by your credit\n"
+        "  fuelr cancelled Roast chicken with rice and greens.\n",
     )

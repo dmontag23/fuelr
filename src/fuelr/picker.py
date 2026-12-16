@@ -230,6 +230,10 @@ class LunchProposal:
     # ordered it. The list is empty when the user asked for no lunch on the
     # day, because `approve` then cancels them.
     items_kept_by_user: list[feedr.OrderedItem]
+    # Whether the user ordered on the day on Feedr's website, and fuelr did not
+    # place an order on that same day. The items that the user keeps are then
+    # the lunch, which the items that fuelr proposes are added to.
+    ordered_by_user: bool
     # Why fuelr proposes no main for the day, which `propose` tells the user.
     # None when fuelr proposes a main, or when the user asked for no lunch.
     reasons_for_no_main: ReasonsItemsAreLeftOut | None
@@ -273,6 +277,7 @@ def propose_lunch(
     overrides: LunchOverrides,
     items_kept_by_user: Collection[feedr.OrderedItem],
     items_user_asked_to_cancel: Collection[feedr.OrderedItem],
+    ordered_by_user: bool,
 ) -> LunchProposal:
     """Proposes a main, and sides and drinks for the credit that the main leaves.
 
@@ -298,12 +303,15 @@ def propose_lunch(
     not order and that the user asked fuelr to cancel. The picker never adds
     such an item unless the user asks for the item, as for an item that the
     user left out.
+
+    `ordered_by_user` is True for a day on which the user ordered on Feedr's
+    website, and fuelr did not place an order on that same day. The picker then
+    adds only the items that the user asked for: no main, no side, and no drink
+    of the picker's own, also when the lunch has no main. The picker suggests
+    sides and drinks for the credit that is left, as for a lunch that the user
+    has changed.
     """
-    # Feedr gives the start of the delivery slot in UTC. The delivery day is the
-    # day of that moment at the user's office, which is not always the day in
-    # UTC. A lunch at an office in Auckland, for example, starts on the evening
-    # before in UTC.
-    day = menu.delivery_start.astimezone(user.timezone).date()
+    day = menu.delivery_day(user.timezone)
     if overrides.no_lunch:
         return LunchProposal(
             lunch_day=menu.lunch_day,
@@ -311,6 +319,7 @@ def propose_lunch(
             credit_pence=menu.credit_pence,
             picks=[],
             items_kept_by_user=[],
+            ordered_by_user=ordered_by_user,
             reasons_for_no_main=None,
             overrides=overrides,
             included_items_not_added=[],
@@ -386,8 +395,11 @@ def propose_lunch(
     reasons_for_no_main = None
     # A main that the user keeps is the main of the lunch, so fuelr adds no main
     # and proposes no main in place of a main that can no longer be proposed.
-    # The user is told why such a main was not added.
-    if not picks and user_keeps_main:
+    # On a day on which the user ordered on Feedr's website, fuelr adds no main
+    # that the user did not ask for, e.g. after the user ordered only a drink,
+    # or cancelled the main that the user ordered. The user is told why a main
+    # that the user asked for was not added.
+    if not picks and (user_keeps_main or ordered_by_user):
         if main_not_added is not None:
             included_items_not_added.insert(0, main_not_added)
     elif not picks:
@@ -433,7 +445,16 @@ def propose_lunch(
             included_items_not_added.insert(0, main_not_added)
     numbers_not_reached = []
     suggested_sides_and_drinks = []
-    if picks or user_keeps_main:
+    # A lunch that the user has changed through `ask` has overrides. The user
+    # sees each change that `ask` makes, so a side or a drink that the user did
+    # not ask for would change the lunch behind the user's back, e.g. a side
+    # that uses the credit that "no drink" leaves. The overrides are empty
+    # again after "go back to the original lunch", which asks for the lunch
+    # that `propose` would propose. On a day on which the user ordered on
+    # Feedr's website, the lunch is what the user ordered, so fuelr adds no side
+    # or drink that the user did not ask for.
+    adds_unasked_items = overrides == LunchOverrides() and not ordered_by_user
+    if picks or user_keeps_main or ordered_by_user:
         included_picks, sides_and_drinks_not_added, more_option_choices_not_used = (
             _prepare_included_items(
                 sides_and_drinks,
@@ -455,6 +476,7 @@ def propose_lunch(
             core_ids_of_sides_not_eaten_on_their_own,
             overrides,
             left_out_core_ids,
+            adds_unasked_items,
             sides_and_drinks_not_added,
         )
         picks.extend(filled_credit.sides_and_drinks)
@@ -467,6 +489,7 @@ def propose_lunch(
         credit_pence=menu.credit_pence,
         picks=picks,
         items_kept_by_user=items_kept_by_user,
+        ordered_by_user=ordered_by_user,
         reasons_for_no_main=reasons_for_no_main,
         overrides=overrides,
         included_items_not_added=included_items_not_added,
@@ -620,6 +643,7 @@ def _fill_credit(
     core_ids_of_sides_not_eaten_on_their_own: frozenset[str],
     overrides: LunchOverrides,
     left_out_core_ids: set[str],
+    adds_unasked_items: bool,
     sides_and_drinks_not_added: list[IncludedItemNotAdded],
 ) -> _FilledCredit:
     """Fills the credit that the lunch leaves with sides and drinks.
@@ -629,7 +653,8 @@ def _fill_credit(
     that fuelr did not order and that the user keeps. A kept side or drink
     counts as a side or a drink of the lunch. `left_out_core_ids` are the ids of
     the items that the fill never adds: the items that the user left out, and
-    the items that the user asked fuelr to cancel.
+    the items that the user asked fuelr to cancel. `adds_unasked_items` is
+    False for a lunch to which fuelr adds only what the user asks for.
 
     `sides_and_drinks_not_added` are the sides and the drinks that the lunch
     keeps and that the picker could not add, e.g. because a side has sold out.
@@ -643,22 +668,15 @@ def _fill_credit(
     drinks, the fill adds a side and a drink together, and otherwise the fill
     first adds an item of the category that the lunch has fewer of. A side and
     a drink that fit the credit together are therefore added even when one
-    side or one drink alone would use more of the credit. For a lunch that the
-    user has changed, the fill suggests these sides and drinks and does not
-    add them, because the user did not ask for them.
+    side or one drink alone would use more of the credit. When
+    `adds_unasked_items` is False, the fill suggests these sides and drinks and
+    does not add them, because the user did not ask for them.
 
     Never adds more sides or more drinks than the user asked for, and never
     adds an item of `left_out_core_ids` or an item that the lunch has already.
     Stops when no other side or drink fits the credit that is left. A side or a
     drink is added at most once.
     """
-    # A lunch that the user has changed through `ask` has overrides. The user
-    # sees each change that `ask` makes, so a side or a drink that the user did
-    # not ask for would change the lunch behind the user's back, e.g. a side
-    # that uses the credit that "no drink" leaves. The overrides are empty
-    # again after "go back to the original lunch", which asks for the lunch
-    # that `propose` would propose.
-    adds_unasked_items = overrides == LunchOverrides()
     core_ids_in_lunch = {pick.item.core_id for pick in picks} | {
         item.core_id for item in items_kept_by_user
     }
