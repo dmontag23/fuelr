@@ -3,14 +3,19 @@
 import argparse
 import getpass
 import os
+import shutil
 import sys
-from dataclasses import replace
+import textwrap
+import unicodedata
+from collections.abc import Sequence
+from dataclasses import dataclass, replace
 from datetime import date
 
 import httpx
 import keyring.errors
 
 from fuelr import core, feedr, llm, picker, store
+from fuelr.nutrition import Nutrition
 
 # The codes that a terminal reads as text styles.
 _BOLD = "1"
@@ -41,8 +46,8 @@ def main(argv: list[str] | None = None) -> int:
         nargs="+",
         help=(
             'your message, for example "swap the main for the beef on Tuesday", '
-            '"show my profile", "I don\'t eat pork", or "I aim for 150 g of '
-            'protein a day"'
+            '"show the full menu for Thursday", "show my profile", '
+            '"I don\'t eat pork", or "I aim for 150 g of protein a day"'
         ),
     )
     ask_parser.set_defaults(run=ask)
@@ -179,9 +184,11 @@ def ask(message: list[str]) -> None:
         parts.append(
             _describe_profile("Your fuelr profile after this change", change.after)
         )
-    if reply.profile is not None or change is not None:
+    if (reply.profile is not None and reply.profile.goals) or (
+        change is not None and change.after.goals
+    ):
         parts.append(
-            _style_text("fuelr does not use your profile to pick lunches yet.", _YELLOW)
+            _style_text("fuelr does not use your goals to pick lunches yet.", _YELLOW)
         )
     if not parts:
         if reply.day_reply is None:
@@ -198,8 +205,11 @@ def ask(message: list[str]) -> None:
     print("\n\n".join(parts))
     if change is not None:
         if _ask_for_confirmation("Save this profile?"):
-            core.save_profile_change(change)
+            changed_proposals = core.save_profile_change(change)
             print("Profile saved.")
+            for proposal in changed_proposals:
+                print()
+                print(_describe_lunch_proposal(proposal))
         else:
             print("Profile not saved.")
 
@@ -240,7 +250,11 @@ def _describe_goal(goal: store.Goal) -> str:
 
 def _show_reply_about_day(
     text: str,
-    reply: core.DayIsUnclear | core.ItemsNotOrderedByFuelr | core.ReplyAboutDay | None,
+    reply: core.DayIsUnclear
+    | core.ItemsNotOrderedByFuelr
+    | core.ReplyAboutDay
+    | core.FullMenu
+    | None,
 ) -> None:
     """Handles the questions about one day's lunch and prints the result."""
     # `ask` asks whether to keep each item of the day's order that fuelr did not
@@ -258,6 +272,9 @@ def _show_reply_about_day(
         return
     if isinstance(reply, core.DayIsUnclear):
         print(_ask_which_day(reply))
+        return
+    if isinstance(reply, core.FullMenu):
+        print(_describe_full_menu(reply))
         return
     parts = [reply.answer] if reply.answer else []
     lunch_proposal = reply.lunch_proposal
@@ -352,20 +369,7 @@ def _describe_lunch_proposal(lunch_proposal: picker.LunchProposal) -> str:
         # A lunch whose main the user ordered on Feedr's website can have no
         # item that fuelr proposes, and the day is then named without a vendor.
         lines = [_name_day_with_vendor(lunch_proposal.day, lunch_proposal.picks)]
-        lines.extend(
-            _describe_items_of_lunch(
-                lunch_proposal.picks,
-                lunch_proposal.items_kept_by_user,
-                lunch_proposal.ordered_by_user,
-            )
-        )
-        total = _style_text(
-            _right_align_price(lunch_proposal.credit_used_pence), _BOLD_GREEN
-        )
-        credit = _style_text(
-            f"of your {_to_pounds(lunch_proposal.credit_pence)} credit", _GREEN
-        )
-        lines.append(f"{total}  {credit}")
+        lines.extend(_describe_proposed_items(lunch_proposal))
     # An item that the lunch keeps can fail to be added on a later run of
     # `propose` too, e.g. because the item has sold out since.
     for included_item_not_added in lunch_proposal.included_items_not_added:
@@ -379,6 +383,268 @@ def _describe_lunch_proposal(lunch_proposal: picker.LunchProposal) -> str:
         lines.append(f"  {_style_text(explanation, _YELLOW)}")
     if lunch_proposal.suggested_sides_and_drinks:
         lines.append(f"  {_suggest_sides_and_drinks(lunch_proposal)}")
+    return "\n".join(lines)
+
+
+@dataclass(frozen=True)
+class _NutritionRow:
+    """One menu item or option choice, for the quantity shown."""
+
+    price: str
+    name: str
+    figures: Nutrition | None
+
+
+def _rows_of_lunch(lunch: picker.LunchProposal) -> list[_NutritionRow]:
+    """Keeps each choice immediately below the item it belongs to."""
+    picks = []
+    for pick, amounts in zip(lunch.picks, lunch.nutrition.picks, strict=True):
+        picks.append(
+            _NutritionRow(
+                _to_pounds(pick.item.price_pence * pick.quantity),
+                _name_with_quantity(pick.item.name, pick.quantity),
+                amounts.item,
+            )
+        )
+        for choice, figures in zip(pick.option_choices, amounts.choices, strict=True):
+            price = choice.price_pence * pick.quantity
+            picks.append(
+                _NutritionRow(
+                    _to_pounds(price) if price else "",
+                    f"  {choice.group_name}: {choice.name}",
+                    figures,
+                )
+            )
+    kept = []
+    for item, amounts in zip(
+        lunch.items_kept_by_user, lunch.nutrition.kept, strict=True
+    ):
+        # Feedr gives a single price for the whole order item, including
+        # the choices. The choices still contribute their own calories.
+        kept.append(
+            _NutritionRow(
+                _to_pounds(item.paid_by_credit_pence),
+                f"{_name_with_quantity(item.name, item.quantity)} (ordered on Feedr)",
+                amounts.item,
+            )
+        )
+        for name, figures in zip(
+            item.option_choice_names, amounts.choices, strict=True
+        ):
+            kept.append(_NutritionRow("", f"  {name}", figures))
+    return kept + picks if lunch.ordered_by_user else picks + kept
+
+
+def _describe_proposed_items(lunch: picker.LunchProposal) -> list[str]:
+    rows = _rows_of_lunch(lunch)
+    total = _NutritionRow(
+        _to_pounds(lunch.credit_used_pence),
+        f"Total · {_to_pounds(lunch.credit_pence)} credit",
+        lunch.nutrition.total,
+    )
+    width = _output_width()
+    if len(rows) > 1:
+        lines = _nutrition_table(rows, width, total)
+    else:
+        # With just one item there is no need to print its figures twice.
+        lines = []
+        if rows:
+            (row,) = rows
+            lines = textwrap.wrap(
+                row.name,
+                width,
+                initial_indent=f"{row.price:>{_PRICE_COLUMN_WIDTH}}  ",
+                subsequent_indent=" " * (_PRICE_COLUMN_WIDTH + 2),
+                break_on_hyphens=False,
+            )
+        price = _style_text(_right_align_price(lunch.credit_used_pence), _BOLD_GREEN)
+        credit = _style_text(f"of your {_to_pounds(lunch.credit_pence)} credit", _GREEN)
+        lines.append(f"{price}  {credit}")
+        if total.figures is not None:
+            lines.extend(_nutrition_lines(total.figures, width))
+    if rows and total.figures is None:
+        lines.append("  Nutrition unavailable for this lunch.")
+    lines.extend(_explain_estimates(rows, width))
+    return lines
+
+
+def _output_width() -> int:
+    """Keeps the columns together even in a very wide terminal."""
+    if not sys.stdout.isatty():
+        return 80
+    return min(104, shutil.get_terminal_size().columns)
+
+
+def _explain_estimates(rows: list[_NutritionRow], width: int) -> list[str]:
+    figures = [row.figures for row in rows if row.figures is not None]
+    if not any(value.estimated for value in figures):
+        return []
+    note = "  ~ estimated"
+    if all(len(value.estimated) == 4 for value in figures):
+        return [note]
+    source = "unmarked figures from Feedr"
+    if len(note) + 3 + len(source) <= width:
+        return [f"{note} · {source}"]
+    return [
+        note,
+        *textwrap.wrap(source, width, initial_indent="  ", subsequent_indent="  "),
+    ]
+
+
+def _nutrition_figures(figures: Nutrition) -> tuple[str, str, str, str]:
+    """Marks individual estimates, including a macro derived from known calories."""
+
+    def figure(amount: float, nutrient: str) -> str:
+        mark = "~" if nutrient in figures.estimated else ""
+        return mark + f"{amount:.1f}".removesuffix(".0")
+
+    return (
+        figure(figures.kcal, "kcal"),
+        figure(figures.protein_g, "protein_g") + " g",
+        figure(figures.carbs_g, "carbs_g") + " g",
+        figure(figures.fat_g, "fat_g") + " g",
+    )
+
+
+def _nutrition_lines(figures: Nutrition, width: int, indent: str = "  ") -> list[str]:
+    """Keeps a figure and its label together on narrow terminals."""
+    kcal, protein, carbs, fat = _nutrition_figures(figures)
+    lines = [f"{indent}{kcal} kcal"]
+    for label in (f"{protein} protein", f"{carbs} carbs", f"{fat} fat"):
+        if len(lines[-1]) + 3 + len(label) <= width:
+            lines[-1] += f" · {label}"
+        else:
+            lines.append(f"{indent}{label}")
+    return lines
+
+
+def _nutrition_table(
+    rows: Sequence[_NutritionRow], width: int, total: _NutritionRow | None = None
+) -> list[str]:
+    """Puts figures below each name when the columns would not fit."""
+    # Leave two spaces after the price and 37 columns after the name for
+    # the four figures and their spacing. Terminals disagree on the width
+    # of an emoji, so the figures go below names that contain one.
+    name_column = _PRICE_COLUMN_WIDTH + 2
+    name_width = width - name_column - 37
+    stacked = name_width < 24 or any(
+        unicodedata.east_asian_width(char) in ("W", "F") or unicodedata.combining(char)
+        for row in rows
+        for char in row.name
+    )
+
+    def cells(price: str, name: str, values: tuple[str, str, str, str]) -> str:
+        kcal, protein, carbs, fat = values
+        return (
+            f"{price:>{_PRICE_COLUMN_WIDTH}}  {name:<{name_width}}  {kcal:>6} "
+            f"{protein:>9} {carbs:>9} {fat:>8}"
+        )
+
+    def render(row: _NutritionRow) -> list[str]:
+        indent = "  " if row.name.startswith("  ") else ""
+        names = textwrap.wrap(
+            row.name.strip(),
+            max(1, width - name_column if stacked else name_width),
+            initial_indent=indent,
+            subsequent_indent=indent,
+            break_on_hyphens=False,
+        ) or [""]
+        continuation = [" " * name_column + name for name in names[1:]]
+        if stacked:
+            padding = " " * name_column + indent
+            return [
+                f"{row.price:>{_PRICE_COLUMN_WIDTH}}  {names[0]}",
+                *continuation,
+                *(
+                    _nutrition_lines(row.figures, width, padding)
+                    if row.figures
+                    else [padding + "Nutrition unavailable."]
+                ),
+            ]
+        figures = (
+            _nutrition_figures(row.figures) if row.figures else ("—", "—", "—", "—")
+        )
+        return [cells(row.price, names[0], figures), *continuation]
+
+    lines = []
+    if not stacked:
+        price, item = (
+            ("Price", "Item") if any(row.price for row in rows) else ("", "Option")
+        )
+        lines.append(
+            _style_text(cells(price, item, ("kcal", "Protein", "Carbs", "Fat")), _BOLD)
+        )
+    for row in rows:
+        lines.extend(render(row))
+    if total is not None:
+        lines.append("─" * width)
+        lines.extend(_style_text(line, _BOLD_GREEN) for line in render(total))
+    return lines
+
+
+def _describe_full_menu(menu: core.FullMenu) -> str:
+    """Lists the price and nutrition of one serving before any choices are added."""
+    width = _output_width()
+    lines = [f"{_name_day(menu.day)} · Full menu"]
+    if not menu.items:
+        return lines[0] + "\n  No items on the menu."
+    lines.extend(
+        textwrap.wrap(
+            "Per serving, before options. Includes items outside your preferences.",
+            width,
+            initial_indent="  ",
+            subsequent_indent="  ",
+        )
+    )
+    all_rows = []
+    vendors = {item.vendor_id: item.vendor_name for item in menu.items}
+    for vendor_id, vendor in vendors.items():
+        for category, heading in (
+            (feedr.ItemCategory.MAIN, "Mains"),
+            (feedr.ItemCategory.SIDE, "Sides"),
+            (feedr.ItemCategory.DRINK, "Drinks"),
+        ):
+            rows = []
+            items_by_choices: dict[tuple[_NutritionRow, ...], list[str]] = {}
+            for item in menu.items:
+                if item.vendor_id != vendor_id or item.category is not category:
+                    continue
+                name = item.name
+                if item.is_sold_out:
+                    name += " (sold out)"
+                if item.excluded_by_profile:
+                    name += " (you avoid)"
+                rows.append(
+                    _NutritionRow(
+                        _to_pounds(item.price_pence),
+                        name,
+                        menu.nutrition_by_id[item.core_id],
+                    )
+                )
+                # Several mains can offer the same bases. List those choices
+                # once, with the names of the mains they belong to.
+                choices = menu.choices_by_id.get(item.core_id)
+                if choices:
+                    options = tuple(
+                        _NutritionRow("", choice, amounts)
+                        for choice, amounts in choices.items()
+                    )
+                    items_by_choices.setdefault(options, []).append(item.name)
+            if not rows:
+                continue
+            lines.extend(["", f"{_style_text(vendor, _CYAN)} · {heading}"])
+            lines.extend(_nutrition_table(rows, width))
+            all_rows.extend(rows)
+            for options, parents in items_by_choices.items():
+                label = (
+                    f"all {heading.lower()}"
+                    if len(rows) == len(parents) > 1
+                    else _join_in_words(parents, "and")
+                )
+                lines.extend(["", *textwrap.wrap(f"Options for {label}", width)])
+                lines.extend(_nutrition_table(options, width))
+                all_rows.extend(options)
+    lines.extend(_explain_estimates(all_rows, width))
     return "\n".join(lines)
 
 
@@ -699,19 +965,18 @@ def _describe_items_not_ordered_by_fuelr(items: core.ItemsNotOrderedByFuelr) -> 
 
 
 def _describe_items_of_lunch(
-    picks: list[feedr.OrderItem] | list[store.SavedPick],
+    picks: list[store.SavedPick],
     items_kept_by_user: list[feedr.OrderedItem],
     ordered_by_user: bool,
 ) -> list[str]:
-    """Describes the items of a lunch in lines of text: the items that fuelr
-    proposes or ordered, and the items that the user ordered on Feedr's website
-    and keeps.
+    """Describes the items that fuelr ordered and the items that the user
+    ordered on Feedr's website and keeps.
 
-    The items that fuelr proposes come first, and the user's items follow, e.g.
+    The items that fuelr ordered come first, and the user's items follow, e.g.
     a drink that the user added to a lunch that fuelr ordered. On a day on which
     the user ordered on Feedr's website, and fuelr did not place an order on
     that same day, the user's items come first, because the items that fuelr
-    proposes are added to them, e.g. a side that the user asked for.
+    ordered are added to them, e.g. a side that the user asked for.
     """
     lines_of_picks = [line for pick in picks for line in _describe_pick(pick)]
     lines_of_items_kept_by_user = [
@@ -830,6 +1095,10 @@ def _explain_why_lunch_was_not_ordered(lunch: core.LunchNotOrdered) -> str:
         )
     elif reason is core.ReasonLunchIsNotOrdered.PICK_IS_NOT_ON_MENU:
         why_not = f"{lunch.name_of_pick} is no longer on the menu"
+    elif reason is core.ReasonLunchIsNotOrdered.PICK_NEEDS_PROFILE_CHECK:
+        why_not = (
+            f"fuelr has yet to check {lunch.name_of_pick} against your current profile"
+        )
     else:
         why_not = (
             f"{lunch.name_of_pick} can no longer be ordered with the proposed options"
@@ -877,22 +1146,18 @@ def _explain_why_option_choice_was_not_used(
     return f"{choice_name} was not chosen for {item_name}, because {why_not}."
 
 
-def _describe_pick(pick: feedr.OrderItem | store.SavedPick) -> list[str]:
+def _describe_pick(pick: store.SavedPick) -> list[str]:
     """Describes one item of a lunch in lines of text.
 
     The first line has the item. Each option choice for the item has a line of
     its own under the item, e.g. "Served with: Steamed rice".
     """
-    if isinstance(pick, feedr.OrderItem):
-        name, price_pence = pick.item.name, pick.item.price_pence
-    else:
-        name, price_pence = pick.name, pick.price_pence
     # Put the price before the name of the item, so that the prices form one
     # column. A price that came after the name could not be lined up, because
     # a vendor can put emoji in the name of an item, for example "Mango lassi 🥭",
     # and terminals do not agree on how wide an emoji is.
-    price = _right_align_price(price_pence * pick.quantity)
-    lines = [f"{price}  {_name_with_quantity(name, pick.quantity)}"]
+    price = _right_align_price(pick.price_pence * pick.quantity)
+    lines = [f"{price}  {_name_with_quantity(pick.name, pick.quantity)}"]
     for choice in pick.option_choices:
         # An option choice that adds to the price of the item has the amount in
         # the price column, so that the prices in the column add up to the
@@ -994,6 +1259,9 @@ def _explain_reasons_items_are_left_out(
         picker.ReasonItemIsLeftOut.HAS_ALLERGEN_NAME_UNKNOWN_TO_FUELR: [
             "lists an allergen under a name that fuelr does not know"
         ],
+        picker.ReasonItemIsLeftOut.EXCLUDED_BY_PROFILE: [
+            "contains a food or drink you avoid"
+        ],
         picker.ReasonItemIsLeftOut.COSTS_MORE_THAN_CREDIT: [
             f"costs more than your credit of {_to_pounds(credit_pence)}"
         ],
@@ -1004,6 +1272,9 @@ def _explain_reasons_items_are_left_out(
         # user has set in their Feedr profile.
         picker.ReasonItemIsLeftOut.HAS_REQUIRED_OPTION_WITHOUT_FITTING_CHOICE: [
             "has a required option with no choice that fits your Feedr profile"
+        ],
+        picker.ReasonItemIsLeftOut.HAS_REQUIRED_OPTION_EXCLUDED_BY_PROFILE: [
+            "has a required option with no choice that fits your fuelr profile"
         ],
     }
     return [

@@ -12,6 +12,7 @@ from typing import Self
 import keyring
 
 from fuelr import feedr, picker
+from fuelr.nutrition import Nutrition
 
 DB_PATH = Path.home() / "Library" / "Application Support" / "fuelr" / "fuelr.db"
 
@@ -118,20 +119,29 @@ CREATE TABLE IF NOT EXISTS lunch_proposals (
   PRIMARY KEY (user_id, date)
 );
 
--- A row of `items` saves the LLM's judgement of one side that `propose` has
--- found on a menu: whether a person eats the side on its own, e.g. fries or a
--- dessert, or eats the side only with other food, e.g. a sauce, a dip, a
--- dressing, a garnish, or a side of plain rice. `propose` asks the LLM to judge
--- a side only once and uses the saved judgement for every later menu that lists
--- the side. The judgement does not depend on the user, so the table has no user
--- id.
---
--- `name` is saved because Feedr's id for the side does not tell a person who
--- reads the database which side a judgement is for.
+-- The vendor's details, the estimates of missing figures, and whether a
+-- side is eaten on its own are the same for everyone. A choice has no
+-- figures of its own on Feedr, so its row holds estimates for one serving.
 CREATE TABLE IF NOT EXISTS items (
-  core_id              TEXT PRIMARY KEY,   -- Feedr's id for the side, liveMenuItem._id
-  name                 TEXT NOT NULL,      -- the side's name when the LLM judged it
-  is_eaten_on_its_own  INTEGER NOT NULL CHECK (is_eaten_on_its_own IN (0, 1))
+  core_id              TEXT PRIMARY KEY,
+  name                 TEXT NOT NULL,
+  description          TEXT NOT NULL,
+  ingredients          TEXT NOT NULL,
+  is_eaten_on_its_own  INTEGER CHECK (is_eaten_on_its_own IN (0, 1)),
+  kcal                 REAL NOT NULL,
+  protein_g            REAL NOT NULL,
+  carbs_g              REAL NOT NULL,
+  fat_g                REAL NOT NULL,
+  estimated            TEXT NOT NULL  -- JSON list of the estimated nutrients
+);
+
+-- A judgement about a food or a drink belongs to one user and lasts only
+-- until the user changes either list. A missing row means no judgement yet.
+CREATE TABLE IF NOT EXISTS item_preferences (
+  user_id   TEXT NOT NULL,
+  core_id   TEXT NOT NULL,
+  excluded  INTEGER NOT NULL CHECK (excluded IN (0, 1)),
+  PRIMARY KEY (user_id, core_id)
 );
 """
 
@@ -177,6 +187,11 @@ class Profile:
     foods_not_eaten: tuple[str, ...] = ()
     drinks_not_drunk: tuple[str, ...] = ()
     goals: tuple[Goal, ...] = ()
+
+    @property
+    def exclusions(self) -> tuple[tuple[str, ...], tuple[str, ...]]:
+        """The two lists that decide which items the model must check."""
+        return self.foods_not_eaten, self.drinks_not_drunk
 
     def __post_init__(self) -> None:
         for names in (self.foods_not_eaten, self.drinks_not_drunk):
@@ -298,14 +313,14 @@ class SavedLunchProposal:
 
 
 @dataclass(frozen=True)
-class SideJudgement:
-    """The LLM's judgement of whether a person eats a side on its own."""
+class SavedItem:
+    """An item or choice that fuelr has already seen, with figures per serving."""
 
-    # Feedr's id for the side, which is the same on every menu that lists the
-    # side.
-    core_id: str
     name: str
-    is_eaten_on_its_own: bool
+    description: str
+    ingredients: str
+    is_eaten_on_its_own: bool | None
+    nutrition: Nutrition
 
 
 def connect() -> sqlite3.Connection:
@@ -333,7 +348,14 @@ def load_profile(db: sqlite3.Connection, user_id: str) -> Profile:
 
 
 def save_profile(
-    db: sqlite3.Connection, user_id: str, before: Profile, after: Profile
+    db: sqlite3.Connection,
+    user_id: str,
+    before: Profile,
+    after: Profile,
+    *,
+    refreshed: list[picker.LunchProposal] | None = None,
+    exclusions: dict[str, bool] | None = None,
+    previous_lunches: list[SavedLunchProposal] | None = None,
 ) -> bool:
     """Saves the profile the user agreed to unless the saved profile has changed."""
     with db:
@@ -343,6 +365,20 @@ def save_profile(
         db.execute("BEGIN IMMEDIATE")
         if load_profile(db, user_id) != before:
             return False
+        # Do not overwrite a lunch that the user changed or ordered in
+        # another terminal while fuelr read the menus again.
+        if (
+            previous_lunches is not None
+            and load_lunch_proposals(db, user_id) != previous_lunches
+        ):
+            return False
+        if before.exclusions != after.exclusions:
+            db.execute("DELETE FROM item_preferences WHERE user_id = ?", (user_id,))
+            _save_item_preferences(db, user_id, exclusions or {})
+            db.executemany(
+                _SAVE_LUNCH_PROPOSAL,
+                [_to_saved_lunch_proposal(user_id, lunch) for lunch in refreshed or []],
+            )
         db.execute(
             "INSERT INTO users (user_id, foods_not_eaten, drinks_not_drunk, goals)"
             " VALUES (?, ?, ?, ?)"
@@ -592,35 +628,90 @@ def save_overrides(
         )
 
 
-def load_side_judgements(db: sqlite3.Connection) -> dict[str, bool]:
-    """Reads every saved judgement of a side.
-
-    Returns whether each side is eaten on its own, by Feedr's id for the side.
-    """
+def load_items(db: sqlite3.Connection) -> dict[str, SavedItem]:
+    """Reads the details and estimates that a later menu can use again."""
     return {
-        core_id: bool(is_eaten_on_its_own)
-        for core_id, is_eaten_on_its_own in db.execute(
-            "SELECT core_id, is_eaten_on_its_own FROM items"
+        core_id: SavedItem(
+            name,
+            description,
+            ingredients,
+            None if alone is None else bool(alone),
+            Nutrition(kcal, protein, carbs, fat, frozenset(json.loads(estimated))),
+        )
+        for (
+            core_id,
+            name,
+            description,
+            ingredients,
+            alone,
+            kcal,
+            protein,
+            carbs,
+            fat,
+            estimated,
+        ) in db.execute(
+            "SELECT core_id, name, description, ingredients, is_eaten_on_its_own,"
+            " kcal, protein_g, carbs_g, fat_g, estimated FROM items"
         )
     }
 
 
-def save_side_judgements(
-    db: sqlite3.Connection, side_judgements: list[SideJudgement]
-) -> None:
-    """Saves the LLM's judgements of sides."""
+def save_items(db: sqlite3.Connection, items: dict[str, SavedItem]) -> None:
+    """Saves the new items on one menu after the whole answer has been read."""
     with db:
         db.executemany(
-            "INSERT INTO items (core_id, name, is_eaten_on_its_own) VALUES (?, ?, ?)",
+            "INSERT INTO items (core_id, name, description, ingredients,"
+            " is_eaten_on_its_own, kcal, protein_g, carbs_g, fat_g, estimated)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
             [
                 (
-                    side_judgement.core_id,
-                    side_judgement.name,
-                    side_judgement.is_eaten_on_its_own,
+                    core_id,
+                    item.name,
+                    item.description,
+                    item.ingredients,
+                    item.is_eaten_on_its_own,
+                    item.nutrition.kcal,
+                    item.nutrition.protein_g,
+                    item.nutrition.carbs_g,
+                    item.nutrition.fat_g,
+                    json.dumps(sorted(item.nutrition.estimated)),
                 )
-                for side_judgement in side_judgements
+                for core_id, item in items.items()
             ],
         )
+
+
+def load_item_preferences(db: sqlite3.Connection, user_id: str) -> dict[str, bool]:
+    """Reads which items and choices the user's foods and drinks rule out."""
+    return {
+        core_id: bool(excluded)
+        for core_id, excluded in db.execute(
+            "SELECT core_id, excluded FROM item_preferences WHERE user_id = ?",
+            (user_id,),
+        )
+    }
+
+
+def _save_item_preferences(
+    db: sqlite3.Connection, user_id: str, exclusions: dict[str, bool]
+) -> None:
+    db.executemany(
+        "INSERT INTO item_preferences (user_id, core_id, excluded) VALUES (?, ?, ?)"
+        " ON CONFLICT DO NOTHING",
+        [(user_id, key, excluded) for key, excluded in exclusions.items()],
+    )
+
+
+def save_item_preferences(
+    db: sqlite3.Connection, user_id: str, profile: Profile, exclusions: dict[str, bool]
+) -> bool:
+    """Saves the marks only while the user still avoids the same foods and drinks."""
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        if load_profile(db, user_id).exclusions != profile.exclusions:
+            return False
+        _save_item_preferences(db, user_id, exclusions)
+    return True
 
 
 # The statement that saves a lunch proposal. A lunch proposal replaces the

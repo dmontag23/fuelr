@@ -7,12 +7,23 @@ import json
 import sqlite3
 import sys
 from collections.abc import Callable
+from contextlib import closing
 from pathlib import Path
 
 import keyring.errors
 import pytest
+from lunch_table import (
+    ITEM_WITH_CHOICE,
+    ITEM_WITH_TWO_CHOICES,
+    MIXED_ESTIMATES,
+    ONE_CHOICE,
+    ONE_ITEM,
+    THREE_ITEMS,
+    TWO_ITEMS,
+    lunch_table,
+)
 
-from fuelr import cli, feedr
+from fuelr import cli, feedr, store
 
 # The lunch day in the fixtures, and the day after it, as Feedr names the days.
 MONDAY = "2026-12-14T00:00:00.000Z"
@@ -28,17 +39,46 @@ BEEF_ON_MONDAY = (
     "Mon 14 Dec · Example Kitchen\n"
     " £14.95  Slow-cooked beef with mash\n"
     " £14.95  of your £18.00 credit\n"
+    "  400 kcal · 20 g protein · 35 g carbs · 20 g fat\n"
 )
 CHICKEN_ON_MONDAY = (
     "Mon 14 Dec · Example Kitchen\n"
     " £11.95  Roast chicken with rice and greens\n"
     " £11.95  of your £18.00 credit\n"
+    "  400 kcal · 20 g protein · 35 g carbs · 20 g fat\n"
 )
 SALAD_ON_MONDAY = (
     "Mon 14 Dec · Example Kitchen\n"
     "  £8.95  Roast squash and lentil salad\n"
     "  £8.95  of your £18.00 credit\n"
+    "  400 kcal · 20 g protein · 35 g carbs · 20 g fat\n"
 )
+
+BEEF_WITH_RICE_ON_MONDAY = (
+    "Mon 14 Dec · Example Kitchen\n"
+    + lunch_table(
+        (" £14.95  Slow-cooked beef with mash", ONE_ITEM),
+        ("           Served with: Steamed rice", ONE_CHOICE),
+        (" £14.95  Total · £18.00 credit", ITEM_WITH_CHOICE),
+    )
+    + MIXED_ESTIMATES
+)
+BEEF_WITH_VEGETABLES_ON_MONDAY = (
+    "Mon 14 Dec · Example Kitchen\n"
+    + lunch_table(
+        (" £14.95  Slow-cooked beef with mash", ONE_ITEM),
+        ("  £0.75    Served with: Roast vegetables", ONE_CHOICE),
+        (" £15.70  Total · £18.00 credit", ITEM_WITH_CHOICE),
+    )
+    + MIXED_ESTIMATES
+)
+BEEF_WITH_GREENS_AND_WATER_ON_MONDAY = "Mon 14 Dec · Example Kitchen\n" + lunch_table(
+    (" £14.95  Slow-cooked beef with mash", ONE_ITEM),
+    ("  £1.75  Seasonal greens", ONE_ITEM),
+    ("  £1.25  Sparkling water", ONE_ITEM),
+    (" £17.95  Total · £18.00 credit", THREE_ITEMS),
+)
+
 # The ids that the fixtures give to the beef, to the option group "Served
 # with", and to the first two choices of the option group.
 BEEF_CORE_ID = "64c0ffee0000000000000102"
@@ -109,7 +149,8 @@ def side_judgements(db_path: Path) -> list[tuple[str, bool]]:
         return [
             (name, bool(is_eaten_on_its_own))
             for name, is_eaten_on_its_own in db.execute(
-                "SELECT name, is_eaten_on_its_own FROM items ORDER BY rowid"
+                "SELECT name, is_eaten_on_its_own FROM items"
+                " WHERE is_eaten_on_its_own IS NOT NULL ORDER BY rowid"
             )
         ]
     finally:
@@ -183,7 +224,7 @@ def test_propose_sends_the_requests_feedr_expects(propose, fake_feedr):
         json.loads(request.content)["operationName"]
         for request in fake_feedr.requests
         if str(request.url) == feedr.GRAPHQL_URL
-    ] == ["LunchDays", "Menu"]
+    ] == ["LunchDays", "Menu", "ItemDetails"]
     assert json.loads(menu.content)["variables"] == {
         "meal": "lunch",
         "date": MONDAY,
@@ -247,9 +288,11 @@ def test_propose_reads_the_category_of_an_item_from_the_items_cc_variations(
     assert (code, out) == (
         0,
         "Mon 14 Dec · Example Kitchen\n"
-        " £14.95  Slow-cooked beef with mash\n"
-        "  £1.50  Lemonade\n"
-        " £16.45  of your £18.00 credit\n",
+        + lunch_table(
+            (" £14.95  Slow-cooked beef with mash", ONE_ITEM),
+            ("  £1.50  Lemonade", ONE_ITEM),
+            (" £16.45  Total · £18.00 credit", TWO_ITEMS),
+        ),
     )
     ((*_, picks),) = lunch_proposals(db_path)
     assert [(pick["name"], pick["category"]) for pick in picks] == [
@@ -272,6 +315,7 @@ def test_propose_makes_a_lunch_proposal_for_each_open_lunch_day(
         "Tue 15 Dec · Example Kitchen\n"
         "  £8.95  Roast squash and lentil salad\n"
         "  £8.95  of your £9.50 credit\n"
+        "  400 kcal · 20 g protein · 35 g carbs · 20 g fat\n"
     )
     assert [
         (date, feedr_date, status, credit)
@@ -299,6 +343,7 @@ def test_propose_styles_its_output_for_a_terminal(propose, fake_feedr, monkeypat
         f"{bold}Mon 14 Dec{end} · {cyan}Example Kitchen{end}\n"
         " £14.95  Slow-cooked beef with mash\n"
         f"{bold_green} £14.95{end}  {green}of your £18.00 credit{end}\n"
+        "  400 kcal · 20 g protein · 35 g carbs · 20 g fat\n"
         "\n"
         f"{bold}Tue 15 Dec{end}\n"
         f"  {yellow}No lunch proposed, "
@@ -315,6 +360,66 @@ def test_propose_prints_plain_text_in_a_terminal_for_a_user_who_set_no_color(
     code, out, _ = propose()
 
     assert (code, out) == (0, BEEF_ON_MONDAY)
+
+
+def test_a_narrow_terminal_shows_the_figures_under_each_item_and_choice(
+    propose, monkeypatch, fake_feedr, fake_openai
+):
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+    monkeypatch.setenv("COLUMNS", "40")
+    monkeypatch.setenv("NO_COLOR", "1")
+    fake_feedr.add_option_groups(beef(fake_feedr))
+    fake_feedr.item_details[BEEF_CORE_ID] = {
+        "macros_kcal": 710,
+        "macros_protein": 35.4,
+        "macros_carbs": 101.4,
+        "macros_fat": 18.2,
+    }
+    fake_openai.estimates["Steamed rice"] = {
+        "kcal": 180,
+        "protein_g": 4.1,
+        "carbs_g": 40.3,
+        "fat_g": 0.4,
+    }
+
+    code, out, err = propose()
+
+    assert (code, err) == (0, "")
+    assert out.splitlines() == [
+        "Mon 14 Dec · Example Kitchen",
+        " £14.95  Slow-cooked beef with mash",
+        "         710 kcal · 35.4 g protein",
+        "         101.4 g carbs · 18.2 g fat",
+        "           Served with: Steamed rice",
+        "           ~180 kcal · ~4.1 g protein",
+        "           ~40.3 g carbs · ~0.4 g fat",
+        "─" * 40,
+        " £14.95  Total · £18.00 credit",
+        "         ~890 kcal · ~39.5 g protein",
+        "         ~141.7 g carbs · ~18.6 g fat",
+        "  ~ estimated",
+        "  unmarked figures from Feedr",
+    ]
+
+
+def test_long_choice_names_wrap_without_displacing_the_figures(propose, fake_feedr):
+    group, _ = fake_feedr.add_option_groups(beef(fake_feedr))
+    group["items"][0]["item"]["name"] = "Steamed rice with sesame and spring onions"
+    code, out, err = propose()
+    assert (code, err) == (0, "")
+    assert out == (
+        "Mon 14 Dec · Example Kitchen\n"
+        + lunch_table(
+            (" £14.95  Slow-cooked beef with mash", ONE_ITEM),
+            (
+                "           Served with: Steamed rice with\n"
+                "           sesame and spring onions",
+                ONE_CHOICE,
+            ),
+            (" £14.95  Total · £18.00 credit", ITEM_WITH_CHOICE),
+        )
+        + MIXED_ESTIMATES
+    )
 
 
 def test_a_main_with_one_of_the_users_allergens_is_left_out(propose, fake_feedr):
@@ -415,12 +520,7 @@ def test_propose_makes_the_option_choice_that_a_main_needs(
     # "Served with" needs one choice, and "Steamed rice" is the choice that
     # Feedr lists first. "Add a sauce" can be left empty.
     assert (code, err) == (0, "")
-    assert out == (
-        "Mon 14 Dec · Example Kitchen\n"
-        " £14.95  Slow-cooked beef with mash\n"
-        "           Served with: Steamed rice\n"
-        " £14.95  of your £18.00 credit\n"
-    )
+    assert out == BEEF_WITH_RICE_ON_MONDAY
     ((*_, picks),) = lunch_proposals(db_path)
     assert picks == [
         {
@@ -485,12 +585,7 @@ def test_an_option_choice_with_a_price_adds_to_the_price_of_the_lunch(
     code, out, _ = propose()
 
     assert code == 0
-    assert out == (
-        "Mon 14 Dec · Example Kitchen\n"
-        " £14.95  Slow-cooked beef with mash\n"
-        "  £0.75    Served with: Roast vegetables\n"
-        " £15.70  of your £18.00 credit\n"
-    )
+    assert out == BEEF_WITH_VEGETABLES_ON_MONDAY
     ((*_, picks),) = lunch_proposals(db_path)
     assert [pick["price_pence"] for pick in picks] == [1495]
     assert [
@@ -525,12 +620,7 @@ def test_an_option_choice_that_cannot_be_proposed_to_the_user_is_skipped(
     code, out, _ = propose()
 
     assert code == 0
-    assert out == (
-        "Mon 14 Dec · Example Kitchen\n"
-        " £14.95  Slow-cooked beef with mash\n"
-        "  £0.75    Served with: Roast vegetables\n"
-        " £15.70  of your £18.00 credit\n"
-    )
+    assert out == BEEF_WITH_VEGETABLES_ON_MONDAY
 
 
 def test_an_option_choice_with_no_allergen_data_fits_a_user_without_allergens(
@@ -542,7 +632,7 @@ def test_an_option_choice_with_no_allergen_data_fits_a_user_without_allergens(
     code, out, _ = propose()
 
     assert code == 0
-    assert "           Served with: Steamed rice\n" in out
+    assert out == BEEF_WITH_RICE_ON_MONDAY
 
 
 def test_propose_takes_as_many_choices_as_an_option_group_needs(propose, fake_feedr):
@@ -554,10 +644,13 @@ def test_propose_takes_as_many_choices_as_an_option_group_needs(propose, fake_fe
     assert code == 0
     assert out == (
         "Mon 14 Dec · Example Kitchen\n"
-        " £14.95  Slow-cooked beef with mash\n"
-        "           Served with: Steamed rice\n"
-        "  £0.75    Served with: Roast vegetables\n"
-        " £15.70  of your £18.00 credit\n"
+        + lunch_table(
+            (" £14.95  Slow-cooked beef with mash", ONE_ITEM),
+            ("           Served with: Steamed rice", ONE_CHOICE),
+            ("  £0.75    Served with: Roast vegetables", ONE_CHOICE),
+            (" £15.70  Total · £18.00 credit", ITEM_WITH_TWO_CHOICES),
+        )
+        + MIXED_ESTIMATES
     )
 
 
@@ -599,6 +692,7 @@ def test_a_main_is_left_out_when_an_option_choice_takes_the_price_above_the_cred
         "Mon 14 Dec · Example Kitchen\n"
         " £11.95  Roast chicken with rice and greens\n"
         " £11.95  of your £15.50 credit\n"
+        "  400 kcal · 20 g protein · 35 g carbs · 20 g fat\n"
     )
 
 
@@ -625,6 +719,7 @@ def test_a_main_that_costs_more_than_the_credit_is_left_out(propose, fake_feedr)
         "Mon 14 Dec · Example Kitchen\n"
         " £11.95  Roast chicken with rice and greens\n"
         " £11.95  of your £11.95 credit\n"
+        "  400 kcal · 20 g protein · 35 g carbs · 20 g fat\n"
     )
 
 
@@ -657,13 +752,7 @@ def test_propose_fills_the_rest_of_the_credit_with_a_side_and_a_drink(
     code, out, err = propose()
 
     assert (code, err) == (0, "")
-    assert out == (
-        "Mon 14 Dec · Example Kitchen\n"
-        " £14.95  Slow-cooked beef with mash\n"
-        "  £1.75  Seasonal greens\n"
-        "  £1.25  Sparkling water\n"
-        " £17.95  of your £18.00 credit\n"
-    )
+    assert out == BEEF_WITH_GREENS_AND_WATER_ON_MONDAY
     ((*_, picks),) = lunch_proposals(db_path)
     assert [(pick["name"], pick["price_pence"]) for pick in picks] == [
         ("Slow-cooked beef with mash", 1495),
@@ -687,12 +776,11 @@ def test_propose_takes_the_side_and_the_drink_that_together_use_the_most_credit(
     code, out, _ = propose()
 
     assert code == 0
-    assert out == (
-        "Mon 14 Dec · Example Kitchen\n"
-        " £14.95  Slow-cooked beef with mash\n"
-        "  £2.25  Garlic bread\n"
-        "  £0.80  Apple juice\n"
-        " £18.00  of your £18.00 credit\n"
+    assert out == "Mon 14 Dec · Example Kitchen\n" + lunch_table(
+        (" £14.95  Slow-cooked beef with mash", ONE_ITEM),
+        ("  £2.25  Garlic bread", ONE_ITEM),
+        ("  £0.80  Apple juice", ONE_ITEM),
+        (" £18.00  Total · £18.00 credit", THREE_ITEMS),
     )
 
 
@@ -709,7 +797,7 @@ def test_the_side_listed_first_is_taken_when_two_pairs_cost_the_same(
     code, out, _ = propose()
 
     assert code == 0
-    assert "  £1.75  Seasonal greens\n  £1.25  Sparkling water\n" in out
+    assert out == BEEF_WITH_GREENS_AND_WATER_ON_MONDAY
 
 
 def test_propose_takes_one_side_or_drink_when_no_side_and_drink_fit_together(
@@ -724,11 +812,10 @@ def test_propose_takes_one_side_or_drink_when_no_side_and_drink_fit_together(
     code, out, _ = propose()
 
     assert code == 0
-    assert out == (
-        "Mon 14 Dec · Example Kitchen\n"
-        " £14.95  Slow-cooked beef with mash\n"
-        "  £2.95  Orange juice\n"
-        " £17.90  of your £18.00 credit\n"
+    assert out == "Mon 14 Dec · Example Kitchen\n" + lunch_table(
+        (" £14.95  Slow-cooked beef with mash", ONE_ITEM),
+        ("  £2.95  Orange juice", ONE_ITEM),
+        (" £17.90  Total · £18.00 credit", TWO_ITEMS),
     )
 
 
@@ -748,15 +835,14 @@ def test_propose_keeps_adding_sides_and_drinks_while_another_one_fits(
     # A side and a drink are added twice, each time the side and the drink that
     # cost the most together. The flatbread is the only item that is then left.
     assert code == 0
-    assert out == (
-        "Mon 14 Dec · Example Kitchen\n"
-        " £14.95  Slow-cooked beef with mash\n"
-        "  £3.00  Fries\n"
-        "  £2.00  Orange juice\n"
-        "  £2.50  Garlic bread\n"
-        "  £1.50  Sparkling water\n"
-        "  £1.00  Flatbread\n"
-        " £24.95  of your £25.00 credit\n"
+    assert out == "Mon 14 Dec · Example Kitchen\n" + lunch_table(
+        (" £14.95  Slow-cooked beef with mash", ONE_ITEM),
+        ("  £3.00  Fries", ONE_ITEM),
+        ("  £2.00  Orange juice", ONE_ITEM),
+        ("  £2.50  Garlic bread", ONE_ITEM),
+        ("  £1.50  Sparkling water", ONE_ITEM),
+        ("  £1.00  Flatbread", ONE_ITEM),
+        (" £24.95  Total · £25.00 credit", "  2400     120 g     210 g    120 g"),
     )
 
 
@@ -780,8 +866,11 @@ def test_a_side_with_one_of_the_users_allergens_is_left_out(propose, fake_feedr)
     code, out, _ = propose()
 
     assert code == 0
-    assert "Sesame slaw" not in out
-    assert "  £1.75  Seasonal greens\n" in out
+    assert out == "Mon 14 Dec · Example Kitchen\n" + lunch_table(
+        (" £14.95  Slow-cooked beef with mash", ONE_ITEM),
+        ("  £1.75  Seasonal greens", ONE_ITEM),
+        (" £16.70  Total · £18.00 credit", TWO_ITEMS),
+    )
 
 
 def test_a_drink_with_no_allergen_data_is_left_out_for_a_user_with_allergens(
@@ -795,8 +884,11 @@ def test_a_drink_with_no_allergen_data_is_left_out_for_a_user_with_allergens(
     code, out, _ = propose()
 
     assert code == 0
-    assert "Green smoothie" not in out
-    assert "  £1.25  Sparkling water\n" in out
+    assert out == "Mon 14 Dec · Example Kitchen\n" + lunch_table(
+        (" £14.95  Slow-cooked beef with mash", ONE_ITEM),
+        ("  £1.25  Sparkling water", ONE_ITEM),
+        (" £16.20  Total · £18.00 credit", TWO_ITEMS),
+    )
 
 
 def test_a_side_without_the_label_of_a_dietary_preference_is_left_out(
@@ -811,11 +903,10 @@ def test_a_side_without_the_label_of_a_dietary_preference_is_left_out(
     code, out, _ = propose()
 
     assert code == 0
-    assert out == (
-        "Mon 14 Dec · Example Kitchen\n"
-        "  £8.95  Roast squash and lentil salad\n"
-        "  £1.75  Seasonal greens\n"
-        " £10.70  of your £18.00 credit\n"
+    assert out == "Mon 14 Dec · Example Kitchen\n" + lunch_table(
+        ("  £8.95  Roast squash and lentil salad", ONE_ITEM),
+        ("  £1.75  Seasonal greens", ONE_ITEM),
+        (" £10.70  Total · £18.00 credit", TWO_ITEMS),
     )
 
 
@@ -840,10 +931,13 @@ def test_propose_makes_the_option_choice_that_a_side_needs(propose, fake_feedr):
     assert code == 0
     assert out == (
         "Mon 14 Dec · Example Kitchen\n"
-        " £14.95  Slow-cooked beef with mash\n"
-        "  £2.50  Vegetable dumplings\n"
-        "           Served with: Steamed rice\n"
-        " £17.45  of your £18.00 credit\n"
+        + lunch_table(
+            (" £14.95  Slow-cooked beef with mash", ONE_ITEM),
+            ("  £2.50  Vegetable dumplings", ONE_ITEM),
+            ("           Served with: Steamed rice", ONE_CHOICE),
+            (" £17.45  Total · £18.00 credit", "  ~900     ~45 g     ~81 g    ~44 g"),
+        )
+        + MIXED_ESTIMATES
     )
 
 
@@ -863,13 +957,7 @@ def test_propose_takes_another_side_when_no_option_choice_of_a_side_fits_the_use
     code, out, _ = propose()
 
     assert code == 0
-    assert out == (
-        "Mon 14 Dec · Example Kitchen\n"
-        " £14.95  Slow-cooked beef with mash\n"
-        "  £1.75  Seasonal greens\n"
-        "  £1.25  Sparkling water\n"
-        " £17.95  of your £18.00 credit\n"
-    )
+    assert out == BEEF_WITH_GREENS_AND_WATER_ON_MONDAY
 
 
 def test_propose_takes_another_side_when_an_option_choice_takes_a_side_above_the_credit(
@@ -887,13 +975,7 @@ def test_propose_takes_another_side_when_an_option_choice_takes_a_side_above_the
     code, out, _ = propose()
 
     assert code == 0
-    assert out == (
-        "Mon 14 Dec · Example Kitchen\n"
-        " £14.95  Slow-cooked beef with mash\n"
-        "  £1.75  Seasonal greens\n"
-        "  £1.25  Sparkling water\n"
-        " £17.95  of your £18.00 credit\n"
-    )
+    assert out == BEEF_WITH_GREENS_AND_WATER_ON_MONDAY
 
 
 def test_propose_asks_for_the_option_groups_only_of_a_side_that_propose_takes(
@@ -925,11 +1007,10 @@ def test_propose_leaves_out_a_side_that_is_eaten_only_with_other_food(
     code, out, err = propose()
 
     assert (code, err) == (0, "")
-    assert out == (
-        "Mon 14 Dec · Example Kitchen\n"
-        " £14.95  Slow-cooked beef with mash\n"
-        "  £1.75  Crunchy slaw\n"
-        " £16.70  of your £18.00 credit\n"
+    assert out == "Mon 14 Dec · Example Kitchen\n" + lunch_table(
+        (" £14.95  Slow-cooked beef with mash", ONE_ITEM),
+        ("  £1.75  Crunchy slaw", ONE_ITEM),
+        (" £16.70  Total · £18.00 credit", TWO_ITEMS),
     )
     assert side_judgements(db_path) == [("Mint chutney", False), ("Crunchy slaw", True)]
 
@@ -958,15 +1039,26 @@ def test_propose_asks_the_model_to_judge_the_sides_of_a_menu(
         False,
     )
     assert "eaten only with other food" in body["instructions"]
-    # Only the sides are sent. Neither the mains nor the drinks are sent.
-    assert json.loads(body["input"]) == [
-        {
-            "key": "side_1",
-            "name": "Crunchy slaw",
-            "description": "Shredded cabbage and carrot in a light mayonnaise.",
-        },
-        {"key": "side_2", "name": "Mint chutney", "description": "Mint chutney"},
+    # Only the sides need a judgement. The vendor gave all the figures and
+    # the user has no saved foods or drinks to check.
+    given = json.loads(body["input"])
+    assert given["foods_not_eaten"] == given["drinks_not_drunk"] == []
+    assert [
+        (item["key"], item["name"], item["description"]) for item in given["items"]
+    ] == [
+        (
+            "item_1",
+            "Crunchy slaw",
+            "Shredded cabbage and carrot in a light mayonnaise.",
+        ),
+        ("item_2", "Mint chutney", "Mint chutney"),
     ]
+    side = {
+        "type": "object",
+        "properties": {"is_eaten_on_its_own": {"type": "boolean"}},
+        "required": ["is_eaten_on_its_own"],
+        "additionalProperties": False,
+    }
     assert body["text"] == {
         "format": {
             "type": "json_schema",
@@ -974,18 +1066,15 @@ def test_propose_asks_the_model_to_judge_the_sides_of_a_menu(
             "strict": True,
             "schema": {
                 "type": "object",
-                "properties": {
-                    "side_1": {"type": "boolean"},
-                    "side_2": {"type": "boolean"},
-                },
-                "required": ["side_1", "side_2"],
+                "properties": {"item_1": side, "item_2": side},
+                "required": ["item_1", "item_2"],
                 "additionalProperties": False,
             },
         }
     }
 
 
-def test_propose_sends_no_request_to_openai_for_a_menu_with_no_sides(
+def test_propose_skips_openai_for_a_menu_with_all_figures_and_no_checks(
     propose, fake_feedr, fake_openai
 ):
     fake_feedr.add_menu_item("drink", "Apple juice", 80)
@@ -1017,9 +1106,11 @@ def test_the_model_judges_each_side_only_once(propose, fake_feedr, fake_openai):
     assert out == (
         BEEF_ON_MONDAY + "\n"
         "Tue 15 Dec · Example Kitchen\n"
-        " £14.95  Slow-cooked beef with mash\n"
-        "  £2.50  Mochi\n"
-        " £17.45  of your £18.00 credit\n"
+        + lunch_table(
+            (" £14.95  Slow-cooked beef with mash", ONE_ITEM),
+            ("  £2.50  Mochi", ONE_ITEM),
+            (" £17.45  Total · £18.00 credit", TWO_ITEMS),
+        )
     )
 
 
@@ -1689,7 +1780,9 @@ def test_an_error_returned_by_openai_is_reported(
 
 # The first answer was cut off before the answer was complete. The second and
 # the third answers do not match the answer schema.
-@pytest.mark.parametrize("answer", ['{"side_1": tr', '{"side_1": "yes"}', "[true]"])
+@pytest.mark.parametrize(
+    "answer", ['{"item_1": tr', '{"item_1": {"is_eaten_on_its_own": "yes"}}', "[true]"]
+)
 def test_an_answer_that_fuelr_cannot_read_is_reported(
     propose, fake_feedr, fake_openai, db_path, answer
 ):
@@ -1740,3 +1833,294 @@ def test_a_keychain_that_refuses_access_is_reported(propose, monkeypatch):
         "fuelr could not use the macOS Keychain. "
         "If macOS asks whether Python can use the item, choose Always Allow.\n"
     )
+
+
+# The checks and estimates for each menu.
+
+
+def set_profile(fake_feedr, profile: store.Profile) -> None:
+    """Saves an agreed profile for the signed-in user."""
+    with closing(store.connect()) as db:
+        user_id = str(fake_feedr.user["id"])
+        assert store.save_profile(db, user_id, store.load_profile(db, user_id), profile)
+
+
+def test_drinks_not_drunk_apply_to_drinks_only(propose, fake_feedr, fake_openai):
+    fake_feedr.add_menu_item("drink", "Orange juice", 175)
+    fake_feedr.add_menu_item("side", "Orange juice cake", 125)
+    set_profile(fake_feedr, store.Profile(drinks_not_drunk=("orange juice",)))
+    fake_openai.excluded_names = {"Orange juice", "Orange juice cake"}
+
+    code, out, _ = propose()
+
+    assert code == 0
+    assert "Orange juice cake" in out
+    assert "£1.75  Orange juice" not in out
+    (request,) = fake_openai.sent("check menu")
+    given = json.loads(request["input"])
+    assert given["foods_not_eaten"] == []
+    assert given["drinks_not_drunk"] == ["orange juice"]
+    fields = request["text"]["format"]["schema"]["properties"]
+    assert {
+        item["name"]: fields[item["key"]]["required"] for item in given["items"]
+    } == {
+        "Orange juice cake": ["is_eaten_on_its_own"],
+        "Orange juice": ["is_drink_not_drunk"],
+    }
+
+
+def test_one_request_checks_every_category_and_estimates_only_missing_figures(
+    propose, fake_feedr, fake_openai, db_path
+):
+    fake_feedr.user["allergens"]["fish"] = True
+    fake_feedr.add_menu_item("drink", "Milkshake", 200)
+    fake_feedr.add_menu_item("drink", "Cola", 150)
+    fake_feedr.add_menu_item("side", "Mint chutney", 100)
+    fake_feedr.add_menu_item("side", "Cheese toast", 125)
+    fake_feedr.add_menu_item("side", "Chips", 175)
+    fake_feedr.item_details[BEEF_CORE_ID] = {
+        "ingredients": "Beef, potato, and butter.",
+        "macros_kcal": None,
+        "macros_protein": None,
+        "macros_carbs": None,
+        "macros_fat": None,
+    }
+    set_profile(
+        fake_feedr,
+        store.Profile(
+            foods_not_eaten=("dairy",),
+            drinks_not_drunk=("cola",),
+            goals=(store.Goal("protein_g", "maximize", 150, 1),),
+        ),
+    )
+    fake_openai.excluded_names = {
+        "Slow-cooked beef with mash",
+        "Milkshake",
+        "Cheese toast",
+        "Cola",
+    }
+    fake_openai.sides_not_eaten_on_their_own = {"Mint chutney"}
+
+    code, out, _ = propose()
+
+    assert code == 0
+    assert "Roast chicken" in out
+    assert "Chips" in out
+    assert all(
+        name not in out for name in fake_openai.excluded_names | {"Mint chutney"}
+    )
+    (request,) = fake_openai.sent("check menu")
+    given = json.loads(request["input"])
+    assert set(given) == {"foods_not_eaten", "drinks_not_drunk", "items"}
+    assert given["foods_not_eaten"] == ["dairy"]
+    assert given["drinks_not_drunk"] == ["cola"]
+    assert len(given["items"]) == len(fake_feedr.menu_items())
+    assert "fish" not in request["input"]
+    assert BEEF_CORE_ID not in request["input"]
+    (main,) = [
+        item for item in given["items"] if item["name"] == "Slow-cooked beef with mash"
+    ]
+    assert main["ingredients"] == "Beef, potato, and butter."
+    fields = request["text"]["format"]["schema"]["properties"]
+    assert set(fields[main["key"]]["required"]) == {
+        "contains_food_not_eaten",
+        "kcal",
+        "protein_g",
+        "carbs_g",
+        "fat_g",
+    }
+    assert propose() == (0, out, "")
+    assert len(fake_openai.requests) == 1
+    # Only the beef has options. The second run checks for new choices,
+    # and uses the earlier figures and judgements for every other item.
+    _, second = fake_feedr.sent("ItemDetails")
+    assert json.loads(second.content)["variables"] == {
+        "vendor_0": "2001",
+        "vendor_0_item_0": BEEF_CORE_ID,
+    }
+    assert len(lunch_proposals(db_path)) == 1
+
+
+def test_the_first_fitting_option_is_used_and_the_main_needs_enough_choices(
+    propose, fake_feedr, fake_openai
+):
+    group, _ = fake_feedr.add_option_groups(beef(fake_feedr))
+    set_profile(fake_feedr, store.Profile(foods_not_eaten=("rice",)))
+    fake_openai.excluded_names = {"Steamed rice"}
+    code, out, _ = propose()
+    assert code == 0
+    assert out == BEEF_WITH_VEGETABLES_ON_MONDAY
+
+    group["minQty"] = 3
+    assert propose()[1] == CHICKEN_ON_MONDAY
+    assert len(fake_openai.requests) == 1
+
+
+def test_only_the_preference_checks_change_with_the_user_or_profile(
+    propose, fake_feedr, fake_openai
+):
+    fake_feedr.item_details[BEEF_CORE_ID] = {
+        "macros_kcal": None,
+        "macros_protein": None,
+        "macros_carbs": None,
+        "macros_fat": None,
+    }
+    set_profile(fake_feedr, store.Profile(foods_not_eaten=("beef",)))
+    fake_openai.excluded_names = {"Slow-cooked beef with mash"}
+    assert propose()[1] == CHICKEN_ON_MONDAY
+    first_user = fake_feedr.user["id"]
+    fake_feedr.user["id"] = "another-user"
+    assert "~100 kcal" in propose()[1]
+    assert len(fake_openai.requests) == 1
+
+    fake_feedr.user["id"] = first_user
+    set_profile(fake_feedr, store.Profile(foods_not_eaten=("olives",)))
+    fake_openai.excluded_names.clear()
+    assert "~100 kcal" in propose()[1]
+    first, second = fake_openai.sent("check menu")
+    assert json.loads(first["input"])["foods_not_eaten"] == ["beef"]
+    assert json.loads(second["input"])["foods_not_eaten"] == ["olives"]
+    assert all(
+        fields["required"] == ["contains_food_not_eaten"]
+        for fields in second["text"]["format"]["schema"]["properties"].values()
+    )
+
+
+def test_every_main_can_be_excluded_by_the_profile(propose, fake_feedr, fake_openai):
+    set_profile(fake_feedr, store.Profile(foods_not_eaten=("onions",)))
+    fake_openai.excluded_names = {
+        item["liveMenuItem"]["name"] for item in fake_feedr.menu_items()
+    }
+    code, out, _ = propose()
+    assert code == 0
+    assert "every main contains a food or drink you avoid" in out
+
+
+def test_the_table_totals_the_unrounded_figures_and_marks_only_the_estimated_fat(
+    propose, fake_feedr
+):
+    lemonade = fake_feedr.add_menu_item("drink", "Lemonade", 150)
+    fake_feedr.item_details[BEEF_CORE_ID] = {
+        "macros_kcal": 400.16,
+        "macros_protein": 20.04,
+        "macros_fat": None,
+    }
+    fake_feedr.item_details[lemonade["liveMenuItem"]["_id"]] = {
+        "macros_kcal": 80.16,
+        "macros_protein": 0.04,
+        "macros_carbs": 20,
+        "macros_fat": 0,
+    }
+
+    code, out, err = propose()
+
+    # The two servings have 20.08 g of protein, even though the rounded
+    # figures for the beef and the lemonade add up to 20 g.
+    assert (code, err) == (0, "")
+    assert out == (
+        "Mon 14 Dec · Example Kitchen\n"
+        + lunch_table(
+            (
+                " £14.95  Slow-cooked beef with mash",
+                " 400.2      20 g      35 g    ~20 g",
+            ),
+            ("  £1.50  Lemonade", "  80.2       0 g      20 g      0 g"),
+            (" £16.45  Total · £18.00 credit", " 480.3    20.1 g      55 g    ~20 g"),
+        )
+        + MIXED_ESTIMATES
+    )
+
+
+def test_calories_from_feedr_are_divided_by_the_estimated_shares(
+    propose, fake_feedr, fake_openai, db_path
+):
+    fake_feedr.item_details[BEEF_CORE_ID] = {
+        "macros_kcal": 495,
+        "macros_protein": None,
+        "macros_carbs": None,
+        "macros_fat": None,
+    }
+    # The percentages add up to 99. The grams should still account for 495 kcal.
+    fake_openai.estimates["Slow-cooked beef with mash"] = {
+        "protein_share": 24,
+        "carbs_share": 48,
+        "fat_share": 27,
+    }
+    code, out, _ = propose()
+    assert code == 0
+    assert "  495 kcal · ~30 g protein · ~60 g carbs · ~15 g fat" in out
+    assert "~495 kcal" not in out
+    (request,) = fake_openai.sent("check menu")
+    (fields,) = request["text"]["format"]["schema"]["properties"].values()
+    assert set(fields["required"]) == {"protein_share", "carbs_share", "fat_share"}
+    with closing(sqlite3.connect(db_path)) as db:
+        result = db.execute(
+            "SELECT kcal, protein_g, carbs_g, fat_g FROM items WHERE core_id = ?",
+            (BEEF_CORE_ID,),
+        ).fetchone()
+    assert result == pytest.approx((495, 30, 60, 15))
+    assert propose() == (0, out, "")
+    assert len(fake_openai.requests) == 1
+
+
+@pytest.mark.parametrize(
+    ("figures", "line", "legend"),
+    [
+        (
+            (291, 12, 20.9, 17.7),
+            "291 kcal · 12 g protein · 20.9 g carbs · 17.7 g fat",
+            "",
+        ),
+        ((0, 0, 0, 0), "0 kcal · 0 g protein · 0 g carbs · 0 g fat", ""),
+        (
+            (400, 20, 35, None),
+            "400 kcal · 20 g protein · 35 g carbs · ~20 g fat",
+            MIXED_ESTIMATES,
+        ),
+        (
+            (None, None, None, None),
+            "~100 kcal · ~5 g protein · ~11 g carbs · ~4 g fat",
+            "  ~ estimated\n",
+        ),
+    ],
+)
+def test_each_missing_figure_is_marked(propose, fake_feedr, figures, line, legend):
+    fake_feedr.item_details[BEEF_CORE_ID] = dict(
+        zip(
+            ("macros_kcal", "macros_protein", "macros_carbs", "macros_fat"),
+            figures,
+            strict=True,
+        )
+    )
+    code, out, _ = propose()
+    assert code == 0
+    assert out == (
+        "Mon 14 Dec · Example Kitchen\n"
+        " £14.95  Slow-cooked beef with mash\n"
+        " £14.95  of your £18.00 credit\n"
+        f"  {line}\n{legend}"
+    )
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        {"protein_share": -1},
+        {"carbs_share": False},
+        {"fat_share": float("inf")},
+        {"protein_share": 0, "carbs_share": 0, "fat_share": 0},
+    ],
+)
+def test_an_invalid_estimate_is_never_saved(
+    propose, fake_feedr, fake_openai, db_path, invalid
+):
+    fake_feedr.item_details[BEEF_CORE_ID] = {
+        "macros_protein": None,
+        "macros_carbs": None,
+        "macros_fat": None,
+    }
+    fake_openai.estimates["Slow-cooked beef with mash"] = invalid
+    assert propose() == (1, "", "fuelr could not read the response sent by OpenAI.\n")
+    assert lunch_proposals(db_path) == []
+    with closing(sqlite3.connect(db_path)) as db:
+        assert db.execute("SELECT * FROM items").fetchall() == []

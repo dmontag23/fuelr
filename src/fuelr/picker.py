@@ -6,6 +6,7 @@ from dataclasses import dataclass, replace
 from datetime import date
 
 from fuelr import feedr
+from fuelr.nutrition import LunchNutrition
 
 # Reads the option groups of a menu item from Feedr. Each read is one request
 # to Feedr, so the picker reads the option groups only of an item that the
@@ -23,8 +24,10 @@ class ReasonItemIsLeftOut(enum.Enum):
     CONTAINS_ALLERGEN_OF_USER = enum.auto()
     HAS_NO_ALLERGEN_DATA = enum.auto()
     HAS_ALLERGEN_NAME_UNKNOWN_TO_FUELR = enum.auto()
+    EXCLUDED_BY_PROFILE = enum.auto()
     COSTS_MORE_THAN_CREDIT = enum.auto()
     HAS_REQUIRED_OPTION_WITHOUT_FITTING_CHOICE = enum.auto()
+    HAS_REQUIRED_OPTION_EXCLUDED_BY_PROFILE = enum.auto()
 
 
 @dataclass(frozen=True)
@@ -258,6 +261,9 @@ class LunchProposal:
     # for them. Empty for a lunch that the user has not changed, because the
     # picker fills the credit of such a lunch.
     suggested_sides_and_drinks: list[feedr.OrderItem]
+    # The figures for the lunch exclude the sides and drinks that fuelr only
+    # suggests. MenuChecks adds the figures once the picker has made the lunch.
+    nutrition: LunchNutrition = LunchNutrition()
 
     @property
     def credit_used_pence(self) -> int:
@@ -604,15 +610,11 @@ def _pick_main(
     # two mains with the same price, the main that Feedr lists first is tried
     # first.
     for main in sorted(fitting_mains, key=lambda main: -main.price_pence):
-        option_choices_and_choices_not_used = _choose_option_choices(
-            main, user, read_option_groups
-        )
-        if option_choices_and_choices_not_used is None:
-            reasons_mains_are_left_out.add(
-                ReasonItemIsLeftOut.HAS_REQUIRED_OPTION_WITHOUT_FITTING_CHOICE
-            )
+        choices_or_reason = _choose_option_choices(main, user, read_option_groups)
+        if isinstance(choices_or_reason, ReasonItemIsLeftOut):
+            reasons_mains_are_left_out.add(choices_or_reason)
             continue
-        option_choices, _ = option_choices_and_choices_not_used
+        option_choices, _ = choices_or_reason
         main_with_option_choices = feedr.OrderItem(main, option_choices)
         # An option choice can add to the price of the main, e.g. a main that
         # is served with roast vegetables for £0.75 more.
@@ -859,13 +861,11 @@ def _fill_credit(
         # user, so another side and drink can now use more of the credit.
         for item in without_option_choices:
             ids_of_candidates_without_option_choices.remove(item.core_id)
-            option_choices_and_choices_not_used = _choose_option_choices(
-                item, user, read_option_groups
-            )
-            if option_choices_and_choices_not_used is None:
+            choices_or_reason = _choose_option_choices(item, user, read_option_groups)
+            if isinstance(choices_or_reason, ReasonItemIsLeftOut):
                 del candidates[item.core_id]
             else:
-                option_choices, _ = option_choices_and_choices_not_used
+                option_choices, _ = choices_or_reason
                 candidates[item.core_id] = feedr.OrderItem(item, option_choices)
 
 
@@ -1068,17 +1068,14 @@ def _prepare_included_item(
     fitting_items, reasons = _find_fitting_items([item], user, credit_left_pence)
     if not fitting_items:
         return reasons
-    option_choices_and_choices_not_used = _choose_option_choices(
+    choices_or_reason = _choose_option_choices(
         item, user, read_option_groups, included_item.option_groups
     )
-    if option_choices_and_choices_not_used is None:
+    if isinstance(choices_or_reason, ReasonItemIsLeftOut):
         return replace(
-            reasons,
-            reasons_items_are_left_out=frozenset(
-                {ReasonItemIsLeftOut.HAS_REQUIRED_OPTION_WITHOUT_FITTING_CHOICE}
-            ),
+            reasons, reasons_items_are_left_out=frozenset({choices_or_reason})
         )
-    option_choices, option_choices_not_used = option_choices_and_choices_not_used
+    option_choices, option_choices_not_used = choices_or_reason
     pick = feedr.OrderItem(item, option_choices, included_item.quantity)
     # The option choices and a quantity above 1 can take the price above the
     # credit that is left.
@@ -1118,7 +1115,7 @@ def _choose_option_choices(
     user: feedr.CanteenUser,
     read_option_groups: ReadOptionGroups,
     chosen_option_groups: tuple[ChosenOptionGroup, ...] = (),
-) -> tuple[list[feedr.OptionChoice], list[OptionChoiceNotUsed]] | None:
+) -> tuple[list[feedr.OptionChoice], list[OptionChoiceNotUsed]] | ReasonItemIsLeftOut:
     """Makes the option choices that Feedr requires for an item, with the choices
     that the user asked for.
 
@@ -1130,8 +1127,8 @@ def _choose_option_choices(
     Takes no other choice from an option group that the user can leave empty.
 
     Returns the option choices, and the choices that the user asked for and
-    that cannot be used. Returns None when an option group has fewer choices
-    that can be proposed to the user than Feedr requires.
+    that cannot be used. When an option group has fewer choices that can be
+    proposed than Feedr requires, returns the reason the item is left out.
     """
     # Feedr's menu says whether an item needs an option choice, so fuelr asks
     # Feedr for the option groups only of an item that needs an option choice
@@ -1181,7 +1178,15 @@ def _choose_option_choices(
             ):
                 choices_of_group.append(choice)
         if len(choices_of_group) < option_group.number_of_required_choices:
-            return None
+            # A group can have enough choices for the user's Feedr profile
+            # until fuelr leaves out a food the user avoids. Tell the user
+            # which profile ruled out the item.
+            number_that_fit_feedr_profile = sum(
+                _fits_feedr_profile(choice, user) for choice in option_group.choices
+            )
+            if number_that_fit_feedr_profile >= option_group.number_of_required_choices:
+                return ReasonItemIsLeftOut.HAS_REQUIRED_OPTION_EXCLUDED_BY_PROFILE
+            return ReasonItemIsLeftOut.HAS_REQUIRED_OPTION_WITHOUT_FITTING_CHOICE
         option_choices.extend(choices_of_group)
     return option_choices, option_choices_not_used
 
@@ -1194,8 +1199,8 @@ def _find_reasons_option_choice_cannot_be_proposed(
     The reasons have the shape of the reasons for an item, so that `propose`
     and `ask` explain a choice in the words of an item, e.g. "contains sesame".
     """
-    reason_about_allergens = (
-        _find_reason_about_allergens(choice.allergens, user)
+    reason = (
+        _find_reason_about_profile(choice, user)
         if user.required_dietary_labels <= choice.dietary_labels
         else None
     )
@@ -1203,12 +1208,10 @@ def _find_reasons_option_choice_cannot_be_proposed(
         required_dietary_labels=user.required_dietary_labels,
         # No reason means that the choice lacks the label of a dietary
         # preference that the user has set, as for an item.
-        reasons_items_are_left_out=frozenset(
-            () if reason_about_allergens is None else (reason_about_allergens,)
-        ),
+        reasons_items_are_left_out=frozenset(() if reason is None else (reason,)),
         allergens_of_user_in_each_item=frozenset(
             {_find_allergens_of_user(choice.allergens, user)}
-            if reason_about_allergens is ReasonItemIsLeftOut.CONTAINS_ALLERGEN_OF_USER
+            if reason is ReasonItemIsLeftOut.CONTAINS_ALLERGEN_OF_USER
             else ()
         ),
     )
@@ -1217,7 +1220,12 @@ def _find_reasons_option_choice_cannot_be_proposed(
 def _can_propose_option_choice(
     choice: feedr.OptionChoice, user: feedr.CanteenUser
 ) -> bool:
-    """Says whether an option choice passes the checks that an item passes.
+    """Says whether a choice fits both the Feedr profile and the fuelr profile."""
+    return _fits_feedr_profile(choice, user) and not choice.excluded_by_profile
+
+
+def _fits_feedr_profile(choice: feedr.OptionChoice, user: feedr.CanteenUser) -> bool:
+    """Checks the dietary labels and allergens that Feedr gives for a choice.
 
     A vendor declares the allergens and the dietary labels of a choice apart
     from the allergens and the dietary labels of the item, so the allergens
@@ -1277,13 +1285,25 @@ def _find_reason_to_leave_item_out(
     """
     if item.is_sold_out:
         return ReasonItemIsLeftOut.SOLD_OUT
-    reason_about_allergens = _find_reason_about_allergens(item.allergens, user)
-    if reason_about_allergens is not None:
-        return reason_about_allergens
+    reason = _find_reason_about_profile(item, user)
+    if reason is not None:
+        return reason
     # An order above the credit is charged to the user, so an item that costs
     # more than the credit is never proposed.
     if item.price_pence > credit_pence:
         return ReasonItemIsLeftOut.COSTS_MORE_THAN_CREDIT
+    return None
+
+
+def _find_reason_about_profile(
+    item: feedr.MenuItem | feedr.OptionChoice, user: feedr.CanteenUser
+) -> ReasonItemIsLeftOut | None:
+    """Checks the user's allergens before the foods and drinks the user avoids."""
+    reason = _find_reason_about_allergens(item.allergens, user)
+    if reason is not None:
+        return reason
+    if item.excluded_by_profile:
+        return ReasonItemIsLeftOut.EXCLUDED_BY_PROFILE
     return None
 
 

@@ -52,6 +52,9 @@ class FakeFeedr:
         # request names. The menu in the fixtures has three mains, no sides, and
         # no drinks.
         self.menus = {MONDAY: (200, fixture("feedr_menu"))}
+        # A test can change any of the fields of an item in the response to
+        # `ItemDetails`, by Feedr's id for the menu item.
+        self.item_details: dict[str, dict] = {}
         # The responses to the GraphQL operation `OptionGroups`, by the id of
         # the item that the request names. No item in the fixtures has option
         # groups until a test calls `add_option_groups`.
@@ -131,6 +134,8 @@ class FakeFeedr:
                     self.meal_service(day)["orderedItems"] = {
                         "items": copy.deepcopy(self.ordered_items.get(day, []))
                     }
+            elif sent["operationName"] == "ItemDetails":
+                status, body = 200, self._item_details_response(sent["variables"])
             elif sent["operationName"] == "OptionGroups":
                 status, body = self.option_groups[sent["variables"]["itemId"]]
             elif sent["operationName"] == "PlaceOrder":
@@ -160,6 +165,42 @@ class FakeFeedr:
         if isinstance(body, str):
             return httpx.Response(status, text=body)
         return httpx.Response(status, json=body)
+
+    def _item_details_response(self, variables: dict[str, str]) -> dict:
+        """Gives each requested item the figures and option choices of the item."""
+        vendors: dict[str, dict] = {}
+        for alias, core_id in variables.items():
+            vendor, separator, _ = alias.partition("_item_")
+            if not separator:
+                vendors[vendor] = {}
+                continue
+            # Read the choice names from the same groups that `OptionGroups`
+            # returns. A test of `OptionGroups` can give an unreadable response.
+            options = []
+            if core_id in self.option_groups:
+                status, body = self.option_groups[core_id]
+                if status == 200 and isinstance(body, dict):
+                    with contextlib.suppress(KeyError, TypeError):
+                        groups = body["data"]["vendor"]["liveMenuItem"]["options"]
+                        options = [
+                            {
+                                "items": [
+                                    {"item": {"name": choice["item"]["name"]}}
+                                    for choice in group["items"]
+                                ]
+                            }
+                            for group in groups
+                        ]
+            vendors[vendor][alias] = {
+                "description": "",
+                "ingredients": "",
+                "macros_kcal": 400,
+                "macros_protein": 20,
+                "macros_carbs": 35,
+                "macros_fat": 20,
+                "options": options,
+            } | self.item_details.get(core_id, {})
+        return {"data": vendors}
 
     def sent(self, operation: str) -> list[httpx.Request]:
         """The recorded requests for one Cognito or GraphQL operation."""
@@ -437,7 +478,7 @@ class FakeOpenAI:
     fuelr sends three kinds of request. The fake tells the kinds apart by the
     answer schema of the request:
 
-    - To judge sides. By default the model judges every side to be eaten on its
+    - To check a menu. By default the model judges every side to be eaten on its
       own. A test adds the name of a side to `sides_not_eaten_on_their_own` to
       have the model judge the side to be eaten only with other food.
     - To find what a message to `ask` is about. The model finds the
@@ -463,6 +504,8 @@ class FakeOpenAI:
     def __init__(self) -> None:
         self.requests: list[httpx.Request] = []
         self.sides_not_eaten_on_their_own: set[str] = set()
+        self.excluded_names: set[str] = set()
+        self.estimates: dict[str, dict] = {}
         self.days_named = ["Monday 14 December 2026"]
         self.message_requests: dict = {}
         self.items_to_open: list[str] = []
@@ -486,7 +529,7 @@ class FakeOpenAI:
     def sent(self, kind: str | None = None) -> list[dict]:
         """The bodies of the requests that fuelr sent to OpenAI.
 
-        `kind` is "judge sides", "find day", or "reply about day". With no kind,
+        `kind` is "check menu", "find day", or "reply about day". With no kind,
         the bodies of every request.
         """
         bodies = [json.loads(request.content) for request in self.requests]
@@ -498,7 +541,14 @@ class FakeOpenAI:
 
     def sides_sent(self) -> list[list[dict]]:
         """The sides in each request that fuelr sent to judge sides."""
-        return self.inputs("judge sides")
+        return [
+            [
+                item
+                for item in request["items"]
+                if item["category"] == "side" and not item["is_choice"]
+            ]
+            for request in self.inputs("check menu")
+        ]
 
     @staticmethod
     def answer(text: str) -> dict:
@@ -515,7 +565,7 @@ class FakeOpenAI:
             return "find day"
         if "included_items" in properties:
             return "reply about day"
-        return "judge sides"
+        return "check menu"
 
     @staticmethod
     def _name_by_keys(included_item: dict, keys_by_name: dict, given: dict) -> dict:
@@ -559,6 +609,7 @@ class FakeOpenAI:
                         for day in given["lunch_days"]
                         if asks_about_day and day["date"] in self.days_named
                     ],
+                    "show_full_menu": False,
                     "show_profile": False,
                     "use_feedr_profile": False,
                     "foods_not_eaten": [],
@@ -597,12 +648,26 @@ class FakeOpenAI:
                 keys_by_name[name] for name in reply["left_out_items"]
             ]
             return json.dumps(reply)
-        return json.dumps(
-            {
-                side["key"]: side["name"] not in self.sides_not_eaten_on_their_own
-                for side in given
+        answers = {}
+        properties = body["text"]["format"]["schema"]["properties"]
+        for item in given["items"]:
+            name = item["name"]
+            fields = properties[item["key"]]["properties"]
+            values = {
+                "is_eaten_on_its_own": name not in self.sides_not_eaten_on_their_own,
+                "contains_food_not_eaten": name in self.excluded_names,
+                "is_drink_not_drunk": name in self.excluded_names,
+                "kcal": 100,
+                "protein_g": 5,
+                "carbs_g": 11,
+                "fat_g": 4,
+                "protein_share": 20,
+                "carbs_share": 44,
+                "fat_share": 36,
+                **self.estimates.get(name, {}),
             }
-        )
+            answers[item["key"]] = {key: values[key] for key in fields}
+        return json.dumps(answers)
 
 
 class Terminal(io.StringIO):

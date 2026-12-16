@@ -16,26 +16,8 @@ from functools import partial
 import httpx
 
 from fuelr import feedr, llm, picker, store
-
-# What the model is told when the model judges the sides of a menu.
-_SIDE_JUDGING_INSTRUCTIONS = """\
-You judge the sides on the menu of an office lunch service. An app proposes a \
-lunch from the menu and uses the rest of the lunch's credit on sides and \
-drinks. The app leaves out every side that you judge to be eaten only with \
-other food.
-
-For each side, answer true when a person would eat the side on its own, as a \
-dish or a snack. Answer false when a person would eat the side only with other \
-food.
-
-Answer true for, e.g., fries, chips, a bag of crisps, slaw, mochi, and other \
-desserts. Answer false for sauces, dips, dressings, and garnishes, e.g. a green \
-chutney or green chillies, and for a side of plain rice.
-
-The input is a JSON list of the sides. Each side has a key, the name that the \
-vendor gives the side, and the vendor's short description of the side. The \
-description can repeat the name. Answer with the key of every side.
-"""
+from fuelr.menus import MenuChecks, MenuPreferences
+from fuelr.nutrition import Nutrition
 
 # The first request finds what the message is about. A message can ask about
 # one lunch, the user's profile, or both.
@@ -48,6 +30,11 @@ and ask the user before saving anything in their profile.
 Set asks_about_day for a question about a menu or a change to a lunch, even \
 when the day is missing ("swap the main") or unavailable. A request about \
 the profile alone needs no lunch day.
+Set show_full_menu when the only lunch request is to list the whole menu, \
+with or without nutrition figures, e.g. "Show me the full menu with macros \
+for Thursday". Also set asks_about_day. The message can still ask about \
+the profile. Leave show_full_menu false for a question about part of the \
+menu, a comparison, or any change to the lunch.
 In days, give the key of each lunch day that the message could mean:
 - A date, e.g. "the 15th" or "15 December", means the lunch day on that date.
 - A weekday, e.g. "Tuesday", means the first lunch day on that weekday. When \
@@ -192,6 +179,7 @@ class ReasonLunchIsNotOrdered(enum.Enum):
     DAY_HAS_ITEMS_NOT_ORDERED_BY_FUELR = enum.auto()
     ORDERING_IS_CLOSED = enum.auto()
     PICK_IS_NOT_ON_MENU = enum.auto()
+    PICK_NEEDS_PROFILE_CHECK = enum.auto()
     PICK_CANNOT_BE_PROPOSED = enum.auto()
     PICK_CANNOT_BE_ORDERED_WITH_PROPOSED_OPTIONS = enum.auto()
     LUNCH_COSTS_MORE_THAN_CREDIT = enum.auto()
@@ -262,7 +250,7 @@ class LunchNotOrdered:
     # stopped, e.g. because Feedr then refused to order the new items.
     cancelled_items: list[feedr.OrderedItem] = field(default_factory=list)
     # The name of the item that kept the lunch from being ordered. None unless
-    # the reason is `PICK_IS_NOT_ON_MENU`,
+    # the reason is `PICK_IS_NOT_ON_MENU`, `PICK_NEEDS_PROFILE_CHECK`,
     # `PICK_CANNOT_BE_ORDERED_WITH_PROPOSED_OPTIONS`,
     # `ORDERED_ITEM_CANNOT_BE_CANCELLED`, or `FEEDR_DID_NOT_CANCEL_ORDERED_ITEM`.
     name_of_pick: str | None = None
@@ -351,6 +339,16 @@ class ReplyAboutDay:
 
 
 @dataclass(frozen=True)
+class FullMenu:
+    """All the items on a day's menu, with figures per serving and per choice."""
+
+    day: date
+    items: list[feedr.MenuItem]
+    nutrition_by_id: dict[str, Nutrition]
+    choices_by_id: dict[str, dict[str, Nutrition]]
+
+
+@dataclass(frozen=True)
 class ProfileChange:
     """What the user would save with a yes, for the user who asked."""
 
@@ -371,7 +369,9 @@ class MessageReply:
     standing change in the same message.
     """
 
-    day_reply: DayIsUnclear | ReplyAboutDay | ItemsNotOrderedByFuelr | None = None
+    day_reply: (
+        DayIsUnclear | FullMenu | ReplyAboutDay | ItemsNotOrderedByFuelr | None
+    ) = None
     profile: store.Profile | None = None
     profile_change: ProfileChange | None = None
     use_feedr_profile: bool = False
@@ -521,7 +521,7 @@ def propose_lunches() -> list[picker.LunchProposal | ItemsNotOrderedByFuelr]:
     """
     # Read the OpenAI API key before anything else, so that a missing key is
     # reported at once. Otherwise a missing key would be reported only when a
-    # menu has a side that the model has not judged yet, which can first happen
+    # menu needs a judgement or an estimate, which can first happen
     # in a run of the daily scheduled job, which runs without user interaction.
     openai_api_key = _load_openai_api_key()
     with feedr.client() as http:
@@ -640,9 +640,10 @@ def propose_lunches() -> list[picker.LunchProposal | ItemsNotOrderedByFuelr]:
             # saved. Without the judgements of the model, `propose` could
             # propose a sauce or a garnish, which the user could then approve
             # without noticing.
-            core_ids_of_sides_not_eaten_on_their_own = (
-                _find_sides_not_eaten_on_their_own(http, db, openai_api_key, menus)
+            checks, menus = _check_menus(
+                http, session, db, user.user_id, openai_api_key, menus
             )
+
             # Make each lunch with the changes that the user asked for to the
             # lunch of the day through `ask`, so that a change stays when
             # `propose` runs again.
@@ -653,11 +654,11 @@ def propose_lunches() -> list[picker.LunchProposal | ItemsNotOrderedByFuelr]:
                 )
                 saved_lunch_proposal = saved_lunch_proposals.get(menu.lunch_day.date)
                 lunch_proposals.append(
-                    picker.propose_lunch(
+                    checks.propose_lunch(
+                        http,
+                        session,
                         menu,
                         user,
-                        partial(feedr.option_groups, http, session),
-                        core_ids_of_sides_not_eaten_on_their_own,
                         picker.LunchOverrides()
                         if saved_lunch_proposal is None
                         else saved_lunch_proposal.overrides,
@@ -971,7 +972,12 @@ def _approve_lunch_proposal(
     lunch: list[store.SavedPick] = []
     kept_items: list[feedr.OrderedItem] = []
     order_items: list[feedr.OrderItem] = []
-    items_by_core_id = {item.core_id: item for item in menu.items}
+    # Approval uses the saved marks and never calls the model. A sauce
+    # that the user asked for is allowed, but a food the user avoids is not.
+    preferences = _load_menu_preferences(db, user.user_id)
+    items_by_core_id = {
+        item.core_id: preferences.mark_item(item) for item in menu.items
+    }
     for pick in lunch_proposal.picks:
         kept_item = next(
             (
@@ -994,6 +1000,16 @@ def _approve_lunch_proposal(
                 changes_order_on_feedr,
                 name_of_pick=pick.name,
             )
+        # Changing the profile leaves a day with an order alone. A pending
+        # addition to that order may still need checking against the new
+        # profile before fuelr can place the order or cancel any other item.
+        if preferences.needs_check(item):
+            return LunchNotOrdered(
+                day,
+                ReasonLunchIsNotOrdered.PICK_NEEDS_PROFILE_CHECK,
+                changes_order_on_feedr,
+                name_of_pick=item.name,
+            )
         reasons = picker.find_reasons_item_cannot_be_proposed(
             item, user, menu.credit_pence
         )
@@ -1010,7 +1026,7 @@ def _approve_lunch_proposal(
             item,
             [(choice.group_id, choice.choice_id) for choice in pick.option_choices],
             user,
-            partial(feedr.option_groups, http, session),
+            partial(preferences.read_option_groups, http, session),
         )
         if option_choices is None:
             return LunchNotOrdered(
@@ -1603,7 +1619,8 @@ def respond_to_message(
     of the day, and the lunch of the day is made again from the menu with the
     changes.
 
-    When the order of the day has items that fuelr did not order and that the
+    A request for the full menu alone skips the order of the day. Otherwise,
+    when the order of the day has items that fuelr did not order and that the
     user has not answered about, e.g. a drink that the user added on Feedr's
     website, gives the items and changes nothing. The caller asks the user
     whether to keep each item and calls this again with the same message and
@@ -1637,7 +1654,7 @@ def respond_to_message(
             ]
             profile = store.load_profile(db, user.user_id)
             if answers is None:
-                days, reply = _ask_model_about_message(
+                days, show_full_menu, reply = _ask_model_about_message(
                     http,
                     openai_api_key,
                     message,
@@ -1652,6 +1669,7 @@ def respond_to_message(
             # asked again. The caller keeps any standing change from that call.
             else:
                 days = [answers.day] if answers.day in days_to_ask_about else []
+                show_full_menu = False
                 reply = MessageReply()
             # The model never picks a day for the user. A message that names no
             # day, or that could mean two days, e.g. "Tuesday" when Feedr lists
@@ -1663,16 +1681,10 @@ def respond_to_message(
                 for lunch_proposal in lunch_proposals
                 if lunch_proposal.day == days[0]
             ]
-            day_to_change = _read_day_to_change(
-                http,
-                session,
-                db,
-                user.user_id,
-                lunch_proposal,
-                published_lunch_days[lunch_proposal.feedr_date],
-                answers,
+            menu = feedr.day_menu(
+                http, session, published_lunch_days[lunch_proposal.feedr_date]
             )
-            if day_to_change is None:
+            if menu is None:
                 return replace(
                     reply,
                     day_reply=ReplyAboutDay(
@@ -1682,6 +1694,25 @@ def respond_to_message(
                         ReasonLunchIsNotChanged.MENU_IS_NOT_AVAILABLE,
                     ),
                 )
+            if show_full_menu:
+                checks, (menu,) = _check_menus(
+                    http, session, db, user.user_id, openai_api_key, [menu]
+                )
+                return replace(
+                    reply,
+                    day_reply=FullMenu(
+                        lunch_proposal.day,
+                        menu.items,
+                        {
+                            item.core_id: checks.items[item.core_id].nutrition
+                            for item in menu.items
+                        },
+                        checks.choices_by_id,
+                    ),
+                )
+            day_to_change = _read_day_to_change(
+                db, user.user_id, lunch_proposal, menu, answers
+            )
             order_of_day = day_to_change.order_of_day
             if order_of_day.items_without_answer:
                 return replace(
@@ -1713,11 +1744,95 @@ def respond_to_message(
             return replace(reply, day_reply=day_reply)
 
 
-def save_profile_change(change: ProfileChange) -> None:
-    """Saves the profile that the user has just agreed to."""
-    with closing(store.connect()) as db:
-        if not store.save_profile(db, change.user_id, change.before, change.after):
+def _load_menu_preferences(db: sqlite3.Connection, user_id: str) -> MenuPreferences:
+    return MenuPreferences(
+        store.load_profile(db, user_id), store.load_item_preferences(db, user_id)
+    )
+
+
+def _check_menus(
+    http: httpx.Client,
+    session: feedr.Session,
+    db: sqlite3.Connection,
+    user_id: str,
+    openai_api_key: str,
+    menus: list[feedr.DayMenu],
+) -> tuple[MenuChecks, list[feedr.DayMenu]]:
+    """Checks all the menus before saving any lunch proposal."""
+    preferences = _load_menu_preferences(db, user_id)
+    checks = MenuChecks(db, preferences)
+    checked = []
+    for menu in menus:
+        known = set(preferences.excluded)
+        checked.append(checks.check_menu(http, session, db, openai_api_key, menu))
+        new_marks = {
+            key: preferences.excluded[key]
+            for key in preferences.excluded.keys() - known
+        }
+        if new_marks and not store.save_item_preferences(
+            db, user_id, preferences.profile, new_marks
+        ):
             raise ProfileChanged
+    return checks, checked
+
+
+def save_profile_change(change: ProfileChange) -> list[picker.LunchProposal]:
+    """Saves the confirmed profile and returns the lunches that changed.
+
+    Only a change to foods or drinks affects the picker so far. Check all
+    the menus first, so a failure leaves the old profile and lunches together.
+    """
+    with closing(store.connect()) as db:
+        previous = store.load_lunch_proposals(db, change.user_id)
+        pending = {
+            lunch.feedr_date: lunch
+            for lunch in previous
+            if lunch.status is store.LunchProposalStatus.PROPOSED
+            and not lunch.order_item_ids
+            and not lunch.ordered_by_user
+            and not lunch.overrides.no_lunch
+        }
+        if change.before.exclusions == change.after.exclusions or not pending:
+            if not store.save_profile(db, change.user_id, change.before, change.after):
+                raise ProfileChanged
+            return []
+
+        preferences = MenuPreferences(change.after, {})
+        checks = MenuChecks(db, preferences)
+        refreshed = []
+        changed = []
+        openai_api_key = _load_openai_api_key()
+        with feedr.client() as http:
+            session = _renew_saved_session(http)
+            user = feedr.canteen_user(http, session)
+            if user.user_id != change.user_id:
+                raise ProfileChanged
+            for day in user.lunch_days:
+                saved = pending.get(day.date)
+                if saved is None or day.has_order or not day.menu_is_published:
+                    continue
+                menu = feedr.day_menu(http, session, day)
+                if menu is None or not menu.orders_are_open or menu.ordered_items:
+                    continue
+                menu = checks.check_menu(http, session, db, openai_api_key, menu)
+                lunch = checks.propose_lunch(
+                    http, session, menu, user, saved.overrides, [], [], False
+                )
+                refreshed.append(lunch)
+                picks = [store.SavedPick.from_order_item(pick) for pick in lunch.picks]
+                if picks != saved.picks:
+                    changed.append(lunch)
+        if not store.save_profile(
+            db,
+            change.user_id,
+            change.before,
+            change.after,
+            refreshed=refreshed,
+            exclusions=preferences.excluded,
+            previous_lunches=previous,
+        ):
+            raise ProfileChanged
+        return changed
 
 
 def add_sides_and_drinks_to_lunch(
@@ -1751,22 +1866,18 @@ def add_sides_and_drinks_to_lunch(
                 ),
                 None,
             )
-            day_to_change = (
+            menu = (
                 None
                 if lunch_proposal is None
-                else _read_day_to_change(
-                    http,
-                    session,
-                    db,
-                    user.user_id,
-                    lunch_proposal,
-                    published_lunch_days[lunch_proposal.feedr_date],
+                else feedr.day_menu(
+                    http, session, published_lunch_days[lunch_proposal.feedr_date]
                 )
             )
-            if day_to_change is None:
+            if lunch_proposal is None or menu is None:
                 return ReplyAboutDay(
                     day, "", None, ReasonLunchIsNotChanged.MENU_IS_NOT_AVAILABLE
                 )
+            day_to_change = _read_day_to_change(db, user.user_id, lunch_proposal, menu)
             change = _ChangeToLunch(
                 included_items=[
                     picker.IncludedItem(
@@ -1789,23 +1900,17 @@ def add_sides_and_drinks_to_lunch(
 
 
 def _read_day_to_change(
-    http: httpx.Client,
-    session: feedr.Session,
     db: sqlite3.Connection,
     user_id: str,
     lunch_proposal: store.SavedLunchProposal,
-    lunch_day: feedr.LunchDay,
+    menu: feedr.DayMenu,
     answers: AnswersAboutItemsNotOrderedByFuelr | None = None,
-) -> _DayToChange | None:
-    """Reads the menu and the order of the day of a lunch proposal from Feedr.
+) -> _DayToChange:
+    """Reads the order of the day from the menu that Feedr sent.
 
     Saves the user's answers about the items of the order that fuelr did not
-    order first, when there are answers. Returns None when Feedr has no menu
-    for the day.
+    order first, when there are answers.
     """
-    menu = feedr.day_menu(http, session, lunch_day)
-    if menu is None:
-        return None
     order_of_day, lunch_proposal = _read_order_of_day(db, user_id, lunch_proposal, menu)
     if answers is not None:
         order_of_day, lunch_proposal = _save_answers_about_items_not_ordered_by_fuelr(
@@ -1817,7 +1922,7 @@ def _read_day_to_change(
     # ordered become the lunch of the day, which the change starts from.
     if order_of_day.is_users_own_order:
         order_of_day, lunch_proposal = _save_lunch_ordered_by_user(
-            db, user_id, lunch_proposal.day, lunch_day, menu
+            db, user_id, lunch_proposal.day, menu.lunch_day, menu
         )
     return _DayToChange(
         lunch_proposal, _menu_for_lunch(menu, order_of_day), order_of_day
@@ -1845,9 +1950,8 @@ def _change_lunch_of_day(
         return ReplyAboutDay(
             day, answer, None, ReasonLunchIsNotChanged.ORDERING_IS_CLOSED
         )
-    read_option_groups = partial(feedr.option_groups, http, session)
-    core_ids_of_sides_not_eaten_on_their_own = _find_sides_not_eaten_on_their_own(
-        http, db, openai_api_key, [menu]
+    checks, (menu,) = _check_menus(
+        http, session, db, user.user_id, openai_api_key, [menu]
     )
     # The change starts from the lunch that the user has seen. "Go back to the
     # original lunch" asks for the lunch that `propose` proposes for a day that
@@ -1865,11 +1969,11 @@ def _change_lunch_of_day(
             or change.number_of_drinks is not None
             or change.no_lunch
         ):
-            original_lunch_proposal = picker.propose_lunch(
+            original_lunch_proposal = checks.propose_lunch(
+                http,
+                session,
                 menu,
                 user,
-                read_option_groups,
-                core_ids_of_sides_not_eaten_on_their_own,
                 picker.LunchOverrides(),
                 order_of_day.items_kept_by_user,
                 order_of_day.items_user_asked_to_cancel,
@@ -1896,11 +2000,11 @@ def _change_lunch_of_day(
             order_of_day,
             {item.order_item_id: False for item in items_kept_by_user_to_cancel},
         )
-    changed_lunch_proposal = picker.propose_lunch(
+    changed_lunch_proposal = checks.propose_lunch(
+        http,
+        session,
         menu,
         user,
-        read_option_groups,
-        core_ids_of_sides_not_eaten_on_their_own,
         overrides,
         order_of_day.items_kept_by_user,
         order_of_day.items_user_asked_to_cancel,
@@ -1976,8 +2080,8 @@ def _ask_model_about_message(
     days_to_ask_about: list[date],
     user_id: str,
     profile: store.Profile,
-) -> tuple[list[date] | None, MessageReply]:
-    """Finds the lunch days and the requests about the user's profile.
+) -> tuple[list[date] | None, bool, MessageReply]:
+    """Finds the lunch days, whether to list the menu, and any profile requests.
 
     None means the message asks nothing about a lunch. An empty list means
     the user asked about a lunch but named no day that fuelr can find.
@@ -2004,14 +2108,14 @@ def _ask_model_about_message(
         ),
         _message_schema(list(days_by_key)),
     )
-    flags = ("asks_about_day", "show_profile", "use_feedr_profile")
+    flags = ("asks_about_day", "show_full_menu", "show_profile", "use_feedr_profile")
     if not all(isinstance(answer.get(key), bool) for key in flags):
         raise llm.LLMError(_UNREADABLE_ANSWER)
     keys = answer.get("days")
     if (
         not isinstance(keys, list)
         or not all(isinstance(key, str) and key in days_by_key for key in keys)
-        or (keys and not answer["asks_about_day"])
+        or ((keys or answer["show_full_menu"]) and not answer["asks_about_day"])
     ):
         raise llm.LLMError(_UNREADABLE_ANSWER)
     days = (
@@ -2021,14 +2125,18 @@ def _ask_model_about_message(
     # Show what is already saved instead of asking the user to save the same
     # thing again, e.g. when the user already has a goal of 150 g of protein.
     show_profile = answer["show_profile"] or after == profile
-    return days, MessageReply(
-        profile=profile if show_profile else None,
-        profile_change=(
-            ProfileChange(user_id, profile, after)
-            if after is not None and after != profile
-            else None
+    return (
+        days,
+        answer["show_full_menu"],
+        MessageReply(
+            profile=profile if show_profile else None,
+            profile_change=(
+                ProfileChange(user_id, profile, after)
+                if after is not None and after != profile
+                else None
+            ),
+            use_feedr_profile=answer["use_feedr_profile"],
         ),
-        use_feedr_profile=answer["use_feedr_profile"],
     )
 
 
@@ -2051,6 +2159,7 @@ def _message_schema(day_keys: list[str]) -> dict:
     properties = {
         "asks_about_day": {"type": "boolean"},
         "days": days,
+        "show_full_menu": {"type": "boolean"},
         "show_profile": {"type": "boolean"},
         "use_feedr_profile": {"type": "boolean"},
         "foods_not_eaten": names,
@@ -2781,90 +2890,6 @@ def _name_date(day: date) -> str:
 
 def _to_pounds(pence: int) -> str:
     return f"£{pence // 100}.{pence % 100:02d}"
-
-
-def _find_sides_not_eaten_on_their_own(
-    http: httpx.Client,
-    db: sqlite3.Connection,
-    openai_api_key: str,
-    menus: list[feedr.DayMenu],
-) -> frozenset[str]:
-    """Finds the sides on the menus that a person eats only with other food.
-
-    Returns the ids of the sides. Asks the model to judge the sides that the
-    model has not judged before, in one request for each menu, and saves the
-    judgements.
-    """
-    is_eaten_on_its_own = store.load_side_judgements(db)
-    for menu in menus:
-        # The sides to judge are keyed by Feedr's id for the side, because the
-        # database saves one judgement for each id.
-        sides_to_judge = {
-            item.core_id: item
-            for item in menu.items
-            if item.category is feedr.ItemCategory.SIDE
-            and item.core_id not in is_eaten_on_its_own
-        }
-        if not sides_to_judge:
-            continue
-        side_judgements = _ask_model_to_judge_sides(
-            http, openai_api_key, list(sides_to_judge.values())
-        )
-        # Save the judgements of each menu as soon as the model answers, so
-        # that a later failure, e.g. OpenAI not answering for the next menu,
-        # does not make the model judge the same sides again.
-        store.save_side_judgements(db, side_judgements)
-        for side_judgement in side_judgements:
-            is_eaten_on_its_own[side_judgement.core_id] = (
-                side_judgement.is_eaten_on_its_own
-            )
-    return frozenset(
-        item.core_id
-        for menu in menus
-        for item in menu.items
-        if item.category is feedr.ItemCategory.SIDE
-        and not is_eaten_on_its_own[item.core_id]
-    )
-
-
-def _ask_model_to_judge_sides(
-    http: httpx.Client, openai_api_key: str, sides: list[feedr.MenuItem]
-) -> list[store.SideJudgement]:
-    """Asks the model whether a person eats each of the sides on its own."""
-    # The input and the answer name each side by a short key, e.g. "side_1",
-    # in place of Feedr's id for the side, e.g. "64c0ffee0000000000000104",
-    # which would make the input and the answer longer. The answer schema lists
-    # every key as required, so OpenAI returns a judgement for every side.
-    sides_by_key = {
-        f"side_{number}": side for number, side in enumerate(sides, start=1)
-    }
-    answer = llm.ask_model(
-        http,
-        openai_api_key,
-        _SIDE_JUDGING_INSTRUCTIONS,
-        json.dumps(
-            [
-                {"key": key, "name": side.name, "description": side.short_description}
-                for key, side in sides_by_key.items()
-            ],
-            ensure_ascii=False,
-        ),
-        {
-            "type": "object",
-            "properties": {key: {"type": "boolean"} for key in sides_by_key},
-            "required": list(sides_by_key),
-            "additionalProperties": False,
-        },
-    )
-    # OpenAI returns an answer that matches the answer schema. fuelr still
-    # checks the answer, because `propose` saves each judgement and uses the
-    # judgement for every later menu that lists the side.
-    if not all(isinstance(answer.get(key), bool) for key in sides_by_key):
-        raise llm.LLMError(_UNREADABLE_ANSWER)
-    return [
-        store.SideJudgement(side.core_id, side.name, answer[key])
-        for key, side in sides_by_key.items()
-    ]
 
 
 def _load_openai_api_key() -> str:

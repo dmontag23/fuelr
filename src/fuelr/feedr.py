@@ -6,10 +6,12 @@ recordings of the web app show.
 
 import enum
 import json
+import math
 import time
 import urllib.parse
 from dataclasses import dataclass
 from datetime import date, datetime
+from itertools import batched
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -167,6 +169,14 @@ query Menu($meal: Meal!, $date: DateTime!, $filters: CCMenuItemFilters!) {
   }
 }
 """
+
+# A menu in the recordings had about 50 items. Read the details of that many
+# items together, so that a whole week of menus does not make one large query.
+_ITEMS_PER_DETAILS_REQUEST = 50
+_ITEM_DETAILS_FIELDS = (
+    "description ingredients macros_kcal macros_protein macros_carbs macros_fat "
+    "options { items { item { name } } }"
+)
 
 _OPTION_GROUPS_QUERY = """
 query OptionGroups($vendorId: ID!, $itemId: ID!) {
@@ -387,6 +397,27 @@ class MenuItem:
     # The id of the vendor. Feedr's request for the option groups of an item
     # names the vendor and the item.
     vendor_id: str
+    # Whether the item contains a food or is a drink that the user asked
+    # fuelr to leave out.
+    excluded_by_profile: bool = False
+
+
+@dataclass(frozen=True)
+class ItemDetails:
+    """The vendor's description, ingredients, and figures for one menu item.
+
+    A figure is None when the vendor has given no figure for that nutrient.
+    """
+
+    description: str
+    ingredients: str
+    kcal: float | None
+    protein_g: float | None
+    carbs_g: float | None
+    fat_g: float | None
+    # Feedr gives no figures for the choices. The model estimates each choice
+    # by name, and the picker reads the option groups before it makes a choice.
+    choice_names: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -409,6 +440,9 @@ class OptionChoice:
     allergens: frozenset[str] | None
     # The dietary labels that the vendor has put on the choice.
     dietary_labels: frozenset[str]
+    # Whether the choice contains a food or is a drink that the user asked
+    # fuelr to leave out.
+    excluded_by_profile: bool = False
 
 
 @dataclass(frozen=True)
@@ -713,6 +747,79 @@ def day_menu(
         )
     except (KeyError, TypeError, ValueError) as error:
         raise _unreadable_response() from error
+
+
+def item_details(
+    http: httpx.Client, session: Session, items: list[MenuItem]
+) -> dict[str, ItemDetails]:
+    """Reads the details of each distinct item, by Feedr's id for the menu item."""
+    items_by_core_id = {item.core_id: item for item in items}
+    details = {}
+    for batch in batched(
+        items_by_core_id.values(), _ITEMS_PER_DETAILS_REQUEST, strict=False
+    ):
+        core_ids_by_vendor: dict[str, list[str]] = {}
+        for item in batch:
+            core_ids_by_vendor.setdefault(item.vendor_id, []).append(item.core_id)
+
+        # Feedr's query for one item is vendor(id) { liveMenuItem(id) { ... } }.
+        # Give each vendor and each item a name in the query, so that one
+        # request can ask for the items of several vendors together. Send the
+        # ids as variables, as in the request for the option groups of one item.
+        variables = {}
+        aliases = {}
+        fields = []
+        for vendor_number, (vendor_id, core_ids) in enumerate(
+            core_ids_by_vendor.items()
+        ):
+            vendor = f"vendor_{vendor_number}"
+            variables[vendor] = vendor_id
+            fields.append(f"{vendor}: vendor(id: ${vendor}) {{")
+            for item_number, core_id in enumerate(core_ids):
+                alias = f"{vendor}_item_{item_number}"
+                variables[alias] = core_id
+                aliases[core_id] = (vendor, alias)
+                fields.append(
+                    f"  {alias}: liveMenuItem(id: ${alias}) "
+                    f"{{ {_ITEM_DETAILS_FIELDS} }}"
+                )
+            fields.append("}")
+        arguments = ", ".join(f"${name}: ID!" for name in variables)
+        query = f"query ItemDetails({arguments}) {{\n" + "\n".join(fields) + "\n}"
+        data = _call_graphql(http, session, "ItemDetails", query, variables)
+        try:
+            for core_id, (vendor, alias) in aliases.items():
+                raw = data[vendor][alias]
+                details[core_id] = ItemDetails(
+                    description=_read_name(raw["description"] or ""),
+                    ingredients=_read_name(raw["ingredients"] or ""),
+                    kcal=_read_nutrient_amount(raw["macros_kcal"]),
+                    protein_g=_read_nutrient_amount(raw["macros_protein"]),
+                    carbs_g=_read_nutrient_amount(raw["macros_carbs"]),
+                    fat_g=_read_nutrient_amount(raw["macros_fat"]),
+                    choice_names=tuple(
+                        _read_name(choice["item"]["name"])
+                        for group in raw["options"] or []
+                        for choice in group["items"]
+                    ),
+                )
+        except (KeyError, TypeError, ValueError, OverflowError) as error:
+            raise _unreadable_response() from error
+    return details
+
+
+def _read_nutrient_amount(value: object) -> float | None:
+    """Reads a number or the text of a number, keeping zero distinct from a
+    missing figure, e.g. for a drink with no fat.
+    """
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        raise TypeError(value)
+    amount = float(value)
+    if amount < 0 or not math.isfinite(amount):
+        raise ValueError(value)
+    return amount
 
 
 def option_groups(
