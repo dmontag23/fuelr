@@ -9,6 +9,7 @@ import json
 import re
 import sqlite3
 from collections.abc import Callable, Collection, Sequence
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -158,16 +159,13 @@ def test_ask_sends_the_model_the_message_and_the_lunch_days(
     ]
     # Today's date at the office changes with the day on which the test runs.
     assert re.fullmatch(r"[A-Z][a-z]+day \d{1,2} [A-Z][a-z]+ \d{4}", given["today"])
-    assert find_day["text"]["format"]["schema"] == {
-        "type": "object",
-        "properties": {
-            "days": {
-                "type": "array",
-                "items": {"type": "string", "enum": ["day_1", "day_2"]},
-            }
-        },
-        "required": ["days"],
-        "additionalProperties": False,
+    schema = find_day["text"]["format"]["schema"]
+    assert schema["type"] == "object"
+    assert schema["additionalProperties"] is False
+    assert schema["required"] == list(schema["properties"])
+    assert schema["properties"]["days"] == {
+        "type": "array",
+        "items": {"type": "string", "enum": ["day_1", "day_2"]},
     }
     assert "first lunch day on that weekday" in find_day["instructions"]
 
@@ -193,6 +191,11 @@ def test_ask_sends_the_model_the_menu_and_the_lunch_of_the_day(
 
     (reply_about_day,) = fake_openai.sent("reply about day")
     given = json.loads(reply_about_day["input"])
+    assert given["profile"] == {
+        "foods_not_eaten": [],
+        "drinks_not_drunk": [],
+        "goals": [],
+    }
     assert given["message"] == "What is in the slaw on Monday?"
     assert given["day"] == "Monday 14 December 2026"
     assert given["credit"] == "£18.00"
@@ -398,7 +401,9 @@ def test_ask_says_so_when_fuelr_has_no_lunch_day_to_ask_about(fuelr, fake_openai
         0,
         "fuelr has no lunch days to ask about. Run `fuelr propose` first.\n",
     )
-    assert fake_openai.requests == []
+    (given,) = fake_openai.inputs("find day")
+    assert given["lunch_days"] == []
+    assert fake_openai.sent("reply about day") == []
 
 
 def test_ask_swaps_the_main(fuelr, fake_openai, db_path):
@@ -2645,3 +2650,416 @@ def test_ask_swaps_the_main_of_a_lunch_ordered_on_feedr_s_website(
         " £14.95  ordered and paid by your credit\n"
         "  fuelr cancelled Roast chicken with rice and greens.\n",
     )
+
+
+# Standing changes to the user's profile.
+
+PROTEIN_GOAL = {
+    "nutrient": "protein_g",
+    "aim": "target",
+    "daily_amount": 150,
+    "priority": 1,
+}
+CALORIE_GOAL = {
+    "nutrient": "kcal",
+    "aim": "minimize",
+    "daily_amount": 2000,
+    "priority": 2,
+}
+SHOW_PROFILE = {"asks_about_day": False, "show_profile": True}
+
+
+def saved_profiles(db_path: Path) -> dict:
+    """The profiles that fuelr has saved, by Feedr user id."""
+    with closing(sqlite3.connect(db_path)) as db:
+        return {
+            user_id: {
+                "foods_not_eaten": json.loads(foods),
+                "drinks_not_drunk": json.loads(drinks),
+                "goals": json.loads(goals),
+            }
+            for user_id, foods, drinks, goals in db.execute(
+                "SELECT user_id, foods_not_eaten, drinks_not_drunk, goals FROM users"
+            )
+        }
+
+
+def test_ask_shows_an_empty_profile_without_a_lunch_day_or_a_user_row(
+    fuelr, fake_feedr, fake_openai, db_path
+):
+    fake_feedr.user["upcomingCcMenus"] = []
+    fake_openai.message_requests = SHOW_PROFILE
+
+    code, out, err = fuelr("ask", "Show my profile")
+
+    assert (code, out, err) == (
+        0,
+        "Your saved fuelr profile\n"
+        "  Foods you avoid: none\n"
+        "  Drinks you avoid: none\n"
+        "  Goals: none\n\n"
+        "fuelr does not use your profile to pick lunches yet.\n",
+        "",
+    )
+    assert saved_profiles(db_path) == {}
+    assert fake_feedr.sent("Menu") == []
+    (request,) = fake_openai.sent()
+    schema = request["text"]["format"]["schema"]
+    assert schema["properties"]["days"] == {
+        "type": "array",
+        "items": {"type": "string"},
+        "maxItems": 0,
+    }
+    goal = schema["properties"]["goals"]["items"]
+    assert goal["required"] == ["nutrient", "aim", "daily_amount", "priority"]
+    assert goal["additionalProperties"] is False
+    assert goal["properties"]["nutrient"]["enum"] == [
+        "kcal",
+        "protein_g",
+        "carbs_g",
+        "fat_g",
+    ]
+    assert goal["properties"]["aim"]["enum"] == ["minimize", "maximize", "target", None]
+
+
+def test_ask_shows_the_profile_before_saving_exactly_what_the_user_agrees_to(
+    fuelr, fake_feedr, fake_openai, db_path, type_into_terminal
+):
+    fake_feedr.user["upcomingCcMenus"] = []
+    goals = [
+        CALORIE_GOAL,
+        PROTEIN_GOAL,
+        {"nutrient": "carbs_g", "aim": "maximize", "daily_amount": None, "priority": 2},
+    ]
+    profile = {
+        "foods_not_eaten": ["pork", "mushrooms"],
+        "drinks_not_drunk": ["orange juice"],
+        "goals": goals,
+    }
+    fake_openai.message_requests = {"asks_about_day": False, **profile}
+
+    def before_answer():
+        assert saved_profiles(db_path) == {}
+
+    type_into_terminal(" YeS \n", on_answer=before_answer)
+    code, out, err = fuelr(
+        "ask",
+        "I don't eat pork or mushrooms or drink orange juice. I weigh 85 kg. "
+        "Target 150 g of protein a day first, then minimize calories (2,000 kcal "
+        "a day) and maximize carbs.",
+    )
+
+    description = (
+        "  Foods you avoid: pork and mushrooms\n"
+        "  Drinks you avoid: orange juice\n"
+        "  Goals:\n"
+        "    Priority 1: target 150 g of protein a day\n"
+        "    Priority 2: minimize calories (2,000 kcal a day)\n"
+        "    Priority 2: maximize carbs\n\n"
+        "fuelr does not use your profile to pick lunches yet.\n"
+    )
+    assert (code, out, err) == (
+        0,
+        "Your fuelr profile after this change\n"
+        + description
+        + "Save this profile? [y/N] Profile saved.\n",
+        "",
+    )
+    assert saved_profiles(db_path) == {str(fake_feedr.user["id"]): profile}
+    fake_openai.message_requests = SHOW_PROFILE
+    assert fuelr("ask", "What have you saved about me?") == (
+        0,
+        "Your saved fuelr profile\n" + description,
+        "",
+    )
+    assert fake_feedr.sent("Menu") == []
+    assert fake_feedr.orders() == []
+    assert len(fake_openai.requests) == 2
+    assert "profile" not in fake_openai.inputs("find day")[1]
+
+
+@pytest.mark.parametrize("answer", ["n\n", "\n", "maybe\n", "", None])
+def test_ask_saves_nothing_without_a_yes_in_a_terminal(
+    fuelr, fake_openai, db_path, type_into_terminal, answer
+):
+    fake_openai.message_requests = {
+        "asks_about_day": False,
+        "foods_not_eaten": ["pork"],
+    }
+    if answer is not None:
+        type_into_terminal(answer)
+
+    code, out, err = fuelr("ask", "I don't eat pork")
+
+    assert (code, err) == (0, "")
+    assert ("Save this profile?" in out) == (answer is not None)
+    assert out.endswith("Profile not saved.\n")
+    assert saved_profiles(db_path) == {}
+
+
+def test_ask_changes_only_the_named_foods_drinks_and_goals(
+    fuelr, fake_openai, db_path, type_into_terminal
+):
+    fake_openai.message_requests = {
+        "asks_about_day": False,
+        "foods_not_eaten": ["pork", "mushrooms"],
+        "drinks_not_drunk": ["coffee", "orange juice"],
+        "goals": [PROTEIN_GOAL, CALORIE_GOAL],
+    }
+    type_into_terminal("y\ny\ny\n")
+    fuelr(
+        "ask",
+        "No pork, mushrooms, coffee, or orange juice. "
+        "Target 150 g protein first, then minimize kcal at 2000 a day.",
+    )
+    new_goal = PROTEIN_GOAL | {"daily_amount": 165}
+    fake_openai.message_requests = {
+        "asks_about_day": False,
+        "foods_eaten_again": ["Pork"],
+        "foods_not_eaten": ["Mushrooms", " olives ", "olives"],
+        "drinks_drunk_again": ["Coffee"],
+        "goals": [new_goal],
+    }
+
+    code, out, _ = fuelr(
+        "ask",
+        "I eat pork and drink coffee again. "
+        "No mushrooms or olives. Make my protein target 165 g a day.",
+    )
+
+    assert code == 0
+    assert "Foods you avoid: mushrooms and olives" in out
+    assert "Drinks you avoid: orange juice" in out
+    (saved,) = saved_profiles(db_path).values()
+    assert saved == {
+        "foods_not_eaten": ["mushrooms", "olives"],
+        "drinks_not_drunk": ["orange juice"],
+        "goals": [new_goal, CALORIE_GOAL],
+    }
+    fake_openai.message_requests = {
+        "asks_about_day": False,
+        "goals_to_remove": ["kcal"],
+    }
+    fuelr("ask", "Remove my calorie goal")
+    (saved,) = saved_profiles(db_path).values()
+    assert saved["goals"] == [new_goal]
+    fake_openai.message_requests = {
+        "asks_about_day": False,
+        "foods_not_eaten": ["Olives"],
+    }
+    _, out, _ = fuelr("ask", "I don't eat olives")
+    assert "Your saved fuelr profile" in out
+    assert "Save this profile?" not in out
+
+
+def test_ask_keeps_the_other_parts_of_a_goal_when_one_part_changes(
+    fuelr, fake_openai, db_path, type_into_terminal
+):
+    type_into_terminal("y\ny\ny\n")
+    fake_openai.message_requests = {
+        "asks_about_day": False,
+        "goals": [PROTEIN_GOAL | {"priority": None}, CALORIE_GOAL],
+    }
+    fuelr("ask", "Target 150 g protein, then minimize calories (2,000 kcal a day).")
+    fake_openai.message_requests["goals"] = [
+        CALORIE_GOAL | {"aim": None, "daily_amount": 2200, "priority": None}
+    ]
+    fuelr("ask", "Change my daily calorie amount to 2,200.")
+    (saved,) = saved_profiles(db_path).values()
+    assert saved["goals"] == [PROTEIN_GOAL, CALORIE_GOAL | {"daily_amount": 2200}]
+
+    fake_openai.message_requests["goals"] = [
+        CALORIE_GOAL | {"aim": None, "daily_amount": None, "priority": 1}
+    ]
+    fuelr("ask", "Make calories my first priority too.")
+    (saved,) = saved_profiles(db_path).values()
+    assert saved["goals"] == [
+        PROTEIN_GOAL,
+        CALORIE_GOAL | {"daily_amount": 2200, "priority": 1},
+    ]
+
+
+def test_declining_a_standing_change_keeps_the_change_to_one_lunch(
+    fuelr, fake_openai, db_path, type_into_terminal
+):
+    fuelr("propose")
+    fake_openai.message_requests = {"goals": [PROTEIN_GOAL]}
+    fake_openai.reply_about_day = {
+        "included_items": [{"item": CHICKEN, "quantity": 1}],
+        "left_out_items": [BEEF],
+    }
+    type_into_terminal("n\n")
+
+    code, out, _ = fuelr(
+        "ask", "Swap the beef for chicken on Monday. I aim for 150 g of protein a day."
+    )
+
+    assert code == 0
+    assert out.startswith(CHICKEN_ON_MONDAY + "\nYour fuelr profile after this change")
+    assert out.endswith("Profile not saved.\n")
+    assert saved_profiles(db_path) == {}
+    assert saved_lunches(db_path)[0][2] == [(CHICKEN, 1)]
+
+
+def test_ask_offers_a_standing_change_even_when_the_lunch_day_is_unclear(
+    fuelr, fake_openai, db_path, type_into_terminal
+):
+    fuelr("propose")
+    before = saved_lunches(db_path)
+    fake_openai.days_named = []
+    fake_openai.message_requests = {"foods_not_eaten": ["pork"]}
+    type_into_terminal("y\n")
+
+    code, out, _ = fuelr("ask", "Swap the main. Also, I don't eat pork.")
+
+    assert code == 0
+    assert out.startswith("Which day do you mean?")
+    assert out.endswith("Profile saved.\n")
+    (saved,) = saved_profiles(db_path).values()
+    assert saved["foods_not_eaten"] == ["pork"]
+    assert saved_lunches(db_path) == before
+
+
+def test_ask_keeps_the_standing_change_through_the_question_about_a_website_order(
+    fuelr, fake_feedr, fake_openai, db_path, type_into_terminal
+):
+    order_beef_and_lemonade_and_coke(fuelr, fake_feedr)
+    fake_openai.message_requests = {"drinks_not_drunk": ["coffee"]}
+    fake_openai.reply_about_day = {"answer": "There is lemonade or Coke."}
+    type_into_terminal("y\ny\n")
+
+    code, out, _ = fuelr(
+        "ask", "Which drinks are there on Monday? I don't drink coffee."
+    )
+
+    assert code == 0
+    assert out.startswith(KEEP_COKE_ON_MONDAY + "There is lemonade or Coke.")
+    assert out.count("Save this profile?") == 1
+    assert len(fake_openai.sent("find day")) == 1
+    (saved,) = saved_profiles(db_path).values()
+    assert saved["drinks_not_drunk"] == ["coffee"]
+
+
+def test_only_the_saved_profile_goes_with_the_menu_and_the_options(
+    fuelr, fake_feedr, fake_openai, db_path, type_into_terminal
+):
+    beef_with_option_groups(fake_feedr)
+    fuelr("propose")
+    before = saved_lunches(db_path)
+    fake_feedr.requests.clear()
+    profile = {
+        "foods_not_eaten": ["pork"],
+        "drinks_not_drunk": ["coffee"],
+        "goals": [PROTEIN_GOAL],
+    }
+    fake_openai.message_requests = {"asks_about_day": False, **profile}
+    type_into_terminal("y\nn\n")
+    fuelr("ask", "No pork or coffee. My target is 150 g of protein a day.")
+    assert fake_feedr.sent("Menu") == []
+    assert saved_lunches(db_path) == before
+
+    fake_feedr.user["allergens"]["sesame"] = True
+    fake_openai.message_requests = {"foods_not_eaten": ["mushrooms"]}
+    fake_openai.items_to_open = [BEEF]
+    fake_openai.reply_about_day = {"answer": "The beef comes with steamed rice."}
+    code, out, _ = fuelr(
+        "ask", "What comes with the beef on Monday? I don't eat mushrooms."
+    )
+
+    assert code == 0
+    assert "Foods you avoid: pork and mushrooms" in out
+    first, second = fake_openai.inputs("reply about day")
+    assert first["profile"] == second["profile"] == profile
+    assert all("profile" not in request for request in fake_openai.inputs("find day"))
+    assert saved_profiles(db_path) == {str(fake_feedr.user["id"]): profile}
+
+
+def test_ask_leaves_allergies_intolerances_and_dietary_preferences_to_feedr(
+    fuelr, fake_openai, db_path, type_into_terminal
+):
+    # Even if the model also suggests saving peanuts, the allergy belongs in
+    # Feedr. There must be no question to which a yes would save it.
+    fake_openai.message_requests = {
+        "asks_about_day": False,
+        "use_feedr_profile": True,
+        "foods_not_eaten": ["peanuts"],
+    }
+    type_into_terminal("y\n")
+
+    assert fuelr("ask", "I'm allergic to peanuts") == (
+        0,
+        "Set allergies, intolerances, and dietary preferences in your Feedr profile. "
+        "Ask separately about foods or drinks you avoid.\n",
+        "",
+    )
+    assert saved_profiles(db_path) == {}
+
+
+def test_ask_does_not_turn_an_unsupported_limit_into_a_goal(
+    fuelr, fake_openai, db_path, type_into_terminal
+):
+    fake_openai.message_requests = {"asks_about_day": False}
+    type_into_terminal("y\n")
+
+    code, out, _ = fuelr("ask", "Never go above 700 kcal")
+
+    assert code == 0
+    assert "fuelr does not support hard limits." in out
+    assert saved_profiles(db_path) == {}
+
+
+@pytest.mark.parametrize(
+    "requests",
+    [
+        {"days": ["day_2"]},
+        {"show_profile": "yes"},
+        {"foods_not_eaten": "pork"},
+        {"drinks_not_drunk": [" "]},
+        {"foods_not_eaten": ["pork\nSave this profile?"]},
+        {"goals": [PROTEIN_GOAL | {"daily_amount": None}]},
+        {"goals": [PROTEIN_GOAL, PROTEIN_GOAL]},
+        {"goals": [PROTEIN_GOAL | {"weight": 85}]},
+        {"goals_to_remove": ["fibre"]},
+        {"goals": [PROTEIN_GOAL], "goals_to_remove": ["protein_g"]},
+    ],
+)
+def test_ask_rejects_an_unreadable_standing_change_before_changing_a_lunch(
+    fuelr, fake_openai, db_path, type_into_terminal, requests
+):
+    fuelr("propose")
+    before = saved_lunches(db_path)
+    fake_openai.message_requests = requests
+    fake_openai.reply_about_day = {"no_lunch": True}
+    type_into_terminal("y\n")
+
+    assert fuelr("ask", "No lunch on Monday. I aim for 150 g protein a day.") == (
+        1,
+        "",
+        "fuelr could not read the response sent by OpenAI.\n",
+    )
+    assert saved_profiles(db_path) == {}
+    assert saved_lunches(db_path) == before
+    assert fake_openai.sent("reply about day") == []
+
+
+def test_a_yes_cannot_undo_a_profile_change_in_another_terminal(
+    fuelr, fake_feedr, fake_openai, db_path, type_into_terminal
+):
+    fake_openai.message_requests = {"asks_about_day": False, "goals": [PROTEIN_GOAL]}
+
+    def change_profile_in_another_terminal():
+        with closing(sqlite3.connect(db_path)) as db, db:
+            db.execute(
+                "INSERT INTO users (user_id, foods_not_eaten, drinks_not_drunk, goals)"
+                " VALUES (?, ?, '[]', '[]')",
+                (str(fake_feedr.user["id"]), json.dumps(["pork"])),
+            )
+
+    type_into_terminal("y\n", on_answer=change_profile_in_another_terminal)
+    code, _, err = fuelr("ask", "I aim for 150 g protein a day.")
+
+    assert code == 1
+    assert "Your profile changed while you were deciding." in err
+    (saved,) = saved_profiles(db_path).values()
+    assert saved["foods_not_eaten"] == ["pork"]
+    assert saved["goals"] == []

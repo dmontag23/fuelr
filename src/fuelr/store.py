@@ -2,6 +2,7 @@
 
 import enum
 import json
+import math
 import sqlite3
 from dataclasses import asdict, dataclass
 from datetime import date
@@ -15,8 +16,15 @@ from fuelr import feedr, picker
 DB_PATH = Path.home() / "Library" / "Application Support" / "fuelr" / "fuelr.db"
 
 _SCHEMA = """
+-- A user has a row only after the user has agreed to save a standing change.
+-- A food that the user does not eat rules out a drink that contains the food
+-- too. A drink that the user does not drink rules out only the drink, so the
+-- foods and drinks are saved in separate lists.
 CREATE TABLE IF NOT EXISTS users (
-  user_id  TEXT PRIMARY KEY    -- Feedr user id
+  user_id           TEXT PRIMARY KEY, -- Feedr user id
+  foods_not_eaten   TEXT NOT NULL,    -- JSON list of foods
+  drinks_not_drunk  TEXT NOT NULL,    -- JSON list of drinks
+  goals             TEXT NOT NULL     -- JSON list of goals
 );
 
 -- A row of `lunch_proposals` saves the day of the lunch in two forms, `date`
@@ -130,6 +138,58 @@ CREATE TABLE IF NOT EXISTS items (
 _KEYCHAIN_SERVICE_NAME = "fuelr"
 _REFRESH_TOKEN_ACCOUNT_NAME = "feedr-refresh-token"
 _OPENAI_API_KEY_ACCOUNT_NAME = "openai-api-key"
+
+GOAL_NUTRIENTS = ("kcal", "protein_g", "carbs_g", "fat_g")
+GOAL_AIMS = ("minimize", "maximize", "target")
+
+
+@dataclass(frozen=True)
+class Goal:
+    """One of the user's goals, e.g. to eat 150 g of protein a day.
+
+    Priority 1 comes first. Goals can share a priority.
+    """
+
+    nutrient: str
+    aim: str
+    daily_amount: int | float | None
+    priority: int
+
+    def __post_init__(self) -> None:
+        if self.nutrient not in GOAL_NUTRIENTS:
+            raise ValueError("Unknown nutrient")
+        if self.aim not in GOAL_AIMS:
+            raise ValueError("Unknown aim")
+        if type(self.priority) is not int or self.priority < 1:
+            raise ValueError("A priority must be a positive integer")
+        amount = self.daily_amount
+        if amount is None:
+            if self.aim == "target":
+                raise ValueError("A target needs a daily amount")
+        elif type(amount) not in (int, float) or not 0 < amount < math.inf:
+            raise ValueError("A daily amount must be a positive, finite number")
+
+
+@dataclass(frozen=True)
+class Profile:
+    """The foods, drinks, and goals that the user has asked fuelr to remember."""
+
+    foods_not_eaten: tuple[str, ...] = ()
+    drinks_not_drunk: tuple[str, ...] = ()
+    goals: tuple[Goal, ...] = ()
+
+    def __post_init__(self) -> None:
+        for names in (self.foods_not_eaten, self.drinks_not_drunk):
+            if not isinstance(names, tuple) or not all(
+                isinstance(name, str) and name.strip() for name in names
+            ):
+                raise ValueError("Each food or drink needs a name")
+        if not isinstance(self.goals, tuple) or not all(
+            isinstance(goal, Goal) for goal in self.goals
+        ):
+            raise ValueError("Invalid goals")
+        if len({goal.nutrient for goal in self.goals}) != len(self.goals):
+            raise ValueError("There can be only one goal for each nutrient")
 
 
 class LunchProposalStatus(enum.Enum):
@@ -254,6 +314,49 @@ def connect() -> sqlite3.Connection:
     db = sqlite3.connect(DB_PATH)
     db.executescript(_SCHEMA)
     return db
+
+
+def load_profile(db: sqlite3.Connection, user_id: str) -> Profile:
+    """Reads the user's profile, which is empty until the first standing change."""
+    row = db.execute(
+        "SELECT foods_not_eaten, drinks_not_drunk, goals FROM users WHERE user_id = ?",
+        (user_id,),
+    ).fetchone()
+    if row is None:
+        return Profile()
+    foods, drinks, goals = row
+    return Profile(
+        foods_not_eaten=tuple(json.loads(foods)),
+        drinks_not_drunk=tuple(json.loads(drinks)),
+        goals=tuple(Goal(**goal) for goal in json.loads(goals)),
+    )
+
+
+def save_profile(
+    db: sqlite3.Connection, user_id: str, before: Profile, after: Profile
+) -> bool:
+    """Saves the profile the user agreed to unless the saved profile has changed."""
+    with db:
+        # Check and save in one transaction. Another terminal could have
+        # saved a change since the user saw the question, e.g. a new goal
+        # that the profile in the question would remove.
+        db.execute("BEGIN IMMEDIATE")
+        if load_profile(db, user_id) != before:
+            return False
+        db.execute(
+            "INSERT INTO users (user_id, foods_not_eaten, drinks_not_drunk, goals)"
+            " VALUES (?, ?, ?, ?)"
+            " ON CONFLICT (user_id) DO UPDATE SET"
+            " foods_not_eaten = excluded.foods_not_eaten,"
+            " drinks_not_drunk = excluded.drinks_not_drunk, goals = excluded.goals",
+            (
+                user_id,
+                json.dumps(after.foods_not_eaten, ensure_ascii=False),
+                json.dumps(after.drinks_not_drunk, ensure_ascii=False),
+                json.dumps([asdict(goal) for goal in after.goals]),
+            ),
+        )
+    return True
 
 
 def save_lunch_proposals(

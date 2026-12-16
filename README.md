@@ -1,6 +1,6 @@
 # fuelr
 
-Picks and orders your weekly Feedr lunches to fit your nutrition goals.
+Picks and orders your weekly Feedr lunches.
 
 Feedr has no public API, so fuelr uses the API of Feedr's web app.
 
@@ -44,7 +44,18 @@ When you order for a day on Feedr's website, and fuelr has not placed an order o
 fuelr ask "<message>"
 ```
 
-Answers a question about the menu of one day, or changes the lunch of one day. Name the day in the message, for example:
+Use `ask` to see or change your fuelr profile, even when there are no lunches to order.
+
+- `fuelr ask "Show my profile"`
+- `fuelr ask "I don't eat pork or drink orange juice"`
+- `fuelr ask "I aim for 2,000 kcal and 150 g of protein a day"`
+- `fuelr ask "I eat pork again. Remove my calorie goal"`
+
+fuelr shows exactly what it would save. Type `y` or `yes` in the terminal to save it. You can keep separate lists of foods and drinks you avoid, and set daily goals for calories, protein, carbs, and fat. You can aim for a particular amount, as much as possible, or as little as possible, and say which goals matter most.
+
+**The saved profile does not affect which lunches fuelr picks yet.** Set allergies, intolerances, and dietary preferences in your Feedr profile.
+
+To ask about a menu or change a lunch, name the day. You can include a profile change in the same message. Your change to the lunch still applies if you decline the profile change.
 
 - `fuelr ask "What other mains are there on Tuesday?"`
 - `fuelr ask "Swap the main for the beef on Tuesday"`
@@ -67,7 +78,7 @@ When a lunch that fuelr has ordered also has items that you ordered on Feedr's w
 
 For a day on which you ordered on Feedr's website, and fuelr did not place an order on that same day, the items that you ordered are that day's lunch. You can change that lunch like any other, for example `fuelr ask "Cancel my Coke on Thursday"`, `fuelr ask "Add a side on Thursday"`, or `fuelr ask "Swap my main for the beef on Thursday"`. fuelr keeps without asking each item that you order for that day on Feedr's website, and adds only what you ask for: no main, side, or drink of its own, even after you cancel your main.
 
-fuelr sends OpenAI your message, the day's menu, the day's lunch, and the options of the items that your message is about, and nothing about your Feedr profile.
+For `ask`, fuelr sends OpenAI your message, today's date, and the lunch dates you can ask about. For a question or change about one lunch, it also sends the day's menu, credit, lunch, earlier changes, the relevant options, and your saved fuelr profile. fuelr never sends OpenAI the allergies or dietary preferences it reads from Feedr.
 
 ```sh
 fuelr approve
@@ -90,7 +101,7 @@ Once `fuelr approve` has cancelled your lunch, you can place a new order for the
 - **Keychain:** two items with the service name `fuelr`. fuelr uses the item with the account name `feedr-refresh-token` to renew your Feedr session without your password, and the item with the account name `openai-api-key` to use OpenAI's API. macOS may ask whether Python can use an item. Choose Always Allow.
 - **Database:** `~/Library/Application Support/fuelr/fuelr.db`, a SQLite file with the proposed lunches, the changes that you asked for with `fuelr ask` and the lunch that each change kept, Feedr's ids for the items that fuelr ordered, your answers about the items that you ordered on Feedr's website, the days on which you ordered on Feedr's website, and whether each side that fuelr has found on a menu is eaten on its own.
 
-Your password goes to Feedr's sign-in service and is never saved.
+The database also holds the foods, drinks, and daily goals you confirmed for your Feedr account. fuelr saves neither the messages themselves nor any pending profile changes. Your password goes to Feedr's sign-in service and is never saved.
 
 ## Development
 

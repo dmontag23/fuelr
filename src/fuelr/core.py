@@ -9,7 +9,7 @@ import sqlite3
 from collections import Counter
 from collections.abc import Collection, Iterator, Mapping
 from contextlib import closing
-from dataclasses import dataclass, field, replace
+from dataclasses import asdict, dataclass, field, replace
 from datetime import date, datetime
 from functools import partial
 
@@ -37,13 +37,17 @@ vendor gives the side, and the vendor's short description of the side. The \
 description can repeat the name. Answer with the key of every side.
 """
 
-# What the model is told when the model finds the lunch day that a message to
-# `ask` is about.
-_DAY_FINDING_INSTRUCTIONS = """\
-You find the lunch day that a user's message is about. The input is JSON with \
-the message, today's date, and the lunch days that the user can ask about, \
-each with a key.
+# The first request finds what the message is about. A message can ask about
+# one lunch, the user's profile, or both.
+_MESSAGE_INSTRUCTIONS = """\
+You read a user's message to an office lunch app. The input is JSON with the \
+message, today's date, and the lunch days that the user can ask about, each \
+with a key. Report only what the user asks for. The app will answer questions \
+and ask the user before saving anything in their profile.
 
+Set asks_about_day for a question about a menu or a change to a lunch, even \
+when the day is missing ("swap the main") or unavailable. A request about \
+the profile alone needs no lunch day.
 In days, give the key of each lunch day that the message could mean:
 - A date, e.g. "the 15th" or "15 December", means the lunch day on that date.
 - A weekday, e.g. "Tuesday", means the first lunch day on that weekday. When \
@@ -53,6 +57,37 @@ lunch days, so give the key of each.
 - "Today" and "tomorrow" mean the lunch day on that date.
 Give no key when the message names no day. Never give the key of a day that \
 the message does not name.
+
+Set show_profile when the user asks to see what the app has saved about \
+their foods, drinks, or goals. Set use_feedr_profile when the user reports \
+an allergy, an intolerance, or a dietary preference such as vegetarian, \
+vegan, halal, or kosher. These belong in Feedr. Never turn them into foods, \
+drinks, or goals.
+
+Give only standing changes in the following lists. Leave every other list \
+empty. A change for a named day, e.g. "no pork on Monday", applies only to \
+that lunch. "I don't eat pork" or "no mushrooms" with no day is a standing \
+preference. A message can have both parts. For "Is there a higher protein \
+main on Tuesday? I'm aiming for 150 g of protein a day" give Tuesday and \
+the daily goal.
+- foods_not_eaten and drinks_not_drunk contain only names of foods and \
+drinks, in the user's words. Avoiding a food, e.g. dairy, applies to every \
+item. "I don't drink orange juice" applies only to drinks.
+- foods_eaten_again and drinks_drunk_again name only exclusions the user \
+explicitly asks to remove.
+- goals contains one goal per nutrient the user wants to set or replace. \
+Give amounts per day, in kcal or grams. Use target for a specific amount, \
+minimize for as little as possible, and maximize for as much as possible. \
+Give a positive daily_amount, or null for minimize or maximize without an \
+amount. Give priority only when the user gives an order, with 1 first and \
+ties allowed. Otherwise give null. When the user changes only the priority \
+or amount of an existing goal, give null for the aim and the other field \
+that stays the same. For "2,000 kcal and 150 g of protein a day, maximize protein \
+first, then minimize calories" give protein_g maximize 150 priority 1 and \
+kcal minimize 2000 priority 2.
+- goals_to_remove names nutrients whose goals the user asks to remove.
+Leave out hard limits, other nutrients, and goals for one day. Never include \
+body measurements, age, health information, or reasons in any field.
 """
 
 # What the model is told when the model answers a message to `ask` about the
@@ -65,6 +100,11 @@ the app to change the lunch.
 
 The input is JSON with these fields:
 - message: what the user wrote.
+- profile: the foods the user does not eat, drinks the user does not drink, \
+and daily goals the user has already saved. Use these to answer questions. \
+Only handle the part of the message about this lunch. The app handles \
+profile requests and standing changes separately. Never claim to save a \
+change, place an order, or cancel an order.
 - day: the day of the lunch.
 - credit: the user's credit for the day. The app never proposes a lunch that \
 costs more than the credit.
@@ -308,6 +348,33 @@ class ReplyAboutDay:
     # side to the lunch that the user ordered on Feedr's website. Feedr keeps
     # the order until `approve` changes the order.
     changes_order_on_feedr: bool = False
+
+
+@dataclass(frozen=True)
+class ProfileChange:
+    """What the user would save with a yes, for the user who asked."""
+
+    user_id: str
+    before: store.Profile
+    after: store.Profile
+
+
+class ProfileChanged(Exception):
+    """Another change was saved while the user was deciding."""
+
+
+@dataclass(frozen=True)
+class MessageReply:
+    """The reply to each part of a message.
+
+    A change to one lunch takes effect even if the user says no to the
+    standing change in the same message.
+    """
+
+    day_reply: DayIsUnclear | ReplyAboutDay | ItemsNotOrderedByFuelr | None = None
+    profile: store.Profile | None = None
+    profile_change: ProfileChange | None = None
+    use_feedr_profile: bool = False
 
 
 @dataclass(frozen=True)
@@ -1525,11 +1592,13 @@ def _order_matches_lunch(
 
 def respond_to_message(
     message: str, answers: AnswersAboutItemsNotOrderedByFuelr | None = None
-) -> DayIsUnclear | ItemsNotOrderedByFuelr | ReplyAboutDay:
-    """Answers a message about the lunch of one day, and makes the change that the
-    message asks for.
+) -> MessageReply:
+    """Answers a message about a lunch, the user's profile, or both.
 
-    The message has to name the day. A question about the menu of the day gets
+    A standing change waits for a yes and a call to `save_profile_change`.
+    The user can ask about their profile even with no lunch day to ask about.
+
+    A request about a lunch has to name the day. A question about the menu gets
     an answer and changes nothing. A change is saved with the earlier changes
     of the day, and the lunch of the day is made again from the menu with the
     changes.
@@ -1566,25 +1635,29 @@ def respond_to_message(
             days_to_ask_about = [
                 lunch_proposal.day for lunch_proposal in lunch_proposals
             ]
-            if not lunch_proposals:
-                return DayIsUnclear([], [])
+            profile = store.load_profile(db, user.user_id)
             if answers is None:
-                days = _ask_model_to_find_days(
+                days, reply = _ask_model_about_message(
                     http,
                     openai_api_key,
                     message,
                     datetime.now(user.timezone).date(),
                     days_to_ask_about,
+                    user.user_id,
+                    profile,
                 )
+                if days is None:
+                    return reply
             # The first call found the day of the message, so the model is not
-            # asked again, and the answers are saved for that day.
+            # asked again. The caller keeps any standing change from that call.
             else:
                 days = [answers.day] if answers.day in days_to_ask_about else []
+                reply = MessageReply()
             # The model never picks a day for the user. A message that names no
             # day, or that could mean two days, e.g. "Tuesday" when Feedr lists
             # two Tuesdays, gets the question "which day?".
             if len(days) != 1:
-                return DayIsUnclear(days, days_to_ask_about)
+                return replace(reply, day_reply=DayIsUnclear(days, days_to_ask_about))
             (lunch_proposal,) = [
                 lunch_proposal
                 for lunch_proposal in lunch_proposals
@@ -1600,33 +1673,51 @@ def respond_to_message(
                 answers,
             )
             if day_to_change is None:
-                return ReplyAboutDay(
-                    lunch_proposal.day,
-                    "",
-                    None,
-                    ReasonLunchIsNotChanged.MENU_IS_NOT_AVAILABLE,
+                return replace(
+                    reply,
+                    day_reply=ReplyAboutDay(
+                        lunch_proposal.day,
+                        "",
+                        None,
+                        ReasonLunchIsNotChanged.MENU_IS_NOT_AVAILABLE,
+                    ),
                 )
             order_of_day = day_to_change.order_of_day
             if order_of_day.items_without_answer:
-                return ItemsNotOrderedByFuelr(
-                    lunch_proposal.day, order_of_day.items_without_answer
+                return replace(
+                    reply,
+                    day_reply=ItemsNotOrderedByFuelr(
+                        lunch_proposal.day, order_of_day.items_without_answer
+                    ),
                 )
             answer, change = _ask_model_about_day(
                 http,
                 session,
                 openai_api_key,
                 message,
+                profile,
                 day_to_change.menu,
                 day_to_change.lunch_proposal,
                 order_of_day.items_kept_by_user,
             )
             if change is None:
                 if answers is None:
-                    return ReplyAboutDay(lunch_proposal.day, answer, None, None)
+                    return replace(
+                        reply,
+                        day_reply=ReplyAboutDay(lunch_proposal.day, answer, None, None),
+                    )
                 change = _NO_CHANGE_TO_LUNCH
-            return _change_lunch_of_day(
+            day_reply = _change_lunch_of_day(
                 http, session, db, user, openai_api_key, day_to_change, change, answer
             )
+            return replace(reply, day_reply=day_reply)
+
+
+def save_profile_change(change: ProfileChange) -> None:
+    """Saves the profile that the user has just agreed to."""
+    with closing(store.connect()) as db:
+        if not store.save_profile(db, change.user_id, change.before, change.after):
+            raise ProfileChanged
 
 
 def add_sides_and_drinks_to_lunch(
@@ -1877,17 +1968,19 @@ def _change_lunch_of_day(
     )
 
 
-def _ask_model_to_find_days(
+def _ask_model_about_message(
     http: httpx.Client,
     openai_api_key: str,
     message: str,
     today: date,
     days_to_ask_about: list[date],
-) -> list[date]:
-    """Asks the model which of the lunch days that the user can ask about the
-    message could mean.
+    user_id: str,
+    profile: store.Profile,
+) -> tuple[list[date] | None, MessageReply]:
+    """Finds the lunch days and the requests about the user's profile.
 
-    Returns the days in order. Returns no day when the message names no day.
+    None means the message asks nothing about a lunch. An empty list means
+    the user asked about a lunch but named no day that fuelr can find.
     """
     days_by_key = {
         f"day_{number}": day for number, day in enumerate(days_to_ask_about, start=1)
@@ -1895,7 +1988,7 @@ def _ask_model_to_find_days(
     answer = llm.ask_model(
         http,
         openai_api_key,
-        _DAY_FINDING_INSTRUCTIONS,
+        _MESSAGE_INSTRUCTIONS,
         json.dumps(
             {
                 "message": message,
@@ -1909,22 +2002,174 @@ def _ask_model_to_find_days(
             },
             ensure_ascii=False,
         ),
-        {
-            "type": "object",
-            "properties": {
-                "days": {
-                    "type": "array",
-                    "items": {"type": "string", "enum": list(days_by_key)},
-                }
-            },
-            "required": ["days"],
-            "additionalProperties": False,
-        },
+        _message_schema(list(days_by_key)),
     )
-    keys = answer.get("days")
-    if not isinstance(keys, list) or not all(key in days_by_key for key in keys):
+    flags = ("asks_about_day", "show_profile", "use_feedr_profile")
+    if not all(isinstance(answer.get(key), bool) for key in flags):
         raise llm.LLMError(_UNREADABLE_ANSWER)
-    return sorted({days_by_key[key] for key in keys})
+    keys = answer.get("days")
+    if (
+        not isinstance(keys, list)
+        or not all(isinstance(key, str) and key in days_by_key for key in keys)
+        or (keys and not answer["asks_about_day"])
+    ):
+        raise llm.LLMError(_UNREADABLE_ANSWER)
+    days = (
+        sorted({days_by_key[key] for key in keys}) if answer["asks_about_day"] else None
+    )
+    after = _read_profile_change(answer, profile)
+    # Show what is already saved instead of asking the user to save the same
+    # thing again, e.g. when the user already has a goal of 150 g of protein.
+    show_profile = answer["show_profile"] or after == profile
+    return days, MessageReply(
+        profile=profile if show_profile else None,
+        profile_change=(
+            ProfileChange(user_id, profile, after)
+            if after is not None and after != profile
+            else None
+        ),
+        use_feedr_profile=answer["use_feedr_profile"],
+    )
+
+
+def _message_schema(day_keys: list[str]) -> dict:
+    """The answer schema for the first request about a message."""
+    # A list of allowed keys cannot be empty. With no days, the user can
+    # still ask about the profile, and the only valid list of days is empty.
+    if day_keys:
+        days = {"type": "array", "items": {"type": "string", "enum": day_keys}}
+    else:
+        days = {"type": "array", "items": {"type": "string"}, "maxItems": 0}
+    names = {"type": "array", "items": {"type": "string"}}
+    nutrient = {"type": "string", "enum": list(store.GOAL_NUTRIENTS)}
+    goal = {
+        "nutrient": nutrient,
+        "aim": {"type": ["string", "null"], "enum": [*store.GOAL_AIMS, None]},
+        "daily_amount": {"type": ["number", "null"]},
+        "priority": {"type": ["integer", "null"]},
+    }
+    properties = {
+        "asks_about_day": {"type": "boolean"},
+        "days": days,
+        "show_profile": {"type": "boolean"},
+        "use_feedr_profile": {"type": "boolean"},
+        "foods_not_eaten": names,
+        "drinks_not_drunk": names,
+        "foods_eaten_again": names,
+        "drinks_drunk_again": names,
+        "goals": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": goal,
+                "required": list(goal),
+                "additionalProperties": False,
+            },
+        },
+        "goals_to_remove": {"type": "array", "items": nutrient},
+    }
+    return {
+        "type": "object",
+        "properties": properties,
+        "required": list(properties),
+        "additionalProperties": False,
+    }
+
+
+def _read_profile_change(answer: dict, profile: store.Profile) -> store.Profile | None:
+    """Applies only the changes in the message to a copy of the saved profile.
+
+    Returns None for a message that asks for no standing change.
+    """
+
+    def names(field: str) -> list[str]:
+        values = answer.get(field)
+        if not isinstance(values, list) or not all(
+            isinstance(name, str) and name.strip() and name.isprintable()
+            for name in values
+        ):
+            raise llm.LLMError(_UNREADABLE_ANSWER)
+        return [name.strip() for name in values]
+
+    foods = names("foods_not_eaten")
+    drinks = names("drinks_not_drunk")
+    foods_eaten_again = names("foods_eaten_again")
+    drinks_drunk_again = names("drinks_drunk_again")
+    # Do not offer to save an allergy as a food the user avoids, even when
+    # the model gives the food as well as the request for the Feedr profile.
+    if answer["use_feedr_profile"]:
+        foods, drinks, foods_eaten_again, drinks_drunk_again = [], [], [], []
+
+    goals = answer.get("goals")
+    to_remove = names("goals_to_remove")
+    if not isinstance(goals, list) or any(
+        nutrient not in store.GOAL_NUTRIENTS for nutrient in to_remove
+    ):
+        raise llm.LLMError(_UNREADABLE_ANSWER)
+    if not (
+        foods or drinks or foods_eaten_again or drinks_drunk_again or goals or to_remove
+    ):
+        return None
+    return store.Profile(
+        foods_not_eaten=_change_names(
+            profile.foods_not_eaten, foods, foods_eaten_again
+        ),
+        drinks_not_drunk=_change_names(
+            profile.drinks_not_drunk, drinks, drinks_drunk_again
+        ),
+        goals=_change_goals(profile.goals, goals, to_remove),
+    )
+
+
+def _change_goals(
+    saved: tuple[store.Goal, ...], changes: list, removed: list[str]
+) -> tuple[store.Goal, ...]:
+    """Keeps each goal that the user did not ask to change."""
+    goals = {goal.nutrient: goal for goal in saved if goal.nutrient not in removed}
+    changed = set(removed)
+    for change in changes:
+        if not isinstance(change, dict) or change.keys() != {
+            "nutrient",
+            "aim",
+            "daily_amount",
+            "priority",
+        }:
+            raise llm.LLMError(_UNREADABLE_ANSWER)
+        nutrient = change["nutrient"]
+        if nutrient not in store.GOAL_NUTRIENTS or nutrient in changed:
+            raise llm.LLMError(_UNREADABLE_ANSWER)
+        changed.add(nutrient)
+        # The model sees no saved profile in the first request. Keep the
+        # amount and aim for "make protein my first priority", and keep the
+        # priority for "change my protein target to 160 g".
+        previous = goals.get(nutrient)
+        aim = change["aim"]
+        amount = change["daily_amount"]
+        priority = change["priority"]
+        if aim is None and previous is not None:
+            aim = previous.aim
+            if amount is None:
+                amount = previous.daily_amount
+        if priority is None:
+            priority = previous.priority if previous is not None else 1
+        try:
+            goals[nutrient] = store.Goal(nutrient, aim, amount, priority)
+        except ValueError as error:
+            raise llm.LLMError(_UNREADABLE_ANSWER) from error
+    return tuple(goals.values())
+
+
+def _change_names(
+    saved: tuple[str, ...], added: list[str], removed: list[str]
+) -> tuple[str, ...]:
+    """Keeps a food or a drink once, even if the user capitalises it differently."""
+    names = {name.casefold(): name for name in saved}
+    to_remove = {name.casefold() for name in removed}
+    for name in added:
+        if name.casefold() in to_remove:
+            raise llm.LLMError(_UNREADABLE_ANSWER)
+        names.setdefault(name.casefold(), name)
+    return tuple(name for key, name in names.items() if key not in to_remove)
 
 
 def _ask_model_about_day(
@@ -1932,6 +2177,7 @@ def _ask_model_about_day(
     session: feedr.Session,
     openai_api_key: str,
     message: str,
+    profile: store.Profile,
     menu: feedr.DayMenu,
     lunch_proposal: store.SavedLunchProposal,
     items_kept_by_user: list[feedr.OrderedItem],
@@ -1970,6 +2216,7 @@ def _ask_model_about_day(
     overrides = lunch_proposal.overrides
     given: dict = {
         "message": message,
+        "profile": asdict(profile),
         "day": _name_date(lunch_proposal.day),
         "credit": _to_pounds(menu.credit_pence),
         "menu": [

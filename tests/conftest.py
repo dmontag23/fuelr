@@ -440,9 +440,10 @@ class FakeOpenAI:
     - To judge sides. By default the model judges every side to be eaten on its
       own. A test adds the name of a side to `sides_not_eaten_on_their_own` to
       have the model judge the side to be eaten only with other food.
-    - To find the day that a message to `ask` is about. The model finds the
+    - To find what a message to `ask` is about. The model finds the
       days in `days_named`, which names each day as fuelr names the day to the
-      model, e.g. "Monday 14 December 2026".
+      model, e.g. "Monday 14 December 2026". A test sets `message_requests`
+      for a message about the user's profile.
     - To answer a message to `ask` about one day. When the request offers
       items to open, the model first opens the items in `items_to_open`, which
       names each item by the item's name on the menu. The model then answers
@@ -463,6 +464,7 @@ class FakeOpenAI:
         self.requests: list[httpx.Request] = []
         self.sides_not_eaten_on_their_own: set[str] = set()
         self.days_named = ["Monday 14 December 2026"]
+        self.message_requests: dict = {}
         self.items_to_open: list[str] = []
         self.reply_about_day: dict = {}
         self.responses: list[tuple[int, dict | str] | None] = []
@@ -548,13 +550,24 @@ class FakeOpenAI:
         given = json.loads(body["input"])
         kind = self._kind(body)
         if kind == "find day":
+            asks_about_day = self.message_requests.get("asks_about_day", True)
             return json.dumps(
                 {
+                    "asks_about_day": asks_about_day,
                     "days": [
                         day["key"]
                         for day in given["lunch_days"]
-                        if day["date"] in self.days_named
-                    ]
+                        if asks_about_day and day["date"] in self.days_named
+                    ],
+                    "show_profile": False,
+                    "use_feedr_profile": False,
+                    "foods_not_eaten": [],
+                    "drinks_not_drunk": [],
+                    "foods_eaten_again": [],
+                    "drinks_drunk_again": [],
+                    "goals": [],
+                    "goals_to_remove": [],
+                    **self.message_requests,
                 }
             )
         if kind == "reply about day":

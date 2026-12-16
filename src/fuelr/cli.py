@@ -26,9 +26,7 @@ _PRICE_COLUMN_WIDTH = 7
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="fuelr",
-        description=(
-            "Picks and orders your weekly Feedr lunches to fit your nutrition goals."
-        ),
+        description="Picks and orders your weekly Feedr lunches.",
     )
     commands = parser.add_subparsers(dest="command", required=True, metavar="command")
     commands.add_parser("login", help="sign in to Feedr").set_defaults(run=login)
@@ -36,14 +34,15 @@ def main(argv: list[str] | None = None) -> int:
         "propose", help="propose a lunch for each day that is open for ordering"
     ).set_defaults(run=propose)
     ask_parser = commands.add_parser(
-        "ask", help="ask about the menu of a day, or change the lunch of a day"
+        "ask", help="ask about a menu, change a lunch, or view or update your profile"
     )
     ask_parser.add_argument(
         "message",
         nargs="+",
         help=(
-            "your question or change in your own words, with the day, "
-            'for example "swap the main for the beef on Tuesday"'
+            'your message, for example "swap the main for the beef on Tuesday", '
+            '"show my profile", "I don\'t eat pork", or "I aim for 150 g of '
+            'protein a day"'
         ),
     )
     ask_parser.set_defaults(run=ask)
@@ -71,6 +70,13 @@ def main(argv: list[str] | None = None) -> int:
             "fuelr has no lunch proposal to approve for day "
             f"{error.day_of_month} of the month. "
             "Run `fuelr propose` to see the lunch proposals.",
+            file=sys.stderr,
+        )
+        return 1
+    except core.ProfileChanged:
+        print(
+            "Your profile changed while you were deciding. "
+            "Ask again to review the new profile.",
             file=sys.stderr,
         )
         return 1
@@ -151,15 +157,92 @@ def propose() -> None:
 
 
 def ask(message: list[str]) -> None:
-    """Answers a message about the lunch of one day and prints the reply.
-
-    When the changed lunch leaves credit, asks whether to add the sides and
-    drinks that fuelr suggests for the credit.
-    """
+    """Answers a message about a day's lunch, the user's profile, or both."""
     # The words of a message that the user typed without quotes reach fuelr as
     # separate arguments, e.g. `fuelr ask no drink on Tuesday`.
     text = " ".join(message)
     reply = core.respond_to_message(text)
+    # A change to one lunch takes effect even when the user decides against
+    # saving a change to the profile in the same message.
+    _show_reply_about_day(text, reply.day_reply)
+
+    parts = []
+    if reply.use_feedr_profile:
+        parts.append(
+            "Set allergies, intolerances, and dietary preferences in your "
+            "Feedr profile. Ask separately about foods or drinks you avoid."
+        )
+    if reply.profile is not None:
+        parts.append(_describe_profile("Your saved fuelr profile", reply.profile))
+    change = reply.profile_change
+    if change is not None:
+        parts.append(
+            _describe_profile("Your fuelr profile after this change", change.after)
+        )
+    if reply.profile is not None or change is not None:
+        parts.append(
+            _style_text("fuelr does not use your profile to pick lunches yet.", _YELLOW)
+        )
+    if not parts:
+        if reply.day_reply is None:
+            print(
+                "fuelr could not find a lunch request or a profile change. "
+                "Ask about a day's lunch, ask to see your profile, or tell fuelr "
+                "which foods or drinks you avoid. For calories, protein, carbs, "
+                "and fat, you can set a daily target or ask for more or less. "
+                "fuelr does not support hard limits."
+            )
+        return
+    if reply.day_reply is not None:
+        print()
+    print("\n\n".join(parts))
+    if change is not None:
+        if _ask_for_confirmation("Save this profile?"):
+            core.save_profile_change(change)
+            print("Profile saved.")
+        else:
+            print("Profile not saved.")
+
+
+def _describe_profile(heading: str, profile: store.Profile) -> str:
+    """Shows every part of the profile, including what a change would clear."""
+    foods = _join_in_words(list(profile.foods_not_eaten), "and") or "none"
+    drinks = _join_in_words(list(profile.drinks_not_drunk), "and") or "none"
+    lines = [
+        _style_text(heading, _BOLD),
+        f"  Foods you avoid: {foods}",
+        f"  Drinks you avoid: {drinks}",
+        "  Goals:" if profile.goals else "  Goals: none",
+    ]
+    for goal in sorted(profile.goals, key=lambda goal: goal.priority):
+        lines.append(f"    Priority {goal.priority}: {_describe_goal(goal)}")
+    return "\n".join(lines)
+
+
+def _describe_goal(goal: store.Goal) -> str:
+    """Names the aim and the daily amount that the user gave, if any."""
+    nutrient = {
+        "kcal": "calories",
+        "protein_g": "protein",
+        "carbs_g": "carbs",
+        "fat_g": "fat",
+    }[goal.nutrient]
+    if goal.daily_amount is None:
+        return f"{goal.aim} {nutrient}"
+    amount = f"{goal.daily_amount:,}".removesuffix(".0")
+    if goal.aim == "target":
+        if goal.nutrient == "kcal":
+            return f"target {amount} kcal a day"
+        return f"target {amount} g of {nutrient} a day"
+    unit = "kcal" if goal.nutrient == "kcal" else "g"
+    return f"{goal.aim} {nutrient} ({amount} {unit} a day)"
+
+
+def _show_reply_about_day(
+    text: str,
+    reply: core.DayIsUnclear | core.ItemsNotOrderedByFuelr | core.ReplyAboutDay | None,
+) -> None:
+    """Handles the questions about one day's lunch and prints the result."""
     # `ask` asks whether to keep each item of the day's order that fuelr did not
     # order before `ask` handles the message, because the answer decides what
     # the lunch has, e.g. whether a drink that the user added on Feedr's
@@ -170,7 +253,9 @@ def ask(message: list[str]) -> None:
         if answers is None:
             print(_describe_items_not_ordered_by_fuelr(reply))
             return
-        reply = core.respond_to_message(text, answers)
+        reply = core.respond_to_message(text, answers).day_reply
+    if reply is None:
+        return
     if isinstance(reply, core.DayIsUnclear):
         print(_ask_which_day(reply))
         return
@@ -368,11 +453,18 @@ def _ask_whether_to_add_sides_and_drinks(lunch_proposal: picker.LunchProposal) -
         ],
         "and",
     )
+    return _ask_for_confirmation(
+        f"  {_to_pounds(credit_left_pence)} of your credit is left. "
+        f"Add {sides_and_drinks} to {_name_day(lunch_proposal.day)}?"
+    )
+
+
+def _ask_for_confirmation(question: str) -> bool:
+    """Returns True only when the user answers yes in a terminal."""
+    if not sys.stdin.isatty():
+        return False
     try:
-        answer = input(
-            f"  {_to_pounds(credit_left_pence)} of your credit is left. "
-            f"Add {sides_and_drinks} to {_name_day(lunch_proposal.day)}? [y/N] "
-        )
+        answer = input(f"{question} [y/N] ")
     except EOFError:
         # The terminal shows no new line after Ctrl-D, so print one to end the
         # line of the question.
