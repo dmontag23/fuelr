@@ -601,6 +601,8 @@ You ordered Tuesday’s £11 salad. In Slack, fuelr asks “Add Peas for £2? Ne
 
 Choose **Add Peas for £2** in the new review or **Discard change**. The salad and Water stay ordered either way. If you ordered Peas online instead, fuelr shows the Peas as ordered and won’t order them again.
 
+**What if you ask fuelr to add Water in the terminal instead?** Start again with the £11 salad ordered and the £13 review open in Slack. Slack and the terminal share one proposal for Tuesday, so Water joins the Peas. Only the salad is ordered. Pressing the old Slack button opens a new review showing both additions for £3 and a £14 total. Confirm that review to order both, or discard the change to keep just the salad.
+
 <a id="case-41"></a>
 
 ### 41 · Reduce two Waters to one
