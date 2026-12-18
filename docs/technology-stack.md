@@ -65,6 +65,8 @@ Quiet hours can silence other notifications too. Without them, the alert could w
 
 ## What should survive a restart?
 
+The proposed [data model](data-model.md) shows which records support these decisions and when fuelr can remove them.
+
 Review a £15 bowl in Slack, add Water in the terminal, and restart fuelr. [The old button must open the £16 review](user-stories.md#case-38). Feedr has seen neither draft.
 
 - **Keep what only fuelr knows.** Account links, preferences, schedules, the [last checked draft and timestamp](user-stories.md#case-11), edits, exact reviews, pending changes, results, and alert delivery status.
