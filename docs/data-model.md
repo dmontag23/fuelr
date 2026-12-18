@@ -1,6 +1,6 @@
 # What does fuelr need to remember?
 
-**Data model · For review · 18 December 2026** · [User stories](user-stories.md#review-index) · [Domain model](domain-model.md) · [Application logic](application-logic.md#operations) · [Technology stack](technology-stack.md#data)
+**Data model · Approved 18 December 2026** · [User stories](user-stories.md#review-index) · [Domain model](domain-model.md) · [Application logic](application-logic.md#operations) · [Technology stack](technology-stack.md#data)
 
 [Five tables](#tables) · [One lunch](#lunch) · [One review](#review) · [After confirmation](#results) · [Notifications](#updates) · [What to forget](#retention) · [Database details](#postgres) · [Review checks](#checks)
 
@@ -172,6 +172,16 @@ If a review no longer exists, its button can’t send a request. Offer a fresh r
 
 ## Database details
 
+<a id="feedr-session"></a>
+
+### Why keep the Feedr session in PostgreSQL?
+
+**Each company’s secret store holds its encryption key.** The service uses that key to encrypt each person’s Feedr session before saving it on their account. fuelr never stores your Feedr password.
+
+When you [disconnect](user-stories.md#case-05), fuelr can clear the session, remove your connections, and stop scheduled preparation in [one transaction](https://www.postgresql.org/docs/current/tutorial-transactions.html). Keeping a separate secret for every user would require coordinating that change across two systems.
+
+[Keeping the key separate](https://cheatsheetseries.owasp.org/cheatsheets/Cryptographic_Storage_Cheat_Sheet.html#separation-of-keys-and-data) means a database copy alone won’t give someone a usable session. The running service still needs access to prepare lunch while your computer is off.
+
 <details>
 <summary>Keys, fields, and relationships for the five PostgreSQL tables</summary>
 
@@ -179,7 +189,7 @@ Each [installation](technology-stack.md#ownership) has a separate database. Ever
 
 | Table          | Identify one row by                                               | Other fields                                                                                                                                                                                                                                                                               |
 | -------------- | ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `account`      | Account ID. Unique Feedr company and user ID pair.                | Active office and time zone, {==encrypted Feedr session==}{>>I thought this would have been in the secret store. But if it's better design to have it here, let's do that. Just curious to know why.<<}, settings, revision, profile check, preparation time and next run, next read retry |
+| `account`      | Account ID. Unique Feedr company and user ID pair.                | Active office and time zone, [encrypted Feedr session](#feedr-session), settings, revision, profile check, preparation time and next run, next read retry                                                                                                                                  |
 | `connection`   | Connection ID. Unique channel and private identity pair.          | Account ID, whether this connection receives alerts. Identify Slack by workspace and user. Identify a computer by its sign-in token verifier.                                                                                                                                              |
 | `lunch`        | Account and lunch IDs. Unique office and date within the account. | Local date, office ID, revision, day rule, exceptions, proposal, undo, last check and time, next read retry, returning main already offered                                                                                                                                                |
 | `review_part`  | Account ID, review ID, and part number                            | Kind of change, lunch ID for food, fixed terms, confirmation time, state, progress by step and item, next check time                                                                                                                                                                       |
@@ -248,3 +258,9 @@ For a short review, try [disconnecting](user-stories.md#case-05), [editing the s
 </details>
 
 [Back to the five tables](#tables) · [Scenario index](user-stories.md#review-index)
+
+<!-- Review notes · 18 December 2026
+
+Feedr session storage
+I thought this would have been in the secret store. But if it's better design to have it here, let's do that. Just curious to know why.
+-->
