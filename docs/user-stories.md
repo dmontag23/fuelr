@@ -169,11 +169,17 @@ With a 50 g protein goal, you see Example Kitchen’s £15 bowl with Rice and Ex
 
 ### 05 · Reconnect, switch accounts, or disconnect
 
-Open fuelr again on Monday. If Feedr still recognises you, **Lunch plan** opens. Otherwise choose **Reconnect Feedr** to sign in again.
+**Your sign-in expires.** Open fuelr on Monday and choose **Reconnect Feedr**. Sign back into the same account. fuelr checks Feedr and opens **Lunch plan**. Your preferences, daily preparation time, and notification settings stay as you left them. If you’re still signed in, **Lunch plan** opens straight away.
 
-Suppose you review Monday’s £15 lunch, then switch accounts before pressing **Place order**. fuelr disables the **Place order** button in the first account’s review. Open **Lunch plan** again to see draft orders, orders on Feedr, and settings for the new account.
+**You switch accounts.** Review Monday’s £15 lunch, then switch accounts before pressing **Place order**. The old button can’t place an order or show the first account’s details. **Lunch plan** now shows the second account’s lunches and settings.
 
-Choosing **Disconnect Feedr** turns off **Prepare draft orders daily** for the disconnected account. fuelr stops all notifications for that account and discards any notifications it hasn’t sent. Existing orders stay on Feedr.
+**You choose Disconnect Feedr.** Suppose you picked Water for Monday and skipped Wednesday. Before you disconnect, fuelr explains what will happen.
+
+> Disconnecting signs you out of fuelr in Slack and the terminal. Daily preparation and notifications stop. I’ll keep your preferences, upcoming drafts, and skipped days. Your orders on Feedr stay as they are.
+
+When you disconnect, fuelr removes its access to Feedr, disables old reviews, and discards unsent alerts. Reconnect the same account before Monday. fuelr checks Feedr again, keeps Water if it still fits, and leaves Wednesday skipped. You can review Monday’s lunch right away. Daily preparation and notifications stay off until you turn them back on.
+
+If you disconnected while an [order was uncertain](#case-46), fuelr checks what happened before letting you order again for that date.
 
 <a id="case-06"></a>
 
@@ -232,6 +238,10 @@ Turn on both and choose [09:00 London time](#case-08) for daily preparation. Ord
 The summary explains any replacements. If Slack fails, fuelr retries just that message unless you’ve read the updates in **Lunch plan**. Unchanged lunches don’t trigger repeat alerts.
 
 Choose **Prepare draft orders now** to see the summary where you asked, without a separate alert. Reading or missing a message never places an order.
+
+**What if you use two computers?** Turn on **Computer notifications** on your office Mac, then sign in on your laptop. You can edit Monday’s lunch on either computer. Only the office Mac receives desktop alerts. If it’s asleep, your alert waits.
+
+On the laptop, choose **Notifications → Move alerts to this computer**. The waiting alert comes to your laptop unless you’ve already read the update in **Lunch plan** or it’s out of date. Moving alerts never repeats a delivered alert or changes Slack.
 
 **What if you’re in New York?** You [skip lunch on Monday 21 December](#case-33) and plan to return to London next week. Choose **Slack direct messages** as your only channel in fuelr and [pause Slack notifications until 09:00 local time](technology-stack.md#office-time).
 

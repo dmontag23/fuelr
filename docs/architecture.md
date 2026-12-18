@@ -29,7 +29,7 @@ flowchart LR
 
 **The daily timer runs inside the shared service.** It uses your chosen start time in the delivery office’s time zone. If you choose [09:00 London time](user-stories.md#case-08), fuelr starts then even if you’re in New York with your laptop off.
 
-**Your computer handles two separate tasks.** You use the terminal to interact with fuelr. Desktop notifications can reach you while the terminal is closed. You can turn Slack and desktop alerts on or off independently.
+**Your computer handles two separate tasks.** You use the terminal to interact with fuelr. Desktop notifications can reach you while the terminal is closed. You can sign in on several computers and [choose one for desktop alerts](user-stories.md#case-09). Slack messages have their own switch.
 
 **Changes on Feedr require your confirmation.** The service can check menus, credit, orders, and your profile in the background. It can place an order, cancel food, or update your profile only when you confirm the exact change.
 
