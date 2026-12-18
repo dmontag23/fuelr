@@ -145,7 +145,9 @@ Open the terminal with the same Feedr account. Monday’s draft order now shows 
 
 In a new message, “Add Water” prompts “Which date?” If you say “Monday” and Feedr lists two Mondays, fuelr asks “Mon 21 Dec or Mon 28 Dec?” Neither draft order changes until you choose.
 
-Choosing **Edit draft order** for 21 December opens a reply box or terminal prompt labelled **Editing Mon 21 Dec**. “Add Water” in that prompt adds one Water to Monday’s draft order for £1. **Done** ends the edit. fuelr never infers a date from the last lunch you viewed.
+Once the request is clear and fits, “Add Water to my draft for Mon 21 Dec” updates the shared draft immediately. You see **£16 · £2 left · Undo last edit**. Asking “How much to add Water to Monday’s draft?” only shows the price.
+
+Inside **Editing Mon 21 Dec**, “Add Water” changes the preview. The other interface still shows £15. **Save draft order** saves all the edits together. **Keep current draft** discards them. **Done** ends the edit and asks about any unsaved changes. Viewing a date earlier never selects it for a new message.
 
 If you type “Add orange” in Monday’s editor, fuelr asks “Orange juice or Orange slaw?” before adding anything.
 
@@ -347,7 +349,7 @@ All three drafts cost £18. By default, Orange juice and Water together come clo
 
 You have £13. The salad and Peas cost £13 and give you 46 g of protein, closer to 50 g than the bowl with Rice at ~34 g. If both bases cost £1 extra, even the cheapest bowl costs £14. fuelr rules it out and still proposes the salad and Peas.
 
-With £10, you see “The cheapest main is £11. Would you like Peas, Orange slaw, and Orange juice for £7?” This snack only appears in **Review all new orders** if you choose it. Say “Just Peas” for a £2 draft order. [Scenario 31](#case-31) shows what happens if a main becomes affordable.
+With £10, you see “The cheapest main is £11. Would you like Peas, Orange slaw, and Orange juice for £7?” Take that suggestion, **Choose from menu**, or **Wait**. The menu shows why each main is over budget. You can choose just Peas for £2, just Water for £1, or [any combination that fits](#case-24). Nothing enters **Review all new orders** until you choose. [Scenario 31](#case-31) shows what happens if a main becomes affordable.
 
 [Scenario index](#review-index) · [Example menu](#review-example) · [User stories](#review-stories)
 
@@ -518,7 +520,7 @@ If you said “Only a Chicken bowl with Rice will do,” fuelr tells you it can�
 
 ### 31 · Find out when a main becomes available again
 
-Both chicken dishes sell out. The salad rises to £19. fuelr removes Monday’s draft. “No main fits your £18 credit. Pick a snack or wait?” You can browse even if no side fits. Monday stays out of **Review all new orders** until you choose a snack or fuelr finds a main.
+Both chicken dishes sell out. The salad rises to £19. fuelr removes Monday’s draft. “No main fits your £18 credit.” [**Choose from menu**](#case-16) opens the full menu. **Wait** leaves Monday undecided. Monday stays out of **Review all new orders** until you choose something or fuelr finds a main.
 
 Ordering is still open when the salad returns to £11.
 
@@ -575,7 +577,13 @@ If you’ve ordered, fuelr lists the food and cost. Choose **Keep order** or **C
 | Extra chicken    | 1        | £2       |
 | Total            |          | £15      |
 
+**Protein \~50 g · Goal 50 g**
+
+\~686 kcal · \~72 g carbs · \~22 g fat
+
 **£15 of employer credit used · £3 left · £0 expected from you**
+
+Each review shows calories and macros for the whole lunch after the change, including food you’re keeping. Your goals appear first. Each date has its own totals. Open [**Nutrition by item**](#case-19) for the breakdown. A **\~** means estimated. [Missing totals](#case-21) say **Unavailable**.
 
 **Place order** tells fuelr to check the price and remaining employer credit again. If the £15 is still fully covered and the review still matches, fuelr sends the order. Closing the review or saying “yes” elsewhere sends nothing. Once Feedr confirms, you see the food and actual cost.
 
@@ -736,7 +744,7 @@ Swap the £15 bowl for an £11 salad and keep £1 Water. Choose **Cancel and rep
 
 - **Before cancellation.** If the salad sells out or Feedr refuses to cancel the bowl, your £16 order stays intact.
 - **No reply.** fuelr waits for Feedr to confirm cancellation before ordering anything.
-- **After cancellation.** “The salad sold out. Feedr cancelled the bowl. Only Water is still ordered, £1.” You can review another lunch while ordering is open.
+- **After cancellation.** “The salad sold out. Feedr cancelled the bowl. Only Water is still ordered, £1.” Open the remaining order. You have £17 left. While ordering is open, **See what I can add** shows what fits alongside Water. You could add a main, a side, or a drink. [Review the addition](#case-39) before ordering it. Closing leaves just Water ordered.
 
 For a switch, fuelr waits for Feedr to confirm both cancellations and enough credit for Park Deli. If only the bowl is cancelled, fuelr stops. “Only Water is still ordered, £1.” If the wrap sells out after both cancellations, you see “No lunch ordered for Monday.”
 
