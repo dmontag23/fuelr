@@ -2,7 +2,9 @@
 
 **Approved 17 December 2026** · Updated 18 December 2026 · [User stories and review scenarios](user-stories.md#review-index)
 
-**One always-on service and one database.** Slack and the terminal show the same lunch plan. The service can prepare lunches and answer Slack messages while your computer is off.
+**Each company runs one always-on service and one database.** UnlikelyAI and Sierra use the same code in [separate installations](technology-stack.md#ownership). Each has its own Slack app, Feedr sessions, and data.
+
+The diagram shows one company’s installation. Slack and the terminal share the same lunch plan. The service prepares lunches and answers Slack messages while your computer is off.
 
 ```mermaid
 flowchart LR
@@ -25,7 +27,7 @@ flowchart LR
     app <--> slack["Slack DMs"]
 ```
 
-**The daily timer runs inside the shared service.** It checks each user’s saved schedule and time zone. If you choose 09:00 London time, the service starts preparing your drafts at 09:00 even if your laptop is off. You can review them in Slack on your phone.
+**The daily timer runs inside the shared service.** It uses your chosen start time in the delivery office’s time zone. If you choose [09:00 London time](user-stories.md#case-08), fuelr starts then even if you’re in New York with your laptop off.
 
 **Your computer handles two separate tasks.** You use the terminal to interact with fuelr. Desktop notifications can reach you while the terminal is closed. You can turn Slack and desktop alerts on or off independently.
 
@@ -47,7 +49,7 @@ Opening **Lunch plan** runs the same planner as the daily check. It compares [wh
 | What’s in my draft now? | The shared lunch plan | Bowl and Water, £16 |
 | What have I ordered? | Feedr | Nothing yet |
 
-The old button opens a [new £16 review](user-stories.md#case-38). Nothing gets ordered. Even when the draft matches, fuelr rechecks Feedr for changes such as a [new price](user-stories.md#case-36) or an [order you placed online](user-stories.md#case-40). It must verify you’ll pay £0 yourself.
+The old button opens a [new £16 review](user-stories.md#case-38). Nothing gets ordered. Even when the draft matches, fuelr rechecks Feedr for changes such as a [new price](user-stories.md#case-36) or an [order you placed online](user-stories.md#case-40). Before sending the order, the service checks that [employer credit covers the full price](technology-stack.md#checkout).
 
 ### 2. [Change just Tuesday’s lunch](user-stories.md#story-2)
 
@@ -72,13 +74,14 @@ When fuelr sees that you’ve added or removed a restriction, even on Feedr’s 
 
 ## How to keep the system simple
 
-- **Keep background work in the service.** The same timer handles [daily planning](user-stories.md#case-08), checks for changes on Feedr, and retries failed reads and [alerts](user-stories.md#case-09). The database tracks delivery to Slack and your computer separately. When your computer reconnects, it receives only relevant, unread updates.
+- **Use one timer.** It starts daily planning, checks for changes on Feedr, and retries failed reads and alerts.
+- **Separate planning from [sending the summary](application-logic.md#notifications).** Both interfaces can show a draft as soon as the service saves it. The service tracks delivery to Slack and the computer separately. It can retry a message without running the planner again.
 - **Fetch only what an action needs.** Read account details once per refresh, group dates where Feedr allows it, and compare lunches using the menus already fetched. Comparing one, two, or three portions of Peas needs just one set of item details. The profile editor works without fetching a menu. The exact requests depend on what Feedr supports.
 - **Keep the [language service](user-stories.md#case-06) optional.** It interprets messages and estimates missing nutrition figures. It can receive text you type. fuelr applies your saved Feedr restrictions itself and never sends them to the language service. If that service is unavailable, menus and buttons still work. The planner leaves out food it can’t check against your preferences.
 
 **The trade-off** is that an outage of the shared service affects both interfaces. The database lets fuelr resume checking unfinished actions when the service returns.
 
-**Implementation choices still open** include the technology stack, how desktop notifications reach the computer, and which Feedr requests can be combined.
+The [technology stack](technology-stack.md#choices) is agreed. We still need to decide how desktop notifications reach the computer and which Feedr requests we can combine.
 
 <details>
 <summary>Check the design against all 64 scenarios</summary>
@@ -86,7 +89,7 @@ When fuelr sees that you’ve added or removed a restriction, even on Feedr’s 
 | Scenarios | What the service needs to remember between requests |
 | --- | --- |
 | [01–06 · Accounts and privacy](user-stories.md#review-start) | Which account each interface is using, which editor is open, and which reviews expire on account changes. |
-| [07–09 · Planning and alerts](user-stories.md#review-week) | Office days, exceptions, schedule, time zone, enabled destinations, and which updates were read or delivered. Disconnecting stops the schedule and clears pending alerts. |
+| [07–09 · Planning and alerts](user-stories.md#review-week) | Office days, exceptions, preparation time, office time zone, enabled destinations, and which updates were read or delivered. Disconnecting stops the schedule and clears pending alerts. |
 | [10–11 · Missing information](user-stories.md#review-missing) | When each date and vendor was last checked. Old information can be shown with its timestamp but can’t authorise an order or cancellation. |
 | [12–16 · Choosing lunch](user-stories.md#review-picks) | The goal, allowed quantities, choices, and reason for the current draft, including whether you opted into a snack or asked to use spare credit. |
 | [17–21 · Menus and nutrition](user-stories.md#review-menu) | Figures per serving, which options they include, and which values came from Feedr, were estimated, or are missing. |

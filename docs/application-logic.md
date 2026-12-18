@@ -30,7 +30,7 @@ flowchart TB
 
 Browsing a menu stops at **Check**. The daily timer uses **Check** and **Plan**. You can **Review** a profile change without planning a lunch. **Only Apply can change orders or settings on Feedr.**
 
-[Repeat portions](#saved-rules) · [Sign-in, settings, and alerts](#inputs) · [Feedr requests](#feedr) · [What needs verifying](#verify) · [All 64 scenarios](#coverage)
+[Repeat portions](#saved-rules) · [Sign-in and settings](#inputs) · [Daily summary](#notifications) · [Feedr requests](#feedr) · [What needs verifying](#verify) · [All 64 scenarios](#coverage)
 
 <a id="check"></a>
 
@@ -99,7 +99,7 @@ Compare whole lunches by your goals in priority order. Keep a valid draft unless
 
 Compare the [shared proposal](domain-model.md#proposal) with the food already ordered. Work out what to **keep, cancel, and order**. Suppose you want to reduce two Waters to one. If ordered separately, cancel one. If Feedr grouped them, the review must explain that you could lose both when cancelling and reordering one.
 
-Save the [exact review](domain-model.md#review) under the account that opened it. Record the office, dates, vendors, deliveries, items, options, quantities, prices, available credit, and personal cost. Keep this copy fixed even when the proposal changes.
+Save the [exact review](domain-model.md#review) under the account that opened it. Record the office, dates, vendors, deliveries, items, options, quantities, prices, available employer credit, and expected personal cost. Keep this copy fixed even when the proposal changes.
 
 For example, you open the £17 review for salad and 3 × Peas, then switch off repeated sides. fuelr now proposes the £16 lunch with Peas and Orange slaw. The old button opens that new review and orders nothing.
 
@@ -128,7 +128,7 @@ Only the confirmation on the review gives permission. Closing it or typing “ye
 1. **Find the review for this account.** If the change has already started, show progress or the result.
 2. **Check again.** Compare fresh Feedr facts with the latest lunch proposal or the profile selections you reviewed. If the terms differ, stop the affected change and show a fresh review. Even a price drop matters. Moving Rice down the menu doesn’t.
 3. **Prevent duplicate orders.** In one database transaction, check that the review is still current, check for conflicting changes, and mark the action pending. If Slack and the terminal confirm together, only one can take this step.
-4. **Send and verify.** Before placing food orders, verify quantities, stock, vendor limits, delivery, restrictions, credit, and £0 personal cost. Record each step and its result by date and item, including any steps never sent.
+4. **Send and verify.** Recheck quantities, stock, vendor limits, delivery, and restrictions. Compare the price of the food being added with the remaining employer credit. Stop if the price exceeds that credit, either amount is unknown, or Feedr asks for a personal payment. Record each step and its result by date and item, including any steps never sent.
 
 | What you confirmed               | What fuelr does                                                                                                                                                                                                                                 |
 | -------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -145,17 +145,33 @@ Only the confirmation on the review gives permission. Closing it or typing “ye
 <a id="inputs"></a>
 
 <details>
-<summary>How sign-in, saved settings, and notifications fit around the four operations</summary>
+<summary>How sign-in and saved settings fit around the four operations</summary>
 
 | When                            | What the service does                                                                                                                                                                                                                                                                              |
 | ------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | You connect or switch accounts. | Open a separate sign-in screen, protect the session, and link the private interface to the verified account. Reconnect if it expires. Disable old reviews on a switch. On disconnect, stop scheduled preparation, turn off alerts, and discard unsent alerts for that account. Leave orders alone. |
 | You type a message.             | In a shared channel, link to a private conversation without showing personal details. In private, the optional language service can interpret your words and estimate missing nutrition. Keep saved Feedr restrictions out of its input. Buttons and menus still work without it.                  |
 | You save settings in fuelr.     | Save local choices at the account or date you selected. A time or notification change ends there. A change to tastes, goals, repeat settings, or office days sends the affected dates to Plan. If a save fails, show what’s still in effect.                                                       |
-| The timer finishes.             | Group new drafts and replacements into one summary. Track delivery separately for Slack and your computer. Retry failed deliveries only while relevant, enabled, and unread. Updates remain in **Lunch plan** even with both channels off. A manual refresh answers where you asked.               |
+| The timer finishes planning.    | Make drafts visible immediately. [Send one summary](#notifications) per enabled channel if there are new drafts or replacements.                                                                                                                                                                   |
 | The service restarts.           | Resume outstanding checks and undelivered alerts from the database. Neither a timer nor an alert can supply confirmation.                                                                                                                                                                          |
 
 </details>
+
+<a id="notifications"></a>
+
+## When does fuelr send the daily summary?
+
+**Save the drafts.** The service runs Check and Plan on the [office schedule](user-stories.md#case-08). In one database transaction, save the drafts and record which new drafts and replacements each enabled channel needs to announce. **Lunch plan** shows the results immediately, even with both channels off. A manual refresh replies where you asked and creates no extra alert.
+
+**Send the [summary](user-stories.md#case-09).** The delivery step decides when to send to each channel. For now, send as soon as preparation finishes. Combine the updates that still apply into one message. If Slack accepts the message while your computer is offline, only the desktop alert remains pending.
+
+**Before each send or retry**, check that the account is connected and the channel is still enabled. Include only current updates you haven’t read in **Lunch plan**. Leave out a date if you’ve skipped lunch, already ordered, or missed the ordering deadline. If nothing remains, send nothing. Slack quiet hours never trigger a retry.
+
+**A future option could be “Send my summary at 09:00 wherever I am.”** You’d set the time once. Desktop alerts would follow your Mac’s current time zone. Slack messages could follow your Slack time zone.
+
+In the [New York example](user-stories.md#case-09), Tuesday’s draft would still appear in **Lunch plan** at 04:02. Only the summary would wait until 09:00 in New York. Back in London, the same setting would mean 09:00 in London. If the drafts were ready at 09:02, fuelr would send the summary then.
+
+The existing timer could handle delivery. Preparation and Feedr deadlines would stay on office time. fuelr would still send replies, order results, and allergy warnings straight away.
 
 <a id="feedr"></a>
 
@@ -185,7 +201,7 @@ The [API notes](feedr-api.md#operations-seen-in-the-recordings) describe earlier
 **Changing Feedr**
 
 - **New food.** The [recorded order flow](feedr-api.md#placing-an-order) sent several items for one delivery in a single `initiateCCOrder` request. Include the reviewed quantity for each selection. Save the progress ID, follow `ccOrderProgress`, and use the transaction ID for `ccOrderByTransaction`. Check each item and quantity on the receipt.
-- **Cost.** Compare prices and credit in the same units. The notes report menu prices in pence and remaining credit in pounds. On a receipt, check `personalCreditsUsed` as well as the amount still due. A £0 balance alone doesn’t establish who paid.
+- **Cost.** Compare the cost of new food with the remaining employer credit (`availableSubsidy`). Convert the credit from pounds to pence before comparing. Exclude personal funds and omit `minimumPaymentValue` and `topupValue`. After checkout, check `personalCreditsUsed` and any amount still due. A £0 balance alone doesn’t establish who paid.
 - **Cancellations.** Send `deleteCCOrderItem` for one item ID at a time so a refusal can stop the next cancellation. When estimating credit, add back only the subsidy on items being cancelled. Verify the actual balance afterwards.
 - **Profile.** The [recorded saves](feedr-api.md#fuelrs-own-queries) sent all flags for each list separately. Test sending only the groups that changed, preserving untouched flags. A combined request would still need independent results for the two lists and a fresh read of both.
 
@@ -208,7 +224,7 @@ Example Kitchen and Park Deli both sell £1 Water for Monday’s 12:30–13:00 d
 - **Vendors and delivery windows.** When a suitable example is available, check how Feedr links each ordered item to its vendor and delivery. Until then, test two vendors in one window, the same vendor in two windows, and an order with no clear match.
 - **Portions with options.** Verify how Feedr records two bowls in a request and receipt, both with matching bases and with different bases. Count each serving and its options once for price and nutrition. One review covers the exact quantities.
 - **A read-only comparison** can test the proposed shorter queries. Compare all dishes, order within each category, options, credit, and placed items. A website recording alone can’t test a query the website never sends.
-- **A checkout guarantee** is still [unverified](feedr-api.md#not-yet-verified). The notes don’t establish whether Feedr can prevent wallet use if credit changes during checkout. If fuelr can’t verify £0 personal cost, it must stop before ordering.
+- **What if credit changes after the final check?** Feedr’s response is [unverified](feedr-api.md#not-yet-verified). We [assume an empty personal wallet](technology-stack.md#checkout) and can proceed with confirmed orders that pass the employer credit check. If the outcome is unclear, [check the order without resending](user-stories.md#case-46).
 
 <a id="coverage"></a>
 
@@ -221,19 +237,19 @@ Open a group to check a specific decision. Each number links to the approved exa
 <details>
 <summary>01–11 · Finding lunch, signing in, and scheduling</summary>
 
-| Scenario                                          | Operation     | What to check                                                                                                                                                                                                  |
-| ------------------------------------------------- | ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [01 · Sign in](user-stories.md#case-01)           | Check → Plan  | After sign-in, show the right office, Monday’s draft, Tuesday’s order, and Wednesday’s missing menu. Offer retry on failure and help for the current screen.                                                   |
-| [02 · One shared draft](user-stories.md#case-02)  | Plan          | Save Greens in Slack. The terminal shows the same £15 bowl. Feedr still has no order.                                                                                                                          |
-| [03 · Ambiguous message](user-stories.md#case-03) | Check         | Ask which Monday and whether “orange” means juice or slaw. Never infer a date from the last lunch viewed. **Done** ends it.                                                                                    |
-| [04 · Office time](user-stories.md#case-04)       | Check → Plan  | “Today” follows London time. Compare both vendors and use only one vendor and delivery window per lunch.                                                                                                       |
-| [05 · Change account](user-stories.md#case-05)    | Check         | Reconnect if the session expires. Switching accounts disables the old review. Disconnecting stops preparation and alerts, leaving orders in place.                                                             |
-| [06 · Privacy](user-stories.md#case-06)           | Check → Plan  | Use a private conversation. Explain what may be shared. If language help fails, allow manual edits, explain missing estimates, and omit slaw if its dressing can’t be checked.                                 |
-| [07 · Office days](user-stories.md#case-07)       | Plan → Review | Start with all service days. Allow one extra Thursday. Removing Tuesdays excludes drafts. Each ordered Tuesday requires its own decision before cancellation.                                                  |
-| [08 · Daily check](user-stories.md#case-08)       | Check → Plan  | Report that 09:00 remains in effect if 08:30 fails to save. Turning off the timer still allows preparation when you open **Lunch plan**.                                                                       |
-| [09 · Alerts](user-stories.md#case-09)            | Plan          | Send one summary per enabled destination. Retry just the failed delivery. Reading the update stops retries. Manual preparation and unchanged drafts cause no extra alerts. Reading a message can’t order food. |
-| [10 · Missing draft](user-stories.md#case-10)     | Check         | Distinguish no service, unpublished menu, missing time, no dishes, closed ordering, and a passed deadline. Show a deadline only if supplied.                                                                   |
-| [11 · Incomplete data](user-stories.md#case-11)   | Check         | Show the time of the last good check. Retry the missing reads. Retain an unchecked vendor’s draft and keep other dates usable.                                                                                 |
+| Scenario                                          | Operation     | What to check                                                                                                                                                                    |
+| ------------------------------------------------- | ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [01 · Sign in](user-stories.md#case-01)           | Check → Plan  | After sign-in, show the right office, Monday’s draft, Tuesday’s order, and Wednesday’s missing menu. Offer retry on failure and help for the current screen.                     |
+| [02 · One shared draft](user-stories.md#case-02)  | Plan          | Save Greens in Slack. The terminal shows the same £15 bowl. Feedr still has no order.                                                                                            |
+| [03 · Ambiguous message](user-stories.md#case-03) | Check         | Ask which Monday and whether “orange” means juice or slaw. Never infer a date from the last lunch viewed. **Done** ends it.                                                      |
+| [04 · Office time](user-stories.md#case-04)       | Check → Plan  | “Today” follows London time. Compare both vendors and use only one vendor and delivery window per lunch.                                                                         |
+| [05 · Change account](user-stories.md#case-05)    | Check         | Reconnect if the session expires. Switching accounts disables the old review. Disconnecting stops preparation and alerts, leaving orders in place.                               |
+| [06 · Privacy](user-stories.md#case-06)           | Check → Plan  | Use a private conversation. Explain what may be shared. If language help fails, allow manual edits, explain missing estimates, and omit slaw if its dressing can’t be checked.   |
+| [07 · Office days](user-stories.md#case-07)       | Plan → Review | Start with all service days. Allow one extra Thursday. Removing Tuesdays excludes drafts. Each ordered Tuesday requires its own decision before cancellation.                    |
+| [08 · Daily check](user-stories.md#case-08)       | Check → Plan  | Use 09:00 at the office even while traveling. If 08:30 fails to save, show 09:00. With daily preparation off, opening **Lunch plan** still prepares drafts.                     |
+| [09 · Alerts](user-stories.md#case-09)            | Plan          | Send once per enabled channel when ready. Retry failed sends until read in **Lunch plan**. No repeat after quiet hours or a manual refresh. Reading a message never orders food. |
+| [10 · Missing draft](user-stories.md#case-10)     | Check         | Distinguish no service, unpublished menu, missing time, no dishes, closed ordering, and a passed deadline. Show a deadline only if supplied.                                     |
+| [11 · Incomplete data](user-stories.md#case-11)   | Check         | Show the time of the last good check. Retry the missing reads. Retain an unchecked vendor’s draft and keep other dates usable.                                                   |
 
 </details>
 
@@ -253,7 +269,7 @@ Open a group to check a specific decision. Each number links to the approved exa
 | [18 · Compare bases](user-stories.md#case-18)     | Check → Plan | Comparing ~8 g and ~40 g of carbs changes nothing. Asking for Greens edits the base and leaves the total at £15.                                                                               |
 | [19 · Estimated figures](user-stories.md#case-19) | Check        | Separate vendor figures for the bowl from estimates for Rice and Extra chicken. Mark affected values and totals, including ~50 g of protein.                                                   |
 | [20 · Quantities](user-stories.md#case-20)        | Check        | Two juices cost £4 and supply 176 kcal. Multiply per serving, preserve zeroes, and keep figures readable on narrow screens.                                                                    |
-| [21 · Missing figures](user-stories.md#case-21)   | Check → Plan | Count each option once. If inclusion is unclear, withhold the affected total. Retain figures for delisted orders. Prefer usable figures, then explain the fallback to the first suitable main. |
+| [21 · Missing figures](user-stories.md#case-21)   | Check → Plan | Count each option once. If inclusion is unclear, withhold the affected total. Retain figures for orders no longer listed. Prefer usable figures, then explain the fallback to the first suitable main. |
 
 </details>
 
@@ -284,20 +300,20 @@ Open a group to check a specific decision. Each number links to the approved exa
 <details>
 <summary>34–45 · Ordering, changing, and cancelling food</summary>
 
-| Scenario                                             | Operation      | What to check                                                                                                                                                                                    |
-| ---------------------------------------------------- | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| [34 · Place order](user-stories.md#case-34)          | Review → Apply | Show the exact order and £0 personal cost. Only **Place order** sends it. For insufficient credit offer **Open Feedr**. Report an unexpected personal charge and offer help.                     |
-| [35 · Several dates](user-stories.md#case-35)        | Review         | Include only ready new orders. Omit dates without drafts. Hide the order action when none qualify.                                                                                               |
-| [36 · Price changes](user-stories.md#case-36)        | Apply → Review | Even a £1 price drop needs approval. Look for another lunch if credit no longer covers the original.                                                                                             |
-| [37 · Review changes](user-stories.md#case-37)       | Apply → Review | Changes to requirements, vendor, delivery, food, or quantities need review. Menu order alone doesn’t. Unaffected confirmed dates can proceed.                                                    |
-| [38 · Old button](user-stories.md#case-38)           | Apply → Review | After Water is added, pressing the £15 button opens the £16 review. Confirming the new review twice sends just one order.                                                                        |
-| [39 · Website order](user-stories.md#case-39)        | Review → Apply | With £2 Peas ordered, add £1 Water from that vendor only. Explain any switch before proposing it.                                                                                                |
-| [40 · Same total](user-stories.md#case-40)           | Check → Review | The £14 review includes only Peas to order if Water was bought online. If Water was added in the terminal, review both additions. Existing Peas fulfil the request.                              |
-| [41 · Grouped portions](user-stories.md#case-41)     | Review         | Cancel one of two separate Waters. If grouped, warn that both must be cancelled before reordering one and both could be lost.                                                                    |
-| [42 · Replace food](user-stories.md#case-42)         | Review → Apply | A base change keeps Water. A vendor switch replaces Water too. Show the risk before confirmation. If any prerequisite fails, cancel nothing.                                                     |
-| [43 · Cancel some or all](user-stories.md#case-43)   | Apply          | Check all items first. If only Water is cancellable, offer it separately unless switching vendors. If a cancellation fails midway, stop and show what remains. Emptying a draft cancels nothing. |
-| [44 · Website cancellation](user-stories.md#case-44) | Check → Review | Leave cancelled Water out of the new £13 review. After a full cancellation wait for **Plan this day**. Show later website orders even on skipped days.                                           |
-| [45 · Sold out](user-stories.md#case-45)             | Check          | A sell-out leaves accepted food ordered. Explain the risk of cancelling. Notify the user if Feedr actually substitutes the meal.                                                                 |
+| Scenario                                             | Operation      | What to check                                                                                                                                                                                     |
+| ---------------------------------------------------- | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [34 · Place order](user-stories.md#case-34)          | Review → Apply | Show the exact order and £0 expected personal cost. After confirmation, submit a £15 bowl with £18 of employer credit. Stop with £14 or unknown credit. Report any personal charge or amount due. |
+| [35 · Several dates](user-stories.md#case-35)        | Review         | Include only ready new orders. Omit dates without drafts. Hide the order action when none qualify.                                                                                                |
+| [36 · Price changes](user-stories.md#case-36)        | Apply → Review | Even a £1 price drop needs approval. Look for another lunch if credit no longer covers the original.                                                                                              |
+| [37 · Review changes](user-stories.md#case-37)       | Apply → Review | Changes to requirements, vendor, delivery, food, or quantities need review. Menu order alone doesn’t. Unaffected confirmed dates can proceed.                                                     |
+| [38 · Old button](user-stories.md#case-38)           | Apply → Review | After Water is added, pressing the £15 button opens the £16 review. Confirming the new review twice sends just one order.                                                                         |
+| [39 · Website order](user-stories.md#case-39)        | Review → Apply | With £2 Peas ordered, add £1 Water from that vendor only. Explain any switch before proposing it.                                                                                                 |
+| [40 · Same total](user-stories.md#case-40)           | Check → Review | The £14 review includes only Peas to order if Water was bought online. If Water was added in the terminal, review both additions. Existing Peas fulfil the request.                               |
+| [41 · Grouped portions](user-stories.md#case-41)     | Review         | Cancel one of two separate Waters. If grouped, warn that both must be cancelled before reordering one and both could be lost.                                                                     |
+| [42 · Replace food](user-stories.md#case-42)         | Review → Apply | A base change keeps Water. A vendor switch replaces Water too. Show the risk before confirmation. If any prerequisite fails, cancel nothing.                                                      |
+| [43 · Cancel some or all](user-stories.md#case-43)   | Apply          | Check all items first. If only Water is cancellable, offer it separately unless switching vendors. If a cancellation fails midway, stop and show what remains. Emptying a draft cancels nothing.  |
+| [44 · Website cancellation](user-stories.md#case-44) | Check → Review | Leave cancelled Water out of the new £13 review. After a full cancellation wait for **Plan this day**. Show later website orders even on skipped days.                                            |
+| [45 · Sold out](user-stories.md#case-45)             | Check          | A sell-out leaves accepted food ordered. Explain the risk of cancelling. Notify the user if Feedr actually substitutes the meal.                                                                  |
 
 </details>
 
@@ -351,3 +367,9 @@ Open a group to check a specific decision. Each number links to the approved exa
 </details>
 
 [Back to the four operations](#operations) · [Example menu](user-stories.md#review-example)
+
+<!-- Review notes · 18 December 2026
+
+Daily summary while travelling
+A better example would be "send my summary at 09:00 local Mac time", which is really what the user would be after in this type of scenario. They get the notification at 9:00am regardless of where they are in the world.
+-->

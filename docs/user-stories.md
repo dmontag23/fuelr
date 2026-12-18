@@ -73,7 +73,7 @@ Choose a topic to browse or a number to open a specific scenario. Each scenario 
 
 ## The example menu
 
-It’s Friday 18 December 2026. Monday is 21 December. Both fictional vendors deliver to the London office between 12:30 and 13:00. Each scenario starts fresh with **£18 daily credit**, a **50 g protein goal**, no restrictions, no automatic repeats, and no orders unless stated otherwise.
+It’s Friday 18 December 2026. Monday is 21 December. Both fictional vendors deliver to the London office between 12:30 and 13:00. Each scenario starts fresh with **£18 daily employer credit**, **£0 in personal credits**, a **50 g protein goal**, no restrictions, no automatic repeats, and no orders unless stated otherwise.
 
 ### Who sells what?
 
@@ -211,7 +211,9 @@ The same message offers **Keep order** and **Confirm cancellation**. Only **Conf
 
 ### 08 · Set the time fuelr prepares draft orders
 
-Turn on **Prepare draft orders daily** and choose **09:00 London time**. At 09:00, fuelr starts reading upcoming menus and orders from Feedr. For each office day when Feedr accepts orders and you haven’t already ordered or skipped lunch, fuelr prepares a draft order. It keeps the food you chose if it’s still available and looks for a better match to your goals for the rest. It never orders automatically.
+Turn on **Prepare draft orders daily** and choose **09:00 · London office time**. The time follows the office where lunch will arrive, even when you travel or the clocks change.
+
+At 09:00, fuelr checks upcoming menus and orders on Feedr. It prepares a draft for each office day when ordering is open and you haven’t already ordered or skipped lunch. It keeps the food you chose if it’s still available and looks for a better match to your goals for the rest. It never orders automatically.
 
 If you change the start time to 08:30 and the change fails, fuelr reports the actual schedule. For example, “I couldn’t save 08:30. I’ll still prepare draft orders at 09:00.”
 
@@ -223,13 +225,19 @@ Turning off **Prepare draft orders daily** stops the scheduled preparation. If y
 
 In **Notifications**, turn **Slack direct messages** and **Computer notifications** on or off separately. Switching between Slack and the terminal leaves your choices unchanged. With both off, updates still appear in **Lunch plan**.
 
-Turn on both. Ordering opens for Monday and Tuesday overnight. At 09:02, fuelr finishes preparing lunches and sends this summary once to Slack and once to your computer.
+Turn on both and choose [09:00 London time](#case-08) for daily preparation. Ordering opens for Monday and Tuesday overnight. At 09:02, fuelr finishes preparing lunches and sends this summary once to Slack and once to your computer.
 
 “Two draft orders ready. Mon 21 Dec · Chicken bowl · £15. Tue 22 Dec · Chicken bowl · £15.”
 
 The summary explains any replacements. If Slack fails, fuelr retries just that message unless you’ve read the updates in **Lunch plan**. Unchanged lunches don’t trigger repeat alerts.
 
 Choose **Prepare draft orders now** to see the summary where you asked, without a separate alert. Reading or missing a message never places an order.
+
+**What if you’re in New York?** You [skip lunch on Monday 21 December](#case-33) and plan to return to London next week. Choose **Slack direct messages** as your only channel in fuelr and [pause Slack notifications until 09:00 local time](technology-stack.md#office-time).
+
+- **04:00 in New York** · It’s 09:00 in London. fuelr starts checking upcoming lunches, including Tuesday 29 December.
+- **04:02** · Tuesday’s £15 Chicken bowl appears in **Lunch plan**. The summary is in your Slack DMs, and Slack silences the alert.
+- **09:00** · Open the same message to review Tuesday’s draft. fuelr doesn’t send a second message when quiet hours end.
 
 [Scenario index](#review-index) · [Example menu](#review-example) · [User stories](#review-stories)
 
@@ -557,13 +565,13 @@ If you’ve ordered, fuelr lists the food and cost. Choose **Keep order** or **C
 | Extra chicken    | 1        | £2       |
 | Total            |          | £15      |
 
-**£15 of credit used · £3 of credit left · £0 to pay yourself**
+**£15 of employer credit used · £3 left · £0 expected from you**
 
-**Place order** sends the order. Closing the review or saying “yes” elsewhere sends nothing. Once Feedr confirms your order, you see the food and actual cost.
+**Place order** tells fuelr to check the price and remaining employer credit again. If the £15 is still fully covered and the review still matches, fuelr sends the order. Closing the review or saying “yes” elsewhere sends nothing. Once Feedr confirms, you see the food and actual cost.
 
-With £14 credit, fuelr won’t order. You’re £1 short. Choose **Open Feedr** to order and pay there if your account allows it.
+If only £14 remains, fuelr stops and shows “You’re £1 short.” fuelr also stops if the price or credit is unknown or Feedr asks for payment. It never buys credits or asks Feedr to charge you. You can choose **Open Feedr** to decide there.
 
-If Feedr reports a personal charge after placing the order, fuelr shows the amount and offers **Contact Feedr**. Don’t order the lunch again.
+If Feedr reports a personal charge or an amount due after accepting the order, fuelr shows the amount and offers **Contact Feedr**. Don’t order the lunch again.
 
 <a id="case-35"></a>
 
@@ -575,7 +583,7 @@ Select dates or **Review all new orders**. Each day shows its own vendor, items,
 
 ### 36 · Review a new price
 
-While you review Monday’s £15 bowl, the vendor adds a £1 charge for Rice. fuelr says “Monday now costs £16. Review the new price.” Even a price drop needs your agreement. If the total exceeds your credit, fuelr looks for a new lunch. fuelr won’t order unless it can verify you owe £0.
+While you review Monday’s £15 bowl, the vendor adds a £1 charge for Rice. fuelr says “Monday now costs £16. Review the new price.” Even a price drop needs your agreement. If the total exceeds your credit, fuelr looks for a new lunch. fuelr only submits an order when employer credit covers the full price at the final check.
 
 <a id="case-37"></a>
 
@@ -965,7 +973,7 @@ We found no guarantee that Feedr will hold the salad. Feedr says to [cancel and 
 
 ### Can I pay the extra £1 myself?
 
-Feedr supports [card top-ups and daily or weekly allowances](https://feedrhelp.zendesk.com/hc/en-us/articles/38220959542929-Cloud-Canteen-vs-Catering). Check your options at checkout on Feedr. The examples use £18 a day. fuelr never authorises a personal payment.
+Feedr supports [card top-ups and daily or weekly allowances](https://feedrhelp.zendesk.com/hc/en-us/articles/38220959542929-Cloud-Canteen-vs-Catering). For now, fuelr [assumes your personal credit balance is zero](technology-stack.md#checkout) and uses only your remaining employer allowance. If you want to pay a difference, check the options directly on Feedr.
 
 ### Did my order fail if I didn’t get a confirmation?
 
