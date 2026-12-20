@@ -1,6 +1,6 @@
 # What should fuelr run on?
 
-**Technology stack · Approved 18 December 2026** · [User stories](user-stories.md#review-index) · [Architecture](architecture.md) · [Domain model](domain-model.md) · [Application logic](application-logic.md#operations)
+**Technology stack · Approved 18 December 2026** · Updated 19 December 2026 · [User stories](user-stories.md#review-index) · [Architecture](architecture.md) · [Domain model](domain-model.md) · [Application logic](application-logic.md#operations)
 
 **One codebase, two independent installations.** UnlikelyAI and Sierra will each run their own copy of fuelr. Each company controls its Slack app, service, database, and credentials.
 
@@ -69,7 +69,7 @@ The approved [data model](data-model.md) shows which records support these decis
 
 Review a £15 bowl in Slack, add Water in the terminal, and restart fuelr. [The old button must open the £16 review](user-stories.md#case-38). Feedr has seen neither draft.
 
-- **Keep what only fuelr knows.** Account links, preferences, schedules, the [last checked draft and timestamp](user-stories.md#case-11), edits, exact reviews, pending changes, results, and alert delivery status.
+- **Keep what only fuelr knows.** Account links, [Slack thread links](data-model.md#slack-threads), preferences, schedules, the [last checked draft and timestamp](user-stories.md#case-11), edits, exact reviews, pending changes, results, and alert delivery status.
 - **Recheck current facts.** Read menus, credit, restrictions, and orders from Feedr. Retain only the details needed to explain a draft, compare a review, or investigate an uncertain result.
 - **Protect account access.** Encrypt reusable Feedr sessions with a [separate key] per installation. Store each key outside the database. Exclude credentials and personal details from [logs]. Never send saved Feedr restrictions to the language service.
 

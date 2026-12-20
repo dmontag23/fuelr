@@ -1,6 +1,6 @@
 # How fuelr handles a request
 
-**Application logic · Approved 18 December 2026** · [User stories](user-stories.md#review-index) · [Architecture](architecture.md) · [Domain model](domain-model.md)
+**Application logic · Approved 18 December 2026** · Updated 20 December 2026 · [User stories](user-stories.md#review-index) · [Architecture](architecture.md) · [Domain model](domain-model.md)
 
 You’ve ordered Tuesday’s £11 Lentil salad. In Slack you ask **“Add Peas on Tuesday.”** Open the terminal and you’ll see a £13 proposal. The salad is still the only thing ordered.
 
@@ -36,7 +36,20 @@ Browsing a menu stops at **Check**. The daily timer uses **Check** and **Plan**.
 
 ## 1 · Check what’s true now
 
-First identify the [account](domain-model.md#account), company, and office. Use the office’s local date. “Add Water” in **Editing Mon 21 Dec** has a date. The same message outside the editor prompts “Which date?”
+First identify the [account](domain-model.md#account), company, and office. Use the office’s local date.
+
+**Which lunch does [“Add Water”](user-stories.md#case-03) mean?** Use the date the user gives. If they leave it out, check where they asked.
+
+- **In an editor**, change only that lunch’s preview.
+- **In a private Slack thread**, use the [linked lunch](data-model.md#slack-threads) if there is one. Read its current draft or order.
+- **In a new private message, at the main terminal prompt, or in a thread without a linked lunch**, ask “Which date?” Never guess from the last screen viewed.
+
+**Which date should the next reply use?** Answer private Slack messages in their threads. Start with the dates in the opening message or [notification](user-stories.md#case-09). Then follow the latest lunch request in that thread. Treat any clarification as part of that request. Include the date in the reply.
+
+- **One lunch.** Use its date for later replies. “What about Tuesday?” and “I meant Tuesday” both switch to Tuesday. Answering “Tuesday” to “Which date?” does the same. If two Tuesdays are possible, ask which one before acting.
+- **Several lunches.** Clear the default, even if the answer singles out one day. After comparing Monday and Tuesday, ask for a date if the next request needs one.
+
+Switching dates never repeats or reverses an edit. If the previous message changed Monday’s draft, mention what stayed on Monday and offer [Undo](user-stories.md#case-32) for that edit while it’s still current. Buttons and open reviews keep their original dates. Only an [explicit confirmation](#review) can change an order on Feedr.
 
 Read just what’s needed. **Full menu** can show both vendors even on a skipped day. **Feedr profile** needs the two saved lists. **Lunch plan** checks upcoming dates, menus, orders, credit, and restrictions.
 
@@ -91,7 +104,7 @@ Compare whole lunches by your goals in priority order. Keep a valid draft unless
 - **Use the rest of my credit.** [Keep the £15 bowl](user-stories.md#case-15) and spend as much of the £3 as possible. Use your goals to break ties. With a 50 g target and the default settings, Orange juice and Water together beat slaw.
 - **No goal.** [Choose the first suitable main](user-stories.md#case-13) with the cheapest required options. Leave it at one serving even if repeats are allowed.
 
-**Save in fuelr** updates affected drafts and proposed changes in both interfaces. Reconsider quantities fuelr picked and keep those you requested while they fit. Leave placed orders and the Feedr profile unchanged.
+Saving preferences in fuelr updates affected drafts and proposed changes in both interfaces. Reconsider quantities fuelr picked and keep those you requested while they fit. Leave placed orders and the Feedr profile unchanged.
 
 <a id="review"></a>
 
@@ -100,6 +113,8 @@ Compare whole lunches by your goals in priority order. Keep a valid draft unless
 Compare the [shared proposal](domain-model.md#proposal) with the food already ordered. Work out what to **keep, cancel, and order**. Suppose you want to reduce two Waters to one. If ordered separately, cancel one. If Feedr grouped them, the review must explain that you could lose both when cancelling and reordering one.
 
 Save the [exact review](domain-model.md#review) under the account that opened it. Record the office, dates, vendors, deliveries, items, options, quantities, prices, available employer credit, and expected personal cost. Keep this copy fixed even when the proposal changes.
+
+On each [order review](user-stories.md#case-34), show the lunch total and the credit that would remain. Keep the personal payment check internal unless it blocks the order or Feedr reports an unexpected cost.
 
 For example, you open the £17 review for salad and 3 × Peas, then switch off repeated sides. fuelr now proposes the £16 lunch with Peas and Orange slaw. The old button opens that new review and orders nothing.
 
@@ -242,9 +257,9 @@ Open a group to check a specific decision. Each number links to the approved exa
 
 | Scenario                                          | Operation     | What to check                                                                                                                                                                    |
 | ------------------------------------------------- | ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [01 · Sign in](user-stories.md#case-01)           | Check → Plan  | After sign-in, show the right office, Monday’s draft, Tuesday’s order, and Wednesday’s missing menu. Offer retry on failure and help for the current screen.                     |
+| [01 · Sign in](user-stories.md#case-01)           | Check → Plan  | Explain employer credit once at setup. Show the office, Monday’s draft, Tuesday’s order, and Wednesday’s missing menu. Offer retry on failure and help on each screen.           |
 | [02 · One shared draft](user-stories.md#case-02)  | Plan          | Save Greens in Slack. The terminal shows the same £15 bowl. Feedr still has no order.                                                                                            |
-| [03 · Ambiguous message](user-stories.md#case-03) | Check         | Ask which Monday and whether “orange” means juice or slaw. Never infer a date from the last lunch viewed. **Done** ends it.                                                      |
+| [03 · Date and intent](user-stories.md#case-03)   | Check → Plan  | Ask which Monday or orange item when unclear. A comparison clears the date. Answering “Tuesday” sets it for later replies. Undo targets the original edit. Editors only preview. |
 | [04 · Office time](user-stories.md#case-04)       | Check → Plan  | “Today” follows London time. Compare both vendors and use only one vendor and delivery window per lunch.                                                                         |
 | [05 · Change account](user-stories.md#case-05)    | Check         | Switching accounts disables old buttons. Expiry preserves settings. After disconnect, recheck future drafts on reconnect. Preparation and alerts stay off. Orders stay put.      |
 | [06 · Privacy](user-stories.md#case-06)           | Check → Plan  | Use a private conversation. Explain what may be shared. If language help fails, allow manual edits, explain missing estimates, and omit slaw if its dressing can’t be checked.   |
@@ -305,7 +320,7 @@ Open a group to check a specific decision. Each number links to the approved exa
 
 | Scenario                                             | Operation      | What to check                                                                                                                                                                                     |
 | ---------------------------------------------------- | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [34 · Place order](user-stories.md#case-34)          | Review → Apply | Show the exact order and £0 expected personal cost. After confirmation, submit a £15 bowl with £18 of employer credit. Stop with £14 or unknown credit. Report any personal charge or amount due. |
+| [34 · Place order](user-stories.md#case-34)          | Review → Apply | Show the exact lunch, £15 total, and £3 of £18 remaining. Submit only after confirmation. Stop with £14, unknown coverage, or a payment request. Report any personal charge or amount due.        |
 | [35 · Several dates](user-stories.md#case-35)        | Review         | Include only ready new orders. Omit dates without drafts. Hide the order action when none qualify.                                                                                                |
 | [36 · Price changes](user-stories.md#case-36)        | Apply → Review | Even a £1 price drop needs approval. Look for another lunch if credit no longer covers the original.                                                                                              |
 | [37 · Review changes](user-stories.md#case-37)       | Apply → Review | Changes to requirements, vendor, delivery, food, or quantities need review. Menu order alone doesn’t. Unaffected confirmed dates can proceed.                                                     |
@@ -360,7 +375,7 @@ Open a group to check a specific decision. Each number links to the approved exa
 | Scenario                                       | Operation      | What to check                                                                                                                                                                     |
 | ---------------------------------------------- | -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | [58 · Profile editor](user-stories.md#case-58) | Check          | Edit several selections privately without saving. Clarify “nuts” and report unavailable settings. No menu is required.                                                            |
-| [59 · Exact profile](user-stories.md#case-59)  | Review → Apply | Show both lists before and after. Discard sends nothing. Online changes require a fresh review unless Feedr already has the requested settings.                                   |
+| [59 · Exact profile](user-stories.md#case-59)  | Review → Apply | Check both lists. Show changes to each affected list. Discard sends nothing. Review online changes unless Feedr already has the requested settings.                               |
 | [60 · Partial save](user-stories.md#case-60)   | Apply → Check  | Read both lists after saving. Report an unchanged Halal flag separately from a saved Sesame flag. Never retry a save automatically.                                               |
 | [61 · Add or remove](user-stories.md#case-61)  | Check → Plan   | Check all three drafts in both directions. Halal changes three. Milk alone changes none. Keep compatible picks. With Halal and repeated sides, choose salad and 2 × Peas for £15. |
 | [62 · Every option](user-stories.md#case-62)   | Plan           | Reject Greens with missing allergen data when checking Sesame. Offer **Any vendor** if Park Deli has no suitable main. Removing Kosher restores eligible dates.                   |

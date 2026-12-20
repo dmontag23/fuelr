@@ -1,6 +1,6 @@
 # fuelr architecture
 
-**Approved 17 December 2026** · Updated 18 December 2026 · [User stories and review scenarios](user-stories.md#review-index)
+**Approved 17 December 2026** · Updated 19 December 2026 · [User stories and review scenarios](user-stories.md#review-index)
 
 **Each company runs one always-on service and one database.** UnlikelyAI and Sierra use the same code in [separate installations](technology-stack.md#ownership). Each has its own Slack app, Feedr sessions, and data.
 
@@ -24,7 +24,7 @@ flowchart LR
     feedr["Feedr"] <--> app
     app <--> terminal
     app --> alerts
-    app <--> slack["Slack DMs"]
+    app <--> slack["Slack app<br/>Home and Messages"]
 ```
 
 **The daily timer runs inside the shared service.** It uses your chosen start time in the delivery office’s time zone. If you choose [09:00 London time](user-stories.md#case-08), fuelr starts then even if you’re in New York with your laptop off.
@@ -64,7 +64,7 @@ Before sending, fuelr rechecks Feedr. A single database transaction marks the ch
 
 <a id="repeat-portions"></a>
 
-**Save in fuelr** stores your tastes, nutrition goals, [repeat settings](user-stories.md#case-56), and exceptions for individual dates in the shared database. Slack, the terminal, and the timer all use the same settings.
+The shared database stores your tastes, nutrition goals, [repeat settings](user-stories.md#case-56), and exceptions for individual dates. Slack, the terminal, and the timer all use the same settings.
 
 Suppose you allow repeated sides in Slack, then switch them off for Monday in the terminal. The service revisits Monday’s draft. If it [changes the quantities](user-stories.md#case-57), both interfaces show the new draft and require a fresh review. Other dates, your Feedr profile, and placed orders stay as they were.
 
@@ -88,7 +88,7 @@ The [technology stack](technology-stack.md#choices) is agreed. We still need to 
 
 | Scenarios | What the service needs to remember between requests |
 | --- | --- |
-| [01–06 · Accounts and privacy](user-stories.md#review-start) | Which account each interface is using, which editor is open, and which reviews expire on account changes. |
+| [01–06 · Accounts and privacy](user-stories.md#review-start) | Which account each interface uses, which lunch an editor or [Slack thread](data-model.md#slack-threads) refers to, and which reviews expire on account changes. |
 | [07–09 · Planning and alerts](user-stories.md#review-week) | Office days, exceptions, preparation time, office time zone, enabled destinations, and which updates were read or delivered. Disconnecting stops the schedule and clears pending alerts. |
 | [10–11 · Missing information](user-stories.md#review-missing) | When each date and vendor was last checked. Old information can be shown with its timestamp but can’t authorise an order or cancellation. |
 | [12–16 · Choosing lunch](user-stories.md#review-picks) | The goal, allowed quantities, choices, and reason for the current draft, including whether you opted into a snack or asked to use spare credit. |
