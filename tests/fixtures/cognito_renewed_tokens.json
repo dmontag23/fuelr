@@ -1,8 +1,0 @@
-{
-  "AuthenticationResult": {
-    "AccessToken": "access-token-renewed",
-    "ExpiresIn": 18000,
-    "IdToken": "id-token-renewed",
-    "TokenType": "Bearer"
-  }
-}

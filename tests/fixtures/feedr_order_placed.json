@@ -1,9 +1,0 @@
-{
-  "data": {
-    "ccOrderProgress": {
-      "continuationUri": "/order/confirmation/cc?transactionId=12345a678b9",
-      "detail": "Order placed, transactionId: 12345a678b9",
-      "status": "success"
-    }
-  }
-}
