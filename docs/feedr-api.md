@@ -8,11 +8,11 @@ fuelr uses the sign-in calls, seven queries, and four mutations. Until step 8, f
 
 Feedr signs users in through an Amazon Cognito user pool.
 
-| | |
-|---|---|
-| Endpoint | `POST https://cognito-idp.eu-west-1.amazonaws.com/` |
-| Client id | `5kva6s5oi7lma6342v6o9ql9il`. It is public and has no secret |
-| Headers | `Content-Type: application/x-amz-json-1.1` and `X-Amz-Target: AWSCognitoIdentityProviderService.<operation>` |
+|           |                                                                                                              |
+| --------- | ------------------------------------------------------------------------------------------------------------ |
+| Endpoint  | `POST https://cognito-idp.eu-west-1.amazonaws.com/`                                                          |
+| Client id | `5kva6s5oi7lma6342v6o9ql9il`. It is public and has no secret                                                 |
+| Headers   | `Content-Type: application/x-amz-json-1.1` and `X-Amz-Target: AWSCognitoIdentityProviderService.<operation>` |
 
 Operations:
 
@@ -33,11 +33,11 @@ Read on 14 December 2026 from the web app's own JavaScript in the recordings, an
 
 ## The GraphQL API
 
-| | |
-|---|---|
-| Endpoint | `POST https://feedr.co/api/graphql` |
+|                |                                                                                                        |
+| -------------- | ------------------------------------------------------------------------------------------------------ |
+| Endpoint       | `POST https://feedr.co/api/graphql`                                                                    |
 | Authentication | Two cookies: `cognitoIdTokenProd` with the ID token and `cognitoAccessTokenProd` with the access token |
-| Body | `{"operationName", "query", "variables"}` |
+| Body           | `{"operationName", "query", "variables"}`                                                              |
 
 The web app also sends an empty `authorization: Bearer` header, `x-api-key: undefined`, and `apollographql-client-name: fusion`. fuelr sends none of them.
 
@@ -47,19 +47,19 @@ Feedr's site sits behind Cloudflare.
 
 fuelr writes smaller queries than the web app, and asks only for the fields that fuelr needs. On 15 December 2026 the maintainer decided that fuelr can use Feedr's API in any way that works, across all of fuelr, and uses a simpler way than the web app's wherever there is one. Until then each query asked only for fields that the web app asks for in the same place, with the arguments that the web app sends. The web app's queries and responses, recorded below, show which fields exist. From step 11, `ItemDetails` gives the vendors and items different aliases so that one request can ask for several items. Until step 8, `Menu` used the web app's own three aliases `mains`, `sides`, and `drinks`, because one request can ask for `menuItems` with three different filters only under three names.
 
-| fuelr's query | Cut down from the web app's | Variables |
-|---|---|---|
-| `Me` | `getMe` | none |
-| `LunchDays` | `canteenUserData` | none |
-| `Menu` | `CanteenMenuBody_CurrentMenuItemsQueryV2` and `getMyMenu` | `$meal: Meal!`, `$date: DateTime!`, and `$filters: CCMenuItemFilters!` |
-| `ItemDetails` | `CanteenMenuItemModal_ItemDataQuery` | One `ID!` variable for each vendor and each item |
-| `OptionGroups` | `CanteenMenuItemModal_ItemDataQuery` | `$vendorId: ID!` and `$itemId: ID!` |
-| `PlaceOrder` | `UsePlaceCanteenOrder_InitiateOrderMutation` | `$input: InitiateCCOrderInput!` |
-| `OrderProgress` | `UsePlaceCanteenOrder_ProgressQuery` | `$progressId: String!` |
-| `OrderConfirmation` | `ccOrderByTransaction` | `$transactionId: String!` |
-| `CancelOrderItem` | `CancelCCOrderItem` | `$id: Int!` |
-| `UpdateUserAllergens` | `UpdateUserAllergens` | `$id: ID!`, `$input: UpdateUserAllergensInput!` |
-| `UpdateUserDietaryPreferences` | `UpdateUserDietaryPreferences` | `$id: ID!`, `$input: UpdateUserDietaryPreferencesInput!` |
+| fuelr's query                  | Cut down from the web app's                               | Variables                                                              |
+| ------------------------------ | --------------------------------------------------------- | ---------------------------------------------------------------------- |
+| `Me`                           | `getMe`                                                   | none                                                                   |
+| `LunchDays`                    | `canteenUserData`                                         | none                                                                   |
+| `Menu`                         | `CanteenMenuBody_CurrentMenuItemsQueryV2` and `getMyMenu` | `$meal: Meal!`, `$date: DateTime!`, and `$filters: CCMenuItemFilters!` |
+| `ItemDetails`                  | `CanteenMenuItemModal_ItemDataQuery`                      | One `ID!` variable for each vendor and each item                       |
+| `OptionGroups`                 | `CanteenMenuItemModal_ItemDataQuery`                      | `$vendorId: ID!` and `$itemId: ID!`                                    |
+| `PlaceOrder`                   | `UsePlaceCanteenOrder_InitiateOrderMutation`              | `$input: InitiateCCOrderInput!`                                        |
+| `OrderProgress`                | `UsePlaceCanteenOrder_ProgressQuery`                      | `$progressId: String!`                                                 |
+| `OrderConfirmation`            | `ccOrderByTransaction`                                    | `$transactionId: String!`                                              |
+| `CancelOrderItem`              | `CancelCCOrderItem`                                       | `$id: Int!`                                                            |
+| `UpdateUserAllergens`          | `UpdateUserAllergens`                                     | `$id: ID!`, `$input: UpdateUserAllergensInput!`                        |
+| `UpdateUserDietaryPreferences` | `UpdateUserDietaryPreferences`                            | `$id: ID!`, `$input: UpdateUserDietaryPreferencesInput!`               |
 
 The values that fuelr sends are the web app's recorded values, except `filters`:
 
@@ -174,13 +174,11 @@ The menu list has no calories or macros.
    Several items go in one call. `options` is an empty list when an item has none.
 
    What the web app's code shows about quantities, read on 14 December 2026:
-
    - The web app's basket holds lines, each with an item, its option choices, and a `qty`. The order request has one item for each line, with `quantity` set to the line's `qty` and each option choice with the quantity 1. Two of an item with option choices are therefore one order item with the quantity 2.
    - Before the web app adds a line, it adds up the `qty` of every line with the same `liveMenuItem._id`, and refuses to add the line when the total would be more than the smaller of `liveVariation.orderLimit` and `quantityRemaining`.
    - The admin dashboard's dialog for adding an order for another user sends the item's quantity and each option choice with the quantity 1 in the same way.
 
    Where the web app keeps the basket, read on 15 December 2026:
-
    - The basket, which the page calls the cart, is state of the canteen page in the browser, held in a React state hook. Adding, changing, or removing a line sends no request, and a reload of the page empties the basket. The page also empties the basket when the user changes the day or the meal. Only checkout sends the lines, in the order request. None of the three recordings has a request about the basket.
    - Feedr therefore knows no line of a basket, and `orderedItems` lists only items of placed orders. On 15 December 2026 the maintainer put a Cherry Coke Can in the basket for Tuesday 29 December without checking out, and `fuelr propose` did not see it.
 2. `UsePlaceCanteenOrder_ProgressQuery` polls `ccOrderProgress(progressId) { status, detail, continuationUri, initiationId }`. `status` was `in progress`, then `success`. On success the transaction id appears inside `detail` and `continuationUri`. It is not a field of its own.
@@ -391,6 +389,7 @@ On 14 December 2026, fuelr's code of step 5 for judging sides was run against th
 - Every field that fuelr's `Menu` query asks for under `liveMenuItem`, `shortDescription` included, is a field that the web app's recorded query asks for in the same place.
 
 On 15 December 2026, fuelr's `Menu` code of step 7 read the recorded menus. The menu read after the recorded two-item order had both items in `orderedItems`, each with `qty` 1 and the `liveMenuItem._id` that the order sent as `coreId`. The recorded menus have no `amountSubsidised` or `options` under `orderedItems`, because the web app does not ask for them there, so the run gave `amountSubsidised` the price of each item's menu entry, and `options` no choices, as the two items had none. The £1.55 of credit that the menu gave, plus the £16.45 that the two items used, made the day's full credit of £18.00, which is the credit that `ask` and `approve` use for a change to that day.
+
 - Each day had 15 sides, and fuelr sent one request for each day. The input was 1,322 characters on Monday 14 December and 1,608 characters on Wednesday 16 December, and the instructions were 838 characters.
 - A second run over the same menus sent no request, and the database held 30 judgements.
 

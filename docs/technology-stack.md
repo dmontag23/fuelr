@@ -26,15 +26,15 @@ Hosting everyone together saves one deployment. It also makes one operator respo
 
 ## Which tools will we use?
 
-| What fuelr needs                      | Decision                                                      | Why                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| ------------------------------------- | ------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Slack, sign-in page, and terminal API | TypeScript, [Node.js 26 LTS], and Slack Bolt                  | Bolt’s [Express receiver] can serve all three in one process.                                                                                                                                                                                                                                                                                                                                                                        |
-| Terminal and desktop                  | A small TypeScript client                                     | The service plans lunch. A local helper delivers [desktop alerts](user-stories.md#case-09) with the terminal closed.                                                                                                                                                                                                                                                                                                                 |
-| Feedr requests                        | Node’s [fetch] and [Zod]                                      | Validate incoming data. A missing price must never become £0.                                                                                                                                                                                                                                                                                                                                                                        |
-| Reviews and pending changes           | Managed PostgreSQL with [Kysely] for queries and [migrations] | A short [transaction] lets only one confirmation mark a change as pending.                                                                                                                                                                                                                                                                                                                                                           |
-| Daily preparation                     | One timer inside the service                                  | Use Node’s [Temporal date and time API][Temporal] with the office’s time zone, such as `Europe/London`. Record due work in PostgreSQL so it survives restarts.                                                                                                                                                                                                                                                                       |
-| Messages and nutrition estimates      | An optional language service                                  | fuelr checks the model’s suggestions. [Menus and buttons](user-stories.md#case-06) work without it.                                                                                                                                                                                                                                                                                                                                  |
-| Deployment                            | One [container image]                                         | Each team supplies its own configuration. The shared code needs no company-specific packages.                                                                                                                                                                                                                                                                                                                                        |
+| What fuelr needs                      | Decision                                                      | Why                                                                                                                                                            |
+| ------------------------------------- | ------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Slack, sign-in page, and terminal API | TypeScript, [Node.js 26 LTS], and Slack Bolt                  | Bolt’s [Express receiver] can serve all three in one process.                                                                                                  |
+| Terminal and desktop                  | A small TypeScript client                                     | The service plans lunch. A local helper delivers [desktop alerts](user-stories.md#case-09) with the terminal closed.                                           |
+| Feedr requests                        | Node’s [fetch] and [Zod]                                      | Validate incoming data. A missing price must never become £0.                                                                                                  |
+| Reviews and pending changes           | Managed PostgreSQL with [Kysely] for queries and [migrations] | A short [transaction] lets only one confirmation mark a change as pending.                                                                                     |
+| Daily preparation                     | One timer inside the service                                  | Use Node’s [Temporal date and time API][Temporal] with the office’s time zone, such as `Europe/London`. Record due work in PostgreSQL so it survives restarts. |
+| Messages and nutrition estimates      | An optional language service                                  | fuelr checks the model’s suggestions. [Menus and buttons](user-stories.md#case-06) work without it.                                                            |
+| Deployment                            | One [container image]                                         | Each team supplies its own configuration. The shared code needs no company-specific packages.                                                                  |
 
 **Why TypeScript?** The service and terminal can share definitions of a draft and a review. Bolt already provides the HTTP routes we need. Python with FastAPI and [Bolt for Python] is a close alternative if the long-term maintainers prefer it.
 
@@ -52,10 +52,10 @@ Hosting everyone together saves one deployment. It also makes one operator respo
 
 In the [New York example](user-stories.md#case-09), fuelr sends the summary at 09:02 in London. That’s 04:02 in New York. You can silence the alert while you sleep.
 
-| Where | What to set |
-| --- | --- |
+| Where | What to set                                                                                                                                                                                                                       |
+| ----- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Slack | In **Preferences**, set your [notification schedule][Slack quiet hours] to start at 09:00 under **Working hours**. Under **Language & region**, turn on [Set time zone automatically][Slack time zone] so those hours follow you. |
-| Mac | If you also use computer notifications, use [Focus][Mac Focus] to silence them overnight. |
+| Mac   | If you also use computer notifications, use [Focus][Mac Focus] to silence them overnight.                                                                                                                                         |
 
 Quiet hours can silence other notifications too. Without them, the alert could wake you at 04:02. With them, you can open the message when you wake up. Neither setting guarantees a fresh alert at 09:00.
 
@@ -95,11 +95,11 @@ Start with the [example menu](user-stories.md#review-example), a simulated Feedr
 
 After you confirm the [£15 Chicken bowl](user-stories.md#case-34), fuelr rechecks the price and remaining allowance. Assume the rest of your review still matches.
 
-| What Feedr shows | What fuelr does |
-| --- | --- |
-| £18 of employer credit | Submit the £15 order once. Expect £3 left and £0 personal cost. |
-| £14 of employer credit | Stop and show the £1 shortfall. Offer **Open Feedr**. |
-| Price or credit unavailable, or payment requested | Stop. Keep the draft available for review. |
+| What Feedr shows                                  | What fuelr does                                                 |
+| ------------------------------------------------- | --------------------------------------------------------------- |
+| £18 of employer credit                            | Submit the £15 order once. Expect £3 left and £0 personal cost. |
+| £14 of employer credit                            | Stop and show the £1 shortfall. Offer **Open Feedr**.           |
+| Price or credit unavailable, or payment requested | Stop. Keep the draft available for review.                      |
 
 For a [replacement](user-stories.md#case-42), check expected credit before cancelling anything, then check the actual credit again before ordering.
 

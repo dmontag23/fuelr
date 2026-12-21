@@ -43,11 +43,11 @@ Opening **Lunch plan** runs the same planner as the daily check. It compares [wh
 
 **Why save the review separately from the draft?** Suppose you review Monday’s £15 bowl in Slack, then add Water for £1 in the terminal.
 
-| What you need to know | Where fuelr looks | Answer |
-| --- | --- | --- |
-| What did I review in Slack? | The saved review | Bowl, £15 |
-| What’s in my draft now? | The shared lunch plan | Bowl and Water, £16 |
-| What have I ordered? | Feedr | Nothing yet |
+| What you need to know       | Where fuelr looks     | Answer              |
+| --------------------------- | --------------------- | ------------------- |
+| What did I review in Slack? | The saved review      | Bowl, £15           |
+| What’s in my draft now?     | The shared lunch plan | Bowl and Water, £16 |
+| What have I ordered?        | Feedr                 | Nothing yet         |
 
 The old button opens a [new £16 review](user-stories.md#case-38). Nothing gets ordered. Even when the draft matches, fuelr rechecks Feedr for changes such as a [new price](user-stories.md#case-36) or an [order you placed online](user-stories.md#case-40). Before sending the order, the service checks that [employer credit covers the full price](technology-stack.md#checkout).
 
@@ -86,20 +86,20 @@ The [technology stack](technology-stack.md#choices) is agreed. We still need to 
 <details>
 <summary>Check the design against all 64 scenarios</summary>
 
-| Scenarios | What the service needs to remember between requests |
-| --- | --- |
-| [01–06 · Accounts and privacy](user-stories.md#review-start) | Which account each interface uses, which lunch an editor or [Slack thread](data-model.md#slack-threads) refers to, and which reviews expire on account changes. |
-| [07–09 · Planning and alerts](user-stories.md#review-week) | Office days, exceptions, preparation time, office time zone, enabled destinations, and which updates were read or delivered. Disconnecting stops the schedule and clears pending alerts. |
-| [10–11 · Missing information](user-stories.md#review-missing) | When each date and vendor was last checked. Old information can be shown with its timestamp but can’t authorise an order or cancellation. |
-| [12–16 · Choosing lunch](user-stories.md#review-picks) | The goal, allowed quantities, choices, and reason for the current draft, including whether you opted into a snack or asked to use spare credit. |
-| [17–21 · Menus and nutrition](user-stories.md#review-menu) | Figures per serving, which options they include, and which values came from Feedr, were estimated, or are missing. |
-| [22–33 · Edits, replacements, and skips](user-stories.md#review-edit) | Your vendor, quantities, choices, strict rules, last edit for undo, skipped dates, and whether fuelr already offered a returning main. |
-| [34–38 · Placing orders](user-stories.md#review-order) | Who reviewed which dates, office, vendors, delivery windows, items, options, quantities, and prices. |
-| [39–45 · Changing orders](user-stories.md#review-change) | The items Feedr grouped together, what stays ordered, and the exact additions or cancellations you approved. |
-| [46–49 · Uncertain results](user-stories.md#review-problems) | Which steps were never sent, which need checking, and what Feedr accepted or refused for each item and date. |
-| [50–52 · Tastes](user-stories.md#review-tastes) | Whether to avoid a particular item, an ingredient, or a category, and which dates that applies to. |
-| [53–55 · Nutrition goals](user-stories.md#review-goals) | The target or direction for each goal, their order of priority, and any changes for a date. |
-| [56–57 · Repeat portions](user-stories.md#repeat-portions) | Which categories can repeat, any exceptions for the date, and the exact quantities in the draft and review. |
-| [58–64 · Feedr profile](user-stories.md#review-profile) | The changes under review, what Feedr verified, and which lunches still need checking. An unverified profile blocks new orders across all dates. |
+| Scenarios                                                             | What the service needs to remember between requests                                                                                                                                      |
+| --------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [01–06 · Accounts and privacy](user-stories.md#review-start)          | Which account each interface uses, which lunch an editor or [Slack thread](data-model.md#slack-threads) refers to, and which reviews expire on account changes.                          |
+| [07–09 · Planning and alerts](user-stories.md#review-week)            | Office days, exceptions, preparation time, office time zone, enabled destinations, and which updates were read or delivered. Disconnecting stops the schedule and clears pending alerts. |
+| [10–11 · Missing information](user-stories.md#review-missing)         | When each date and vendor was last checked. Old information can be shown with its timestamp but can’t authorise an order or cancellation.                                                |
+| [12–16 · Choosing lunch](user-stories.md#review-picks)                | The goal, allowed quantities, choices, and reason for the current draft, including whether you opted into a snack or asked to use spare credit.                                          |
+| [17–21 · Menus and nutrition](user-stories.md#review-menu)            | Figures per serving, which options they include, and which values came from Feedr, were estimated, or are missing.                                                                       |
+| [22–33 · Edits, replacements, and skips](user-stories.md#review-edit) | Your vendor, quantities, choices, strict rules, last edit for undo, skipped dates, and whether fuelr already offered a returning main.                                                   |
+| [34–38 · Placing orders](user-stories.md#review-order)                | Who reviewed which dates, office, vendors, delivery windows, items, options, quantities, and prices.                                                                                     |
+| [39–45 · Changing orders](user-stories.md#review-change)              | The items Feedr grouped together, what stays ordered, and the exact additions or cancellations you approved.                                                                             |
+| [46–49 · Uncertain results](user-stories.md#review-problems)          | Which steps were never sent, which need checking, and what Feedr accepted or refused for each item and date.                                                                             |
+| [50–52 · Tastes](user-stories.md#review-tastes)                       | Whether to avoid a particular item, an ingredient, or a category, and which dates that applies to.                                                                                       |
+| [53–55 · Nutrition goals](user-stories.md#review-goals)               | The target or direction for each goal, their order of priority, and any changes for a date.                                                                                              |
+| [56–57 · Repeat portions](user-stories.md#repeat-portions)            | Which categories can repeat, any exceptions for the date, and the exact quantities in the draft and review.                                                                              |
+| [58–64 · Feedr profile](user-stories.md#review-profile)               | The changes under review, what Feedr verified, and which lunches still need checking. An unverified profile blocks new orders across all dates.                                          |
 
 </details>
