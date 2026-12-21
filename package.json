@@ -1,0 +1,20 @@
+{
+	"name": "fuelr",
+	"private": true,
+	"type": "module",
+	"imports": {
+		"#src/*": "./src/*"
+	},
+	"scripts": {
+		"fix": "biome check --write .",
+		"typecheck": "tsc",
+		"test": "node --test \"test/**/*.test.ts\"",
+		"check": "biome ci . && npm run typecheck && npm test"
+	},
+	"devDependencies": {
+		"@biomejs/biome": "2.6.11",
+		"@slack/types": "3.6.0",
+		"@types/node": "26.6.12",
+		"typescript": "7.1.2"
+	}
+}

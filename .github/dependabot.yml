@@ -11,3 +11,9 @@ updates:
     # so that a release that turns out to be harmful can be withdrawn first.
     cooldown:
       default-days: 7
+  - package-ecosystem: "npm"
+    directory: "/"
+    schedule:
+      interval: "daily"
+    cooldown:
+      default-days: 7
