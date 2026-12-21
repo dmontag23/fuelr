@@ -4,6 +4,10 @@ Use the [approved user stories and review scenarios](docs/user-stories.md) as th
 
 Always design fuelr from first principles. Start with the user’s goal, the required behaviour, and the real constraints. Compare viable options against the same criteria and choose the simplest design that meets all the requirements. Revisit earlier decisions when requirements change, even if the best solution requires substantial rework. Explain the trade-offs behind consequential choices.
 
+Before coding, identify the outcome to verify. For each decision, ask where it belongs and which parts of fuelr need to know about it. Keep test setup, deployment settings, and display choices out of shared data models.
+
+Before asking for review, reread the whole change, including new files. What would break if you removed each new field, branch, or abstraction? Would the tests catch a realistic failure and still pass if the implementation changed but the behaviour stayed the same? Simplify the code and fix gaps you find before handing it back.
+
 [CLAUDE.md](CLAUDE.md) describes the local workflow and engineering conventions. The maintainer keeps these guides and `docs/` on this Mac, outside version control.
 
 Use the Oxford comma in replies, documentation, and other user-facing text.
