@@ -2,14 +2,24 @@
 	"name": "fuelr",
 	"private": true,
 	"type": "module",
+	"devEngines": {
+		"runtime": {
+			"name": "node",
+			"version": ">=26"
+		}
+	},
 	"imports": {
 		"#src/*": "./src/*"
 	},
 	"scripts": {
+		"start": "node --env-file-if-exists=.env src/server.ts",
 		"fix": "biome check --write .",
 		"typecheck": "tsc",
 		"test": "node --test \"test/**/*.test.ts\"",
 		"check": "biome ci . && npm run typecheck && npm test"
+	},
+	"dependencies": {
+		"@slack/bolt": "5.2.1"
 	},
 	"devDependencies": {
 		"@biomejs/biome": "2.6.11",
