@@ -1,5 +1,4 @@
 import { createSlackApp } from "#src/slack/app.ts";
-import { homeView } from "#src/slack/home.ts";
 import { samplePlan } from "./sample-plan.ts";
 
 export interface ServerEnvironment {
@@ -23,7 +22,8 @@ export function createService(env: RawServerEnvironment) {
 	return createSlackApp({
 		botToken,
 		signingSecret,
-		getHomeViewForUser: async () => homeView(samplePlan(), mode),
+		mode,
+		getLunchPlanForUser: async () => samplePlan(),
 	});
 }
 

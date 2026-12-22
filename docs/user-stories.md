@@ -674,7 +674,7 @@ Choose **Edit draft** to change the lunch. [Saving](#case-02) brings you straigh
 
 If fuelr can’t confirm that your credit covers lunch, it stops before ordering and tells you why.
 
-- **Only £14 left.** “You’re £1 short.”
+- **Only £14 left.** Under **£15 total**, you see “£1 over your £14 lunch credit”.
 - **Price or credit unavailable.** fuelr names the missing figure. For example, “I couldn’t check your remaining credit.”
 - **Feedr asks for payment.** “Feedr is asking you to pay. I haven’t placed the order.”
 

@@ -1,24 +1,34 @@
 import {
 	App,
 	AuthorizationError,
-	type BlockAction,
+	type BlockButtonAction,
 	ExpressReceiver,
 	LogLevel,
 	webApi,
 } from "@slack/bolt";
-import type { HomeView } from "@slack/types";
-import { homeHelp, homeHelpAction } from "./home.ts";
+import type { LunchPlan } from "#src/lunch-plan.ts";
+import type { PlanMode } from "./format.ts";
+import {
+	homeHelp,
+	homeHelpAction,
+	homeView,
+	refreshPlanAction,
+	reviewOrderAction,
+} from "./home.ts";
+import { orderReviewView } from "./order-review.ts";
 
 interface SlackOptions {
 	botToken: string;
 	signingSecret: string;
-	getHomeViewForUser: (userId: string) => Promise<HomeView>;
+	mode: PlanMode;
+	getLunchPlanForUser: (userId: string) => Promise<LunchPlan>;
 }
 
 export async function createSlackApp({
 	botToken,
 	signingSecret,
-	getHomeViewForUser,
+	mode,
+	getLunchPlanForUser,
 }: SlackOptions) {
 	// Identify the workspace once, without waiting for Slack's long retry cycle.
 	const client = new webApi.WebClient(botToken, {
@@ -52,18 +62,46 @@ export async function createSlackApp({
 		},
 	});
 
+	async function publishLunchPlan(client: webApi.WebClient, userId: string) {
+		const plan = await getLunchPlanForUser(userId);
+		await client.views.publish({
+			user_id: userId,
+			view: homeView(plan, mode, new Date()),
+		});
+	}
+
 	app.event("app_home_opened", async ({ event, client }) => {
 		if (event.tab !== "home") return;
-		await client.views.publish({
-			user_id: event.user,
-			view: await getHomeViewForUser(event.user),
-		});
+		await publishLunchPlan(client, event.user);
 	});
 
-	app.action<BlockAction>(homeHelpAction, async ({ ack, body, client }) => {
-		await ack();
-		await client.views.open({ trigger_id: body.trigger_id, view: homeHelp });
-	});
+	app.action<BlockButtonAction>(
+		refreshPlanAction,
+		async ({ ack, body, client }) => {
+			await ack();
+			await publishLunchPlan(client, body.user.id);
+		},
+	);
+
+	app.action<BlockButtonAction>(
+		reviewOrderAction,
+		async ({ ack, action, body, client }) => {
+			await ack();
+			const plan = await getLunchPlanForUser(body.user.id);
+			await client.views.open({
+				trigger_id: body.trigger_id,
+				view: orderReviewView(plan, action.value, mode),
+			});
+		},
+	);
+
+	app.action<BlockButtonAction>(
+		homeHelpAction,
+		async ({ ack, body, client }) => {
+			await ack();
+			await client.views.open({ trigger_id: body.trigger_id, view: homeHelp });
+		},
+	);
 
 	app.error(async (error) => {
 		// Let Bolt reject unauthorized requests before it acknowledges them.

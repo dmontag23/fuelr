@@ -6,11 +6,13 @@ import {
 	type EnvelopedEvent,
 	webApi,
 } from "@slack/bolt";
-import type { ActionsBlock, AppHomeOpenedEvent, HomeView } from "@slack/types";
+import type { AppHomeOpenedEvent, Button } from "@slack/types";
+import type { LunchPlan } from "#src/lunch-plan.ts";
 import { samplePlan } from "#src/sample-plan.ts";
 import { createService, type ServerEnvironment } from "#src/server.ts";
 import { createSlackApp } from "#src/slack/app.ts";
 import { homeView } from "#src/slack/home.ts";
+import { orderReviewView } from "#src/slack/order-review.ts";
 import manifest from "../slack-manifest.json" with { type: "json" };
 
 type SlackRequestPayload =
@@ -27,6 +29,8 @@ const testEnvironment = {
 	SLACK_BOT_TOKEN: "test-bot-token",
 } satisfies ServerEnvironment;
 
+const planLoadedAt = new Date("2026-12-18T09:00:00Z");
+
 const appHomeOpenedPayload = {
 	type: "event_callback",
 	team_id: "T1",
@@ -39,9 +43,47 @@ const appHomeOpenedPayload = {
 	},
 } satisfies SlackRequestPayload;
 
+function homeButton(view: ReturnType<typeof homeView>, label: string): Button {
+	const lunches = view.blocks
+		.filter((block) => block.type === "layout")
+		.flatMap((layout) => layout.rows)
+		.flatMap((row) => row.items)
+		.flatMap(({ block }) =>
+			block.type === "container" ? block.child_blocks : [],
+		);
+	const button = [...view.blocks, ...lunches]
+		.filter((block) => block.type === "actions")
+		.flatMap((block) => block.elements)
+		.find(
+			(element) => element.type === "button" && element.text.text === label,
+		);
+	assert(button?.type === "button", `Home needs a ${label} button`);
+	return button;
+}
+
+function buttonClick(button: Button, userId: string, triggerId: string) {
+	assert(button.action_id);
+	return {
+		type: "block_actions",
+		team: { id: "T1", domain: "test-workspace" },
+		user: { id: userId, username: "test-user" },
+		trigger_id: triggerId,
+		actions: [
+			{
+				type: "button",
+				action_id: button.action_id,
+				text: button.text,
+				value: button.value,
+				block_id: "home-actions",
+				action_ts: "1797843601.000001",
+			},
+		],
+	} satisfies SlackRequestPayload;
+}
+
 async function startTestServer(
 	testContext: TestContext,
-	getHomeViewForUser?: (userId: string) => Promise<HomeView>,
+	getLunchPlanForUser?: (userId: string) => Promise<LunchPlan>,
 ) {
 	const slackApiCalls: { method: string; args: Record<string, unknown> }[] = [];
 	testContext.mock.method(
@@ -57,11 +99,12 @@ async function startTestServer(
 		},
 	);
 
-	const app = getHomeViewForUser
+	const app = getLunchPlanForUser
 		? await createSlackApp({
 				botToken: testEnvironment.SLACK_BOT_TOKEN,
 				signingSecret: testEnvironment.SLACK_SIGNING_SECRET,
-				getHomeViewForUser,
+				mode: testEnvironment.FUELR_MODE,
+				getLunchPlanForUser,
 			})
 		: await createService(testEnvironment);
 	const server = await app.start({ host: "127.0.0.1", port: 0 });
@@ -172,11 +215,12 @@ test("Slack can verify the event URL with a signed challenge", async (testContex
 });
 
 test("Home publishes the sample plan to the visitor and Help opens a dialog", async (testContext) => {
+	testContext.mock.timers.enable({ apis: ["Date"], now: planLoadedAt });
 	const { postSignedRequest, slackApiCalls } =
 		await startTestServer(testContext);
 	const homeResponse = await postSignedRequest(appHomeOpenedPayload);
 	assert.equal(homeResponse.status, 200);
-	const expectedHomeView = homeView(samplePlan(), "sample");
+	const expectedHomeView = homeView(samplePlan(), "sample", planLoadedAt);
 	await testContext.waitFor(() =>
 		assert.deepEqual(slackApiCalls, [
 			{
@@ -186,33 +230,14 @@ test("Home publishes the sample plan to the visitor and Help opens a dialog", as
 		]),
 	);
 
-	const helpButton = expectedHomeView.blocks
-		.filter((block): block is ActionsBlock => block.type === "actions")
-		.flatMap((block) => block.elements)
-		.find(
-			(element) => element.type === "button" && element.text.text === "Help",
-		);
-	assert(helpButton?.type === "button");
-	const helpActionId = helpButton.action_id;
-	assert(helpActionId, "The Help button must have an action ID.");
-	const clickHelpButton = (teamId: string) =>
-		postSignedRequest({
-			type: "block_actions",
-			team: { id: teamId, domain: "test-workspace" },
-			user: { id: "U1", username: "test-user" },
-			trigger_id: "help-trigger",
-			actions: [
-				{
-					type: "button",
-					action_id: helpActionId,
-					text: helpButton.text,
-					block_id: "home-actions",
-					action_ts: "1797843601.000001",
-				},
-			],
-		});
-	assert.equal((await clickHelpButton("T2")).status, 401);
-	assert.equal((await clickHelpButton("T1")).status, 200);
+	const helpButton = homeButton(expectedHomeView, "Help");
+	const helpClick = buttonClick(helpButton, "U1", "help-trigger");
+	const otherWorkspaceClick = {
+		...helpClick,
+		team: { ...helpClick.team, id: "T2" },
+	};
+	assert.equal((await postSignedRequest(otherWorkspaceClick)).status, 401);
+	assert.equal((await postSignedRequest(helpClick)).status, 200);
 	await testContext.waitFor(() =>
 		assert.partialDeepStrictEqual(slackApiCalls[1], {
 			method: "views.open",
@@ -224,24 +249,110 @@ test("Home publishes the sample plan to the visitor and Help opens a dialog", as
 	);
 });
 
-test("Slack gets an acknowledgement while the visitor’s plan is still loading", async (testContext) => {
-	const pendingHomeView = Promise.withResolvers<HomeView>();
-	const getHomeViewForUser = testContext.mock.fn(
-		(_userId: string) => pendingHomeView.promise,
+test("Refresh loads the visitor’s latest plan in place, and the next Home visit checks again", async (testContext) => {
+	testContext.mock.timers.enable({ apis: ["Date"], now: planLoadedAt });
+	const plan = samplePlan();
+	let latestPlan: LunchPlan = {
+		...plan,
+		days: plan.days.filter((day) => day.status === "ordered"),
+	};
+	const getLunchPlanForUser = testContext.mock.fn(
+		async (_userId: string) => latestPlan,
 	);
 	const { postSignedRequest, slackApiCalls } = await startTestServer(
 		testContext,
-		getHomeViewForUser,
+		getLunchPlanForUser,
+	);
+	const refreshButton = homeButton(
+		homeView(plan, "sample", planLoadedAt),
+		"Refresh",
+	);
+	const click = buttonClick(refreshButton, "U1", "refresh-trigger");
+	assert.equal((await postSignedRequest(click)).status, 200);
+	await testContext.waitFor(() => assert.equal(slackApiCalls.length, 1));
+	assert.deepEqual(slackApiCalls[0], {
+		method: "views.publish",
+		args: { user_id: "U1", view: homeView(latestPlan, "sample", planLoadedAt) },
+	});
+
+	latestPlan = plan;
+	const nextVisit = new Date("2026-12-18T09:05:00Z");
+	testContext.mock.timers.setTime(nextVisit.getTime());
+	assert.equal((await postSignedRequest(appHomeOpenedPayload)).status, 200);
+	await testContext.waitFor(() => assert.equal(slackApiCalls.length, 2));
+	assert.deepEqual(slackApiCalls[1], {
+		method: "views.publish",
+		args: { user_id: "U1", view: homeView(plan, "sample", nextVisit) },
+	});
+	assert.deepEqual(
+		getLunchPlanForUser.mock.calls.map((call) => call.arguments),
+		[["U1"], ["U1"]],
+	);
+});
+
+test("Review order acknowledges the click and opens the visitor’s latest draft for the selected date", async (testContext) => {
+	const plan = samplePlan();
+	const reviewButton = homeButton(
+		homeView(plan, "sample", planLoadedAt),
+		"Review order",
+	);
+	const pendingPlan = Promise.withResolvers<LunchPlan>();
+	const getLunchPlanForUser = testContext.mock.fn(
+		(_userId: string) => pendingPlan.promise,
+	);
+	const { postSignedRequest, slackApiCalls } = await startTestServer(
+		testContext,
+		getLunchPlanForUser,
+	);
+	const click = buttonClick(reviewButton, "U2", "review-trigger");
+	assert.equal((await postSignedRequest(click)).status, 200);
+	assert.deepEqual(getLunchPlanForUser.mock.calls[0]?.arguments, ["U2"]);
+	assert.deepEqual(slackApiCalls, []);
+
+	const monday = plan.days[0];
+	assert(monday?.status === "draft");
+	const updatedPlan = {
+		...plan,
+		days: [
+			{ ...monday, date: Temporal.PlainDate.from("2026-12-24") },
+			{
+				...monday,
+				items: [
+					...monday.items,
+					{ name: "Water", quantity: 1, unitPricePence: 100 },
+				],
+			},
+		],
+	} satisfies LunchPlan;
+	pendingPlan.resolve(updatedPlan);
+	await testContext.waitFor(() => assert.equal(slackApiCalls.length, 1));
+	assert.deepEqual(slackApiCalls[0], {
+		method: "views.open",
+		args: {
+			trigger_id: "review-trigger",
+			view: orderReviewView(updatedPlan, "2026-12-21", "sample"),
+		},
+	});
+});
+
+test("Slack gets an acknowledgement while the visitor’s plan is still loading", async (testContext) => {
+	const pendingPlan = Promise.withResolvers<LunchPlan>();
+	const getLunchPlanForUser = testContext.mock.fn(
+		(_userId: string) => pendingPlan.promise,
+	);
+	const { postSignedRequest, slackApiCalls } = await startTestServer(
+		testContext,
+		getLunchPlanForUser,
 	);
 	const homeResponse = await postSignedRequest({
 		...appHomeOpenedPayload,
 		event: { ...appHomeOpenedPayload.event, user: "U2" },
 	});
 	assert.equal(homeResponse.status, 200);
-	assert.deepEqual(getHomeViewForUser.mock.calls[0]?.arguments, ["U2"]);
+	assert.deepEqual(getLunchPlanForUser.mock.calls[0]?.arguments, ["U2"]);
 	assert.equal(slackApiCalls.length, 0);
 
-	pendingHomeView.resolve(homeView(samplePlan(), "sample"));
+	pendingPlan.resolve(samplePlan());
 	await testContext.waitFor(() =>
 		assert.partialDeepStrictEqual(slackApiCalls[0], {
 			method: "views.publish",
@@ -251,12 +362,10 @@ test("Slack gets an acknowledgement while the visitor’s plan is still loading"
 });
 
 test("invalid signatures and other workspaces cannot load a plan", async (testContext) => {
-	const getHomeViewForUser = testContext.mock.fn(async () =>
-		homeView(samplePlan(), "sample"),
-	);
+	const getLunchPlanForUser = testContext.mock.fn(async () => samplePlan());
 	const { postSignedRequest, slackApiCalls } = await startTestServer(
 		testContext,
-		getHomeViewForUser,
+		getLunchPlanForUser,
 	);
 	const invalidSignatureResponse = await postSignedRequest(
 		appHomeOpenedPayload,
@@ -272,7 +381,7 @@ test("invalid signatures and other workspaces cannot load a plan", async (testCo
 		],
 	});
 	assert.equal(mismatchedWorkspaceResponse.status, 401);
-	assert.equal(getHomeViewForUser.mock.callCount(), 0);
+	assert.equal(getLunchPlanForUser.mock.callCount(), 0);
 	assert.deepEqual(slackApiCalls, []);
 });
 

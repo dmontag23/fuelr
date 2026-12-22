@@ -2,7 +2,7 @@
 	"display_information": {
 		"name": "fuelr",
 		"description": "Plan your office lunches on Feedr.",
-		"long_description": "Open Home to see your lunch plan for each office day. Check what fuelr suggests, what you’ve already ordered on Feedr, and which menus are yet to be released by Feedr. fuelr only places an order after you confirm it.",
+		"long_description": "Open the Home tab to see your lunch plan for each office day. Check what meals fuelr suggests, what you’ve already ordered on Feedr, and which menus are yet to be released by Feedr. fuelr only places an order after you confirm it.",
 		"background_color": "#10654d"
 	},
 	"features": {

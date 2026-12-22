@@ -1,41 +1,103 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import type { LunchDay } from "#src/lunch-plan.ts";
 import { samplePlan } from "#src/sample-plan.ts";
-import { homeView, type LunchPlan } from "#src/slack/home.ts";
+import { homeHelp, homeView } from "#src/slack/home.ts";
 
-test("Slack Home distinguishes a draft, a placed order, and an unpublished menu", () => {
-	const view = homeView(samplePlan(), "live");
+const planLoadedAt = new Date("2026-12-18T09:00:00Z");
 
-	assert.partialDeepStrictEqual(view, {
-		type: "home",
-		blocks: [
-			{ type: "header", text: { text: "Lunch plan" } },
-			{
-				type: "section",
-				text: {
-					text: "Mon 21 Dec · Draft order\nExample Kitchen · Chicken bowl with Rice and Extra chicken, £15",
-				},
-			},
-			{
-				type: "section",
-				text: {
-					text: "Tue 22 Dec · Ordered on Feedr\nExample Kitchen · Lentil salad, £11",
-				},
-			},
-			{
-				type: "section",
-				text: {
-					text: "Wed 23 Dec · Waiting for menu\nFeedr hasn’t published Wednesday’s menu yet.",
-				},
-			},
-		],
-	});
+test("Home groups each delivery date with its lunch and offers review only for drafts", () => {
+	const view = homeView(samplePlan(), "live", planLoadedAt);
+	assert.partialDeepStrictEqual(view.blocks, [
+		{ type: "header", level: 1, text: { text: "🍱 Lunch plan · 1 to review" } },
+	]);
+	const layout = view.blocks.find((block) => block.type === "layout");
+	assert(layout);
+	const cards = layout.rows.flatMap((row) =>
+		row.items.map((item) => item.block),
+	);
+	const reviewButton = {
+		type: "button",
+		text: { text: "Review order" },
+		value: "2026-12-21",
+	};
+	assert.partialDeepStrictEqual(cards, [
+		{
+			title: { text: "Mon 21 Dec" },
+			subtitle: { text: "📝 Draft order" },
+			child_blocks: [
+				{ text: { text: "Chicken bowl\nwith Rice and Extra chicken" } },
+				{ elements: [{ text: "Example Kitchen · £15" }] },
+				{ elements: [reviewButton] },
+			],
+		},
+		{
+			title: { text: "Tue 22 Dec" },
+			subtitle: { text: "✅ Ordered on Feedr" },
+			child_blocks: [
+				{ text: { text: "Lentil salad" } },
+				{ elements: [{ text: "Example Kitchen · £11" }] },
+			],
+		},
+		{
+			title: { text: "Wed 23 Dec" },
+			subtitle: { text: "⏳ Waiting for menu" },
+			child_blocks: [{ type: "context" }],
+		},
+	]);
+	assert.doesNotMatch(JSON.stringify(cards.slice(1)), /Review order/);
+	assert.partialDeepStrictEqual(layout.fallback, [
+		{
+			text: { text: "*Mon 21 Dec* · 📝 Draft order" },
+			accessory: reviewButton,
+		},
+		{ text: { text: "*Tue 22 Dec* · ✅ Ordered on Feedr" } },
+		{ text: { text: "*Wed 23 Dec* · ⏳ Waiting for menu" } },
+	]);
+});
+
+test("Home updates the time below Help without moving the buttons or divider", () => {
+	const plan = samplePlan();
+	const initial = homeView(plan, "sample", planLoadedAt).blocks;
+	const refreshed = homeView(
+		plan,
+		"sample",
+		new Date("2026-12-18T09:05:00Z"),
+	).blocks;
+
+	assert.partialDeepStrictEqual(initial.slice(-3), [
+		{ type: "divider" },
+		{
+			type: "actions",
+			elements: [{ text: { text: "Refresh" } }, { text: { text: "Help" } }],
+		},
+		{ type: "context" },
+	]);
+	assert.deepEqual(refreshed.slice(0, -1), initial.slice(0, -1));
+	for (const footer of [initial.at(-1), refreshed.at(-1)]) {
+		assert(footer?.type === "context");
+		const [timestamp] = footer.elements;
+		assert(timestamp?.type === "mrkdwn");
+		assert.match(timestamp.text, /^Refreshed at <!date\^\d+\^\{time\}/);
+	}
+	assert.notDeepEqual(refreshed.at(-1), initial.at(-1));
+});
+
+test("Help explains the same status names and emojis people see on Home", () => {
+	const home = homeView(samplePlan(), "sample", planLoadedAt);
+	const helpText = homeHelp.blocks.map((block) => block.text.text).join("\n");
+	const layout = home.blocks.find((block) => block.type === "layout");
+	assert(layout);
+	for (const { block } of layout.rows.flatMap((row) => row.items)) {
+		assert(block.type === "container" && block.subtitle);
+		assert(helpText.includes(block.subtitle.text), block.subtitle.text);
+	}
 });
 
 test("Sample mode labels the plan and leaves the lunches unchanged", () => {
 	const plan = samplePlan();
-	const sample = homeView(plan, "sample");
-	const live = homeView(plan, "live");
+	const sample = homeView(plan, "sample", planLoadedAt);
+	const live = homeView(plan, "live", planLoadedAt);
 
 	assert.partialDeepStrictEqual(sample.blocks, [
 		{ type: "context", elements: [{ text: "London office · Sample data" }] },
@@ -44,31 +106,57 @@ test("Sample mode labels the plan and leaves the lunches unchanged", () => {
 		{ type: "context", elements: [{ text: "London office" }] },
 	]);
 	assert.deepStrictEqual(
-		sample.blocks.filter((block) => block.type === "section"),
-		live.blocks.filter((block) => block.type === "section"),
+		sample.blocks.filter((block) => block.type === "layout"),
+		live.blocks.filter((block) => block.type === "layout"),
 	);
 });
 
-test("Home uses the supplied office date, items, and price", () => {
-	const plan: LunchPlan = {
-		office: "London office",
-		days: [
-			{
-				date: Temporal.PlainDate.from("2026-12-24"),
-				status: "draft",
-				vendor: "Example Kitchen",
-				items: [{ name: "Lentil salad" }, { name: "Chilli dip" }],
-				totalPence: 1150,
-			},
+test("Home keeps later dates visible when the first row is full", () => {
+	const plan = samplePlan();
+	const thursday = {
+		date: Temporal.PlainDate.from("2026-12-24"),
+		status: "ordered",
+		vendor: "Example Kitchen",
+		items: [
+			{ name: "Lentil salad", quantity: 1, unitPricePence: 1100 },
+			{ name: "Chilli dip", quantity: 1, unitPricePence: 50 },
 		],
-	};
+	} satisfies LunchDay;
+	const view = homeView(
+		{ ...plan, days: [...plan.days, thursday] },
+		"live",
+		planLoadedAt,
+	);
+	const rows = view.blocks
+		.filter((block) => block.type === "layout")
+		.flatMap((layout) => layout.rows);
+	assert.deepEqual(
+		rows.map((row) => row.items.length),
+		[3, 1],
+	);
+	assert.partialDeepStrictEqual(rows[1]?.items[0]?.block, {
+		title: { text: "Thu 24 Dec" },
+		child_blocks: [
+			{ text: { text: "Lentil salad\nChilli dip" } },
+			{ elements: [{ text: "Example Kitchen · £11.50" }] },
+		],
+	});
+});
 
-	assert.partialDeepStrictEqual(homeView(plan, "live").blocks, [
-		{
-			type: "section",
-			text: {
-				text: "Thu 24 Dec · Draft order\nExample Kitchen · Lentil salad and Chilli dip, £11.50",
-			},
-		},
-	]);
+test("Home counts drafts and celebrates only when every lunch is ordered", () => {
+	const plan = samplePlan();
+	const [monday, tuesday, wednesday] = plan.days;
+	assert(monday?.status === "draft" && tuesday && wednesday);
+	const thursday = { ...monday, date: Temporal.PlainDate.from("2026-12-24") };
+	function heading(days: LunchDay[]) {
+		const { blocks } = homeView({ ...plan, days }, "live", planLoadedAt);
+		return blocks.find((block) => block.type === "header")?.text.text;
+	}
+	assert.equal(
+		heading([monday, tuesday, wednesday, thursday]),
+		"🍱 Lunch plan · 2 to review",
+	);
+	assert.equal(heading([tuesday]), "🎉 Lunch plan · All ordered");
+	assert.equal(heading([tuesday, wednesday]), "🍱 Lunch plan");
+	assert.equal(heading([]), "🍱 Lunch plan");
 });

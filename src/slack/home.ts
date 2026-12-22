@@ -1,30 +1,34 @@
-import type { HomeView, KnownBlock, ModalView } from "@slack/types";
-
-type LunchDay = { date: Temporal.PlainDate } & (
-	| { status: "waiting-for-menu" }
-	| {
-			status: "draft" | "ordered";
-			vendor: string;
-			items: readonly { name: string; options?: readonly string[] }[];
-			totalPence: number;
-	  }
-);
-
-export interface LunchPlan {
-	office: string;
-	days: readonly LunchDay[];
-}
-
-const pounds = new Intl.NumberFormat("en-GB", {
-	style: "currency",
-	currency: "GBP",
-	trailingZeroDisplay: "stripIfInteger",
-});
-const list = new Intl.ListFormat("en");
+import type {
+	Button,
+	ContainerBlock,
+	ContextBlock,
+	HeaderBlock,
+	HomeView,
+	KnownBlock,
+	LayoutBlock,
+	ModalView,
+	SectionBlock,
+} from "@slack/types";
+import { type LunchDay, type LunchPlan, priceLunch } from "#src/lunch-plan.ts";
+import {
+	formatDeliveryDate,
+	formatItemDescription,
+	formatPrice,
+	type PlanMode,
+	planContext,
+} from "./format.ts";
 
 export const homeHelpAction = "home_help";
+export const refreshPlanAction = "refresh_plan";
+export const reviewOrderAction = "review_order";
 
-export const homeHelp: ModalView = {
+const statusLabels = {
+	draft: "📝 Draft order",
+	ordered: "✅ Ordered on Feedr",
+	"waiting-for-menu": "⏳ Waiting for menu",
+} satisfies Record<LunchDay["status"], string>;
+
+export const homeHelp = {
 	type: "modal",
 	title: { type: "plain_text", text: "Lunch plan help" },
 	close: { type: "plain_text", text: "Close" },
@@ -32,8 +36,8 @@ export const homeHelp: ModalView = {
 		{
 			type: "section",
 			text: {
-				type: "mrkdwn",
-				text: "fuelr helps you plan office lunches on Feedr. Each date is a delivery day. Reopen *Home* to refresh your plan.",
+				type: "plain_text",
+				text: "fuelr helps you plan lunches on Feedr. Each date shows when lunch will arrive at your office.",
 			},
 		},
 		{
@@ -41,53 +45,123 @@ export const homeHelp: ModalView = {
 			text: {
 				type: "mrkdwn",
 				text: [
-					"*Draft order* — A suggested lunch. Nothing has been ordered yet.",
-					"*Ordered on Feedr* — You already have an order for this day.",
-					"*Waiting for menu* — Feedr hasn’t published the menu for this day yet.",
+					`*${statusLabels.draft}*\nThis is a suggestion. You haven’t ordered it yet.`,
+					`*${statusLabels.ordered}*\nFeedr has confirmed your order for this date.`,
+					`*${statusLabels["waiting-for-menu"]}*\nFeedr hasn’t shared the menu for this date yet.`,
 				].join("\n\n"),
 			},
 		},
 	],
-};
+} satisfies ModalView;
 
-function describeDay(day: LunchDay): string {
-	const date = day.date.toLocaleString("en-GB", {
-		weekday: "short",
-		day: "numeric",
-		month: "short",
-	});
-
-	if (day.status === "waiting-for-menu") {
-		const weekday = day.date.toLocaleString("en-GB", { weekday: "long" });
-		return `${date} · Waiting for menu\nFeedr hasn’t published ${weekday}’s menu yet.`;
+function planHeading(days: readonly LunchDay[]) {
+	const drafts = days.filter((day) => day.status === "draft").length;
+	if (drafts) return `🍱 Lunch plan · ${drafts} to review`;
+	if (days.length && days.every((day) => day.status === "ordered")) {
+		return "🎉 Lunch plan · All ordered";
 	}
-
-	const status = day.status === "draft" ? "Draft order" : "Ordered on Feedr";
-	const items = day.items.map(({ name, options }) =>
-		options?.length ? `${name} with ${list.format(options)}` : name,
-	);
-	const total = pounds.format(day.totalPence / 100);
-	return `${date} · ${status}\n${day.vendor} · ${list.format(items)}, ${total}`;
+	return "🍱 Lunch plan";
 }
 
-export function homeView(plan: LunchPlan, mode: "sample" | "live"): HomeView {
-	const office =
-		mode === "sample" ? `${plan.office} · Sample data` : plan.office;
-	const blocks: KnownBlock[] = [
-		{ type: "header", text: { type: "plain_text", text: "Lunch plan" } },
-		{ type: "context", elements: [{ type: "plain_text", text: office }] },
+function lunchDetails(day: LunchDay): (SectionBlock | ContextBlock)[] {
+	if (day.status === "waiting-for-menu") {
+		return [
+			{
+				type: "context",
+				elements: [
+					{ type: "plain_text", text: "Feedr hasn’t posted the menu yet." },
+				],
+			},
+		];
+	}
+	const items = day.items.map(({ name, quantity, options }) => {
+		const item = quantity === 1 ? name : `${quantity} × ${name}`;
+		return formatItemDescription(item, options);
+	});
+	const { totalPence } = priceLunch(day.items);
+	return [
+		{
+			type: "section",
+			text: { type: "plain_text", text: items.join("\n") },
+		},
+		{
+			type: "context",
+			elements: [
+				{
+					type: "plain_text",
+					text: `${day.vendor} · ${formatPrice(totalPence)}`,
+				},
+			],
+		},
 	];
+}
 
-	for (const day of plan.days) {
-		blocks.push(
-			{ type: "divider" },
-			{ type: "section", text: { type: "plain_text", text: describeDay(day) } },
-		);
+function lunchRow(days: readonly LunchDay[]): LayoutBlock {
+	const cards: ContainerBlock[] = [];
+	const fallback: (SectionBlock | ContextBlock)[] = [];
+	for (const day of days) {
+		const date = formatDeliveryDate(day.date);
+		const status = statusLabels[day.status];
+		const details = lunchDetails(day);
+		const card: ContainerBlock = {
+			type: "container",
+			width: "full",
+			title: { type: "plain_text", text: date },
+			subtitle: { type: "plain_text", text: status, emoji: true },
+			child_blocks: [...details],
+		};
+		// Older Slack clients replace the whole row with its fallback blocks.
+		const heading: SectionBlock = {
+			type: "section",
+			text: { type: "mrkdwn", text: `*${date}* · ${status}` },
+		};
+		if (day.status === "draft") {
+			const reviewButton: Button = {
+				type: "button",
+				action_id: reviewOrderAction,
+				text: { type: "plain_text", text: "Review order" },
+				accessibility_label: `Review order for ${date}`,
+				value: day.date.toString(),
+				style: "primary",
+			};
+			card.child_blocks.push({ type: "actions", elements: [reviewButton] });
+			heading.accessory = reviewButton;
+		}
+		cards.push(card);
+		fallback.push(heading, ...details);
+	}
+	return {
+		type: "layout",
+		label: "Lunches by date",
+		rows: [{ items: cards.map((block) => ({ block })) }],
+		fallback,
+	};
+}
+
+export function homeView(plan: LunchPlan, mode: PlanMode, refreshedAt: Date) {
+	// TODO: Remove `& { level: 1 }` when @slack/types declares HeaderBlock.level.
+	// https://docs.slack.dev/tools/node-slack-sdk/reference/types/interfaces/HeaderBlock/
+	const heading = {
+		type: "header",
+		level: 1,
+		text: { type: "plain_text", text: planHeading(plan.days), emoji: true },
+	} satisfies HeaderBlock & { level: 1 };
+	const blocks: KnownBlock[] = [heading, planContext(plan.office, mode)];
+
+	// Slack fits up to three items per row and stacks them on mobile.
+	for (let index = 0; index < plan.days.length; index += 3) {
+		blocks.push(lunchRow(plan.days.slice(index, index + 3)));
 	}
 
+	blocks.push({ type: "divider" });
 	blocks.push({
 		type: "actions",
 		elements: [
+			{
+				type: "button",
+				action_id: refreshPlanAction,
+				text: { type: "plain_text", text: "Refresh" },
+			},
 			{
 				type: "button",
 				action_id: homeHelpAction,
@@ -96,5 +170,16 @@ export function homeView(plan: LunchPlan, mode: "sample" | "live"): HomeView {
 		],
 	});
 
-	return { type: "home", blocks };
+	const seconds = Math.floor(refreshedAt.getTime() / 1000);
+	blocks.push({
+		type: "context",
+		elements: [
+			{
+				type: "mrkdwn",
+				text: `Refreshed at <!date^${seconds}^{time}|${refreshedAt.toUTCString()}>`,
+			},
+		],
+	});
+
+	return { type: "home", blocks } satisfies HomeView;
 }
