@@ -1,5 +1,9 @@
 # Working on fuelr
 
+Develop directly on `main`. Leave changes unstaged for the maintainer to review, commit, and push. When editing a staged file, preserve the staged version.
+
+Make placeholders unmistakable in configuration and examples. Use a descriptive token such as `<PUBLIC_HTTPS_URL>` and explain what replaces it.
+
 Use the [approved user stories and review scenarios](docs/user-stories.md) as the source of truth for how fuelr should work in Slack and the terminal. Find the relevant examples in the [scenario index](docs/user-stories.md#review-index). The scenarios take precedence over earlier designs, review drafts, and existing behaviour when deciding what to build.
 
 Always design fuelr from first principles. Start with the user’s goal, the required behaviour, and the real constraints. Compare viable options against the same criteria and choose the simplest design that meets all the requirements. Revisit earlier decisions when requirements change, even if the best solution requires substantial rework. Explain the trade-offs behind consequential choices.

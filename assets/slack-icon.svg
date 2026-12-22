@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 40 40">
+  <title>fuelr</title>
+  <rect width="40" height="40" fill="#10654d"/>
+  <path d="M8 20h24c0 6-5 11-12 11S8 26 8 20Z" fill="#fbfbf0"/>
+  <path d="M20 18C20 11 23 8 30 8c-1 6-3 9-10 10Z" fill="#bcf392"/>
+  <path d="M18 18c-5 0-8-3-8-7 5 0 8 2 8 7Z" fill="#f5bc57"/>
+</svg>

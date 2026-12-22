@@ -36,9 +36,15 @@ Leave the tunnel running and copy the HTTPS address it prints.
 ### Register and install the Slack app
 
 1. Open [Your Apps](https://api.slack.com/apps), choose **Create New App → From a manifest**, and select the test workspace.
-2. Paste the contents of [`slack-manifest.json`](slack-manifest.json) into the JSON editor. In the pasted copy, replace both occurrences of `https://fuelr.example.com` with the public HTTPS address, without a trailing slash. Keep the `/slack/events` path on each URL.
+2. Paste [`slack-manifest.json`](slack-manifest.json) into Slack’s JSON editor. In the pasted copy, replace both `<PUBLIC_HTTPS_URL>` placeholders with the HTTPS address printed by your tunnel, without a trailing slash. Keep `/slack/events` on both URLs.
 3. Review the permissions and create the app. [Slack requires at least one permission to enable Home](https://docs.slack.dev/surfaces/app-home/). The manifest requests `chat:write`, which lets fuelr send messages as itself.
 4. Under **OAuth & Permissions**, choose **Install to Workspace → Allow**.
+
+### Set the Slack app’s appearance
+
+The [Slack manifest](https://docs.slack.dev/reference/app-manifest/#display) contains the descriptions and background colour for the app.
+
+Under **Basic Information → Display Information**, upload [`assets/slack-icon.png`](assets/slack-icon.png) as the app icon. To change the icon, edit [the SVG](assets/slack-icon.svg) and export a 1024 × 1024 PNG.
 
 ### Configure and start fuelr
 
@@ -46,8 +52,8 @@ Create `.env` in the repository root. Git ignores this file. Keep both credentia
 
 ```dotenv
 FUELR_MODE=sample
-SLACK_BOT_TOKEN=xoxb-replace-with-your-bot-token
-SLACK_SIGNING_SECRET=replace-with-your-signing-secret
+SLACK_BOT_TOKEN=<BOT_USER_OAUTH_TOKEN>
+SLACK_SIGNING_SECRET=<SIGNING_SECRET>
 ```
 
 Copy the **Bot User OAuth Token** from **OAuth & Permissions** and the **Signing Secret** from **Basic Information → App Credentials**. Replace the placeholders in `.env`, then start the service.
@@ -60,10 +66,6 @@ npm start
 
 Once fuelr is listening, return to **App Manifest** in the Slack app settings and [verify the event request URL](https://docs.slack.dev/reference/app-manifest/#settings). Retry if Slack attempted verification before the server started.
 
-In Slack, open **Apps → fuelr**.
-
-- **Home** shows **Sample data**, Monday’s draft, Tuesday’s order, and Wednesday’s unpublished menu.
-- **Help** opens a dialog explaining the lunch statuses.
-- **About** displays the app description.
+Open **Apps → fuelr** in Slack and check that the sample lunch plan loads.
 
 Stop the tunnel before stopping fuelr. If the public address changes, update the request URLs under **Event Subscriptions** and **Interactivity & Shortcuts**, then verify the event URL again. The app and credentials can be reused.

@@ -1,6 +1,6 @@
 # Ordering lunch with fuelr
 
-**Approved 17 December 2026** · Updated 20 December 2026 · Slack and the terminal
+**Approved 17 December 2026** · Updated 22 December 2026 · Slack and the terminal
 
 These three user stories and 64 review scenarios are the source of truth for how fuelr should work. If the current app or an earlier design differs, follow the behaviour described here.
 
@@ -129,7 +129,7 @@ After signing in, check your name, company, and office. The first time you conne
 
 You can use fuelr [without a nutrition goal](#case-13) or set one straight away.
 
-In Slack, **Home** shows your current **Lunch plan**. Use **Messages** for [private updates](#case-09) and [conversations about a lunch](#case-03). Menus, editors, and order reviews open in dialogs. **About** explains what fuelr does. The terminal opens the same plan.
+In Slack, **Home** shows your current **Lunch plan**. Choose **Home → Help** to learn what fuelr does and what each lunch status means. Use **Messages** for [private updates](#case-09) and [conversations about a lunch](#case-03). Menus, editors, and order reviews open in dialogs. The terminal opens the same plan.
 
 Suppose you set a 50 g protein goal and already ordered Tuesday’s salad on Feedr. Each date is the day lunch arrives.
 

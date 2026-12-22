@@ -1,7 +1,9 @@
 {
 	"display_information": {
 		"name": "fuelr",
-		"description": "Plan office lunches on Feedr. Open Home to see your draft lunches, placed orders, and upcoming menus."
+		"description": "Plan your office lunches on Feedr.",
+		"long_description": "Open Home to see your lunch plan for each office day. Check what fuelr suggests, what you’ve already ordered on Feedr, and which menus are yet to be released by Feedr. fuelr only places an order after you confirm it.",
+		"background_color": "#10654d"
 	},
 	"features": {
 		"app_home": {
@@ -19,12 +21,12 @@
 	},
 	"settings": {
 		"event_subscriptions": {
-			"request_url": "https://cape-pros-van-choir.trycloudflare.com/slack/events",
+			"request_url": "<PUBLIC_HTTPS_URL>/slack/events",
 			"bot_events": ["app_home_opened"]
 		},
 		"interactivity": {
 			"is_enabled": true,
-			"request_url": "https://cape-pros-van-choir.trycloudflare.com/slack/events"
+			"request_url": "<PUBLIC_HTTPS_URL>/slack/events"
 		}
 	}
 }

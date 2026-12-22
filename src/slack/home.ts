@@ -33,7 +33,7 @@ export const homeHelp: ModalView = {
 			type: "section",
 			text: {
 				type: "mrkdwn",
-				text: "Each date is a delivery day. Reopen *Home* to refresh your plan or visit *About* to learn what fuelr does.",
+				text: "fuelr helps you plan office lunches on Feedr. Each date is a delivery day. Reopen *Home* to refresh your plan.",
 			},
 		},
 		{

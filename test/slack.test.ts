@@ -78,7 +78,14 @@ async function startTestServer(
 		const endpoint = isInteraction
 			? manifest.settings.interactivity
 			: manifest.settings.event_subscriptions;
-		const requestPath = new URL(endpoint.request_url).pathname;
+		const requestUrl = new URL(
+			endpoint.request_url.replace("<PUBLIC_HTTPS_URL>", serverUrl),
+		);
+		assert.equal(
+			requestUrl.origin,
+			serverUrl,
+			"Use <PUBLIC_HTTPS_URL> in slack-manifest.json to keep test requests local.",
+		);
 		const payloadJson = JSON.stringify(payload);
 		const body = isInteraction
 			? new URLSearchParams({ payload: payloadJson }).toString()
@@ -87,7 +94,7 @@ async function startTestServer(
 		const signature = createHmac("sha256", signingSecret)
 			.update(`v0:${timestamp}:${body}`)
 			.digest("hex");
-		return fetch(new URL(requestPath, serverUrl), {
+		return fetch(requestUrl, {
 			method: "POST",
 			headers: {
 				"Content-Type": isInteraction
