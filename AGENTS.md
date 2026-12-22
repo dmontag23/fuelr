@@ -6,6 +6,10 @@ Always design fuelr from first principles. Start with the user’s goal, the req
 
 Before coding, identify the outcome to verify. For each decision, ask where it belongs and which parts of fuelr need to know about it. Keep test setup, deployment settings, and display choices out of shared data models.
 
+Prefer clarity over brevity when naming variables, functions, and callbacks, including in tests. Name what a value represents (`appHomeOpenedPayload`) or what a function does (`getHomeViewForUser`). Avoid trailing prepositions such as `For`, `With`, or `By`. Name the subject and expected behaviour in each test title.
+
+Check configuration, API payloads, and test fixtures against the types owned by the code or SDK that consumes them. Use `satisfies` for object literals when inference alone would let a mistake through. Validate external input at runtime. During review, ask whether a missing field, a misspelled key, or an invalid value would be caught, and avoid casts that hide these errors.
+
 Before asking for review, reread the whole change, including new files. What would break if you removed each new field, branch, or abstraction? Would the tests catch a realistic failure and still pass if the implementation changed but the behaviour stayed the same? Simplify the code and fix gaps you find before handing it back.
 
 [CLAUDE.md](CLAUDE.md) describes the local workflow and engineering conventions. The maintainer keeps these guides and `docs/` on this Mac, outside version control.

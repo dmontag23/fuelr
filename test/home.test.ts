@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { samplePlan } from "#src/sample-plan.ts";
 import { homeView, type LunchPlan } from "#src/slack/home.ts";
-import { samplePlan } from "./sample-plan.ts";
 
 test("Slack Home distinguishes a draft, a placed order, and an unpublished menu", () => {
 	const view = homeView(samplePlan(), "live");

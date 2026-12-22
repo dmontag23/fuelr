@@ -1,4 +1,4 @@
-import type { HomeView, KnownBlock } from "@slack/types";
+import type { HomeView, KnownBlock, ModalView } from "@slack/types";
 
 type LunchDay = { date: Temporal.PlainDate } & (
 	| { status: "waiting-for-menu" }
@@ -21,6 +21,34 @@ const pounds = new Intl.NumberFormat("en-GB", {
 	trailingZeroDisplay: "stripIfInteger",
 });
 const list = new Intl.ListFormat("en");
+
+export const homeHelpAction = "home_help";
+
+export const homeHelp: ModalView = {
+	type: "modal",
+	title: { type: "plain_text", text: "Lunch plan help" },
+	close: { type: "plain_text", text: "Close" },
+	blocks: [
+		{
+			type: "section",
+			text: {
+				type: "mrkdwn",
+				text: "Each date is a delivery day. Reopen *Home* to refresh your plan or visit *About* to learn what fuelr does.",
+			},
+		},
+		{
+			type: "section",
+			text: {
+				type: "mrkdwn",
+				text: [
+					"*Draft order* — A suggested lunch. Nothing has been ordered yet.",
+					"*Ordered on Feedr* — You already have an order for this day.",
+					"*Waiting for menu* — Feedr hasn’t published the menu for this day yet.",
+				].join("\n\n"),
+			},
+		},
+	],
+};
 
 function describeDay(day: LunchDay): string {
 	const date = day.date.toLocaleString("en-GB", {
@@ -56,6 +84,17 @@ export function homeView(plan: LunchPlan, mode: "sample" | "live"): HomeView {
 			{ type: "section", text: { type: "plain_text", text: describeDay(day) } },
 		);
 	}
+
+	blocks.push({
+		type: "actions",
+		elements: [
+			{
+				type: "button",
+				action_id: homeHelpAction,
+				text: { type: "plain_text", text: "Help" },
+			},
+		],
+	});
 
 	return { type: "home", blocks };
 }
