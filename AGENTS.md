@@ -4,7 +4,7 @@ Develop directly on `main`. Leave changes unstaged for the maintainer to review,
 
 Make placeholders unmistakable in configuration and examples. Use a descriptive token such as `<PUBLIC_HTTPS_URL>` and explain what replaces it.
 
-Use the [approved user stories and review scenarios](docs/user-stories.md) as the source of truth for how fuelr should work in Slack and the terminal. Find the relevant examples in the [scenario index](docs/user-stories.md#review-index). The scenarios take precedence over earlier designs, review drafts, and existing behaviour when deciding what to build.
+Use the [user stories and review scenarios](docs/user-stories.md) as the source of truth for how fuelr should work. Slack is the only user interface. The browser is for sign-in only. Find the relevant examples in the [scenario index](docs/user-stories.md#review-index). The scenarios take precedence over earlier designs, review drafts, and existing behaviour when deciding what to build.
 
 Always design fuelr from first principles. Start with the user’s goal, the required behaviour, and the real constraints. Compare viable options against the same criteria and choose the simplest design that meets all the requirements. Revisit earlier decisions when requirements change, even if the best solution requires substantial rework. Explain the trade-offs behind consequential choices.
 
@@ -16,7 +16,7 @@ Check configuration, API payloads, and test fixtures against the types owned by 
 
 Before asking for review, reread the whole change, including new files. What would break if you removed each new field, branch, or abstraction? Would the tests catch a realistic failure and still pass if the implementation changed but the behaviour stayed the same? Simplify the code and fix gaps you find before handing it back.
 
-[CLAUDE.md](CLAUDE.md) describes the local workflow and engineering conventions. The maintainer keeps these guides and `docs/` on this Mac, outside version control.
+Consult `CLAUDE.md` for local workflow and engineering conventions when present. The implementation plan is local to this checkout and stays outside version control.
 
 Use the Oxford comma in replies, documentation, and other user-facing text.
 

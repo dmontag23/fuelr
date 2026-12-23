@@ -1,6 +1,6 @@
 # fuelr
 
-fuelr is a TypeScript service for planning and ordering office lunches on Feedr. Slack and the terminal share one lunch plan per user. fuelr sends each order to Feedr only after the user confirms it.
+fuelr is a Slack app for planning and ordering office lunches on Feedr. It prepares drafts automatically and sends each order to Feedr only after the user confirms it.
 
 ## Local development
 

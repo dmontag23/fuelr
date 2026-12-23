@@ -1,6 +1,6 @@
 # Ordering lunch with fuelr
 
-**Approved 17 December 2026** · Updated 22 December 2026 · Slack and the terminal
+**Slack edition · 23 December 2026** · Based on the stories approved 17 December 2026
 
 These three user stories and 64 review scenarios are the source of truth for how fuelr should work. If the current app or an earlier design differs, follow the behaviour described here.
 
@@ -115,19 +115,21 @@ Figures are per serving. **~** marks a fuelr estimate. Other figures come from F
 
 <a id="review-start"></a>
 
-## Finding a lunch in Slack or the terminal
+## Finding a lunch in Slack
 
 <a id="case-01"></a>
 
 ### 01 · See your lunches after signing in
 
-The user opens **Apps → fuelr** in Slack or runs `fuelr` in the terminal, then chooses **Connect Feedr** to sign in through a browser. fuelr never asks for a password in Slack. If sign-in fails, fuelr explains why and offers **Try again**.
+In Slack, open **Apps → fuelr → Home** and choose **Connect Feedr**. Choose **Continue in browser** and enter the six-digit code shown privately in Home. The code confirms which Slack account to connect. Sign in to Feedr in the browser. Never put a password in a Slack message.
 
-After signing in, the user sees their name, company, and office. They can choose **Back to Slack** or return to the terminal to see their lunch plan.
+If the link expires or sign-in fails, fuelr explains what happened and offers **Try again**. On success, check the name, company, and office, then choose **Back to Slack**. Opening fuelr on a phone with the same Slack account takes you straight to the same plan.
 
-The user can start [without a nutrition goal](#case-13) or set one straight away.
+- **Home** shows the current lunch plan. It checks Feedr when you visit. **Refresh** checks again. **Help** explains the statuses.
+- **Messages** contains [private updates](#case-09) and [conversations about lunch](#case-03).
+- **Dialogs** open from buttons in Home or Messages. Browse a menu, preview an edit, or confirm an order there.
 
-In Slack, the user sees their current **Lunch plan** on the **Home** tab. **Help** appears beside **Refresh**. It explains what fuelr does and what each lunch status means. The **Messages** tab contains [private updates](#case-09) and [conversations about a lunch](#case-03). Menus, editors, and order reviews open in dialogs. The terminal opens the same plan.
+You can start [without a nutrition goal](#case-13) or set one straight away.
 
 Suppose the user set a 50 g protein goal and already ordered Tuesday’s salad on Feedr. Each date is the day lunch arrives.
 
@@ -137,15 +139,15 @@ Suppose the user set a 50 g protein goal and already ordered Tuesday’s salad o
 | Tue 22 Dec    | Ordered on Feedr | Example Kitchen · Lentil salad, £11                             | **View order**   |
 | Wed 23 Dec    | Waiting for menu | Feedr hasn’t published Wednesday’s menu yet.                    | **View details** |
 
-In **Settings**, the user can change their office days, goals, and alerts. **Help** lists the actions available on the current screen.
+In **Home → Settings**, change office days, goals, and [private lunch updates](#case-09).
 
 <a id="case-02"></a>
 
-### 02 · Change Monday’s base in Slack and see the change in the terminal
+### 02 · Preview a change before saving it
 
-On the **Home** tab in Slack, choose **Review order** for Mon 21 Dec, then **Edit draft**. Change the Chicken bowl’s base from Rice to Greens. The preview shows Greens. Open `fuelr` in the terminal and you’ll still see Rice.
+On a laptop, choose **Review order** for Mon 21 Dec in **Home**, then **Edit draft**. Change the Chicken bowl’s base from Rice to Greens. The preview shows Greens. Open **Home** on a phone. Monday’s saved draft still says Rice.
 
-Choose **Save draft order** in Slack. You’re back at [Monday’s review](#case-34). Both interfaces now show the Chicken bowl with Greens and Extra chicken, still £15. Nothing has been ordered.
+Choose **Save draft order** on the laptop. [Monday’s review](#case-34) now shows the Chicken bowl with Greens and Extra chicken, still £15. The saved lunch in Home has changed too. Nothing has been ordered.
 
 If you go back with unsaved changes, choose **Keep editing** or **Discard edits**. Discarding takes you back to where you started and leaves the saved lunch alone.
 
@@ -163,7 +165,7 @@ Each Slack thread follows your most recent lunch request. In **Messages**, ask �
 >
 > **fuelr** · Added Water to Mon 21 Dec. £16 · £2 left · **Undo last edit**
 
-The change appears in **Home** and the terminal immediately. Looking at Tuesday in **Home** leaves this thread on Monday. When you come back, fuelr uses Monday’s latest lunch.
+**Home** now shows Monday’s £16 draft. Looking at Tuesday in Home leaves this thread on Monday. When you return to the thread, fuelr uses Monday’s latest lunch.
 
 **What if you meant Tuesday?** Start again just after asking about Monday. You’ve [chosen only the Lentil salad](#case-24) for Tuesday’s draft.
 
@@ -177,7 +179,7 @@ The change appears in **Home** and the terminal immediately. Looking at Tuesday 
 
 Asking “What about Tuesday?” also switches this thread to Tuesday. If Feedr lists two Tuesdays, fuelr asks which one you mean. Your other threads and any [reviews](#case-34) you’ve already opened keep their original dates.
 
-**What if you’d already added Water to Monday?** Correcting the day leaves both drafts alone. fuelr says “Water is still in Monday’s draft” and offers **Undo Monday’s edit**. That button removes Water from Monday and keeps the thread on Tuesday. If you’ve since edited Monday in the terminal, the button can’t undo the newer edit.
+**What if you’d already added Water to Monday?** Correcting the day leaves both drafts alone. fuelr says “Water is still in Monday’s draft” and offers **Undo Monday’s edit**. That button removes Water from Monday and keeps the thread on Tuesday. If you’ve since saved a newer edit to Monday, the button can’t undo it.
 
 **What if you compare lunches?** Ask “Which has more protein, Monday or Tuesday?” Monday’s bowl has about 50 g and Tuesday’s salad has 40 g. Your question covered both days, so neither becomes the default.
 
@@ -195,8 +197,8 @@ Asking “What about Tuesday?” also switches this thread to Tuesday. If Feedr 
 
 **What if you type “Add Water” somewhere else?** Start again with the £15 draft.
 
-- **New Slack message or main terminal prompt.** fuelr asks “Which date?” even if you just viewed Monday. If you say “Monday” and Feedr lists two Mondays, fuelr asks “Mon 21 Dec or Mon 28 Dec?” Nothing changes until the date is clear. “Add Water to my draft for Mon 21 Dec” updates the draft immediately.
-- **Monday’s editor.** In Slack, choose **Type a change**, enter “Add Water”, and choose **Preview change**. In the terminal, type it in the editor. The preview shows £16. The shared draft stays at £15 until you choose **Save draft order**.
+- **New direct message.** fuelr asks “Which date?” even if you just viewed Monday. If you say “Monday” and Feedr lists two Mondays, fuelr asks “Mon 21 Dec or Mon 28 Dec?” Nothing changes until the date is clear. “Add Water to my draft for Mon 21 Dec” updates the draft immediately.
+- **Monday’s editor.** Choose **Type a change**, enter “Add Water”, and choose **Preview change**. The preview shows £16. The saved draft stays at £15 until you choose **Save draft order**.
 
 Even when the date is clear, “Add orange” prompts “Orange juice or Orange slaw?” before anything changes.
 
@@ -220,15 +222,19 @@ With a 50 g protein goal, the user sees Example Kitchen’s £15 bowl with Rice 
 
 ### 05 · Reconnect, switch accounts, or disconnect
 
-**Your sign-in expires.** Open fuelr on Monday and choose **Reconnect Feedr**. Sign back into the same account. fuelr checks Feedr and opens **Lunch plan**. Your preferences, daily preparation time, and notification settings stay as you left them. If you’re still signed in, **Lunch plan** opens straight away.
+**Your sign-in expires.** fuelr pauses preparation and asks you to **Reconnect Feedr**. Sign back into the same account. fuelr checks Feedr and opens **Lunch plan**. Your preferences, daily preparation time, and notification settings stay as you left them.
 
-**You switch accounts.** Review Monday’s £15 lunch, then switch accounts before pressing **Place order**. The old button can’t place an order or reveal the first account’s details. If you reply “Add Water” in the old account’s thread, fuelr asks which date you mean. Neither lunch changes. **Lunch plan** now shows the second account’s lunches and settings.
+**You switch Feedr accounts.** Leave Monday’s £15 review open on a laptop. On a phone, choose **Home → Settings → Switch account**. fuelr explains that switching will disconnect the current account and stop its scheduled checks and updates. If sign-in fails or you cancel, the current account stays connected. On success, Home shows the new account’s lunches and settings.
+
+An old **Place order** button can’t place an order or fetch the first account’s details, even if you later switch back. Reply “Add Water” in the old thread. fuelr asks which date you mean. Neither lunch changes. Messages already delivered may still be visible in Slack.
+
+**Another Slack account tries to connect.** One Feedr account can be linked to one Slack account at a time, on any number of devices. After signing in to Feedr, the second user sees “This Feedr account is already connected to fuelr. Disconnect it in the original Slack account first. If you can’t access that account, contact your workspace administrator.” Neither link changes. The message never names the other Slack user.
 
 **You choose Disconnect Feedr.** Suppose you picked Water for Monday and skipped Wednesday. Before you disconnect, fuelr explains what will happen.
 
-> Disconnecting signs you out of fuelr in Slack and the terminal. Daily preparation and notifications stop. You keep your preferences, upcoming drafts, and skipped days. Your orders on Feedr stay as they are.
+> This disconnects Feedr on all your Slack devices. Daily preparation and notifications stop. Your preferences, upcoming drafts, and skipped days are saved. Orders already on Feedr stay as they are.
 
-When you disconnect, fuelr removes its access to Feedr, disables old reviews, and discards unsent alerts. Reconnect the same account before Monday. fuelr checks Feedr again, keeps Water if it still fits, and leaves Wednesday skipped. You can review Monday’s lunch right away. Daily preparation and notifications stay off until you turn them back on.
+When you disconnect, fuelr removes its access to Feedr, disables old actions, and discards unsent alerts. Reconnect the same account before Monday. fuelr checks Feedr again, keeps Water if it still fits, and leaves Wednesday skipped. You can review Monday’s lunch right away. Daily preparation and notifications stay off until you turn them back on.
 
 If you disconnected while an [order was uncertain](#case-46), fuelr checks what happened before letting you order again for that date.
 
@@ -242,7 +248,7 @@ You can still use **Full menu** and **Edit draft**. Suppose you avoid orange jui
 
 ### What information stays private?
 
-In a shared Slack channel, fuelr replies with a link to a private conversation. It never posts lunch or profile details in the channel.
+If someone mentions fuelr in a shared Slack channel, fuelr replies with a link to a private conversation. It never posts lunch or profile details in the channel.
 
 **Privacy** describes what fuelr stores and sends. fuelr doesn’t send the language service your saved Feedr allergies or dietary preferences. The service may receive details you type into a message. You can change either list in **Feedr profile** without typing a message.
 
@@ -278,11 +284,11 @@ Turning off **Prepare draft orders daily** stops the scheduled preparation. If y
 
 <a id="case-09"></a>
 
-### 09 · Choose where to get lunch notifications
+### 09 · Choose whether to get private lunch updates
 
-In **Settings → Notifications**, choose **Slack direct messages**, **Computer notifications**, both, or neither. Switching between Slack and the terminal leaves these choices alone. Even with both off, updates appear in **Lunch plan**.
+In **Home → Settings**, turn on **Private lunch updates**. fuelr sends a direct message when it prepares new drafts, replaces food, spots a change to an order, or has a new offer for you. Slack controls which devices alert you.
 
-Turn on direct messages in Slack and computer alerts in the terminal. Choose [09:00 London time](#case-08) for daily preparation. Ordering opens for Monday and Tuesday overnight. At 09:02, fuelr finishes preparing lunch and sends one summary to each destination.
+Set [daily preparation to 09:00 London time](#case-08). Ordering opens for Monday and Tuesday overnight. At 09:02, fuelr finishes preparing lunch. Home shows both drafts, and one message arrives in **Messages**.
 
 > **Two draft orders ready**
 >
@@ -290,24 +296,22 @@ Turn on direct messages in Slack and computer alerts in the terminal. Choose [09
 >
 > Tue 22 Dec · Chicken bowl · £15
 
-Click the Slack banner or open **Apps → fuelr → Messages**. The message is there even if you dismiss the banner or pause Slack notifications. Choose [**Review both orders**](#case-35) or **Open lunch plan** to pick just Monday.
+Open the message on a phone or laptop. It’s the same message, even if you dismissed the banner. Choose [**Review both orders**](#case-35) or **Open lunch plan** to pick just Monday.
 
-At 10:15, Monday’s bowl sells out. A new message explains [what replaced it](#case-29). The earlier message stays in your history and loses its outdated buttons. An [old review](#case-38) can’t order the replacement without your agreement.
+At 10:15, [a follow-up check](#case-11) finds that Monday’s bowl sold out. A new message explains [what replaced it](#case-29). The earlier message stays in your history and loses its outdated buttons. An [old review](#case-38) can’t order the replacement without your agreement.
 
 Try replying “What other mains are available?” in each [thread](#case-03).
 
 - **09:02 summary.** fuelr asks “Which date?” Reply “Tuesday” to see Tuesday’s other mains. If you then say “Add Water”, fuelr updates Tue 22 Dec to £16 without asking again.
 - **10:15 update.** It covers Monday alone, so fuelr shows Monday’s available mains straight away.
 
-If a delivery fails, fuelr retries only that channel. It leaves out updates you’ve read in **Lunch plan** and any that no longer apply. Unchanged lunches don’t trigger repeat alerts.
+**What if the message fails?** Suppose Slack couldn’t accept the 09:02 message. If you opened Home and saw both drafts before the retry, there’s nothing left to send. If you reviewed only Monday, the retry covers Tuesday alone. fuelr leaves out any draft you skipped or ordered, any draft it replaced, and any date whose ordering deadline passed.
 
-Choose **Prepare draft orders now** to see the summary where you asked, without a separate alert. Reading or missing a message never places an order.
+**What if you turn updates off?** fuelr stops sending summaries and discards any that are still waiting. Daily preparation continues. Home still shows the latest lunches and any [warnings about ordered food](#case-63). Requests still get replies and order results. Turn updates back on to hear about the next change.
 
-**What if you use two computers?** Turn on **Computer notifications** on your office Mac, then sign in on your laptop. You can edit Monday’s lunch on either computer. Only the office Mac receives desktop alerts. If it’s asleep, your alert waits.
+Choose **Prepare draft orders now** to see the result where you asked, without a separate alert. Reading or missing a message never places an order.
 
-On the laptop, choose **Notifications → Move alerts to this computer**. The waiting alert comes to your laptop unless you’ve already read the update in **Lunch plan** or it’s out of date. Moving alerts never repeats a delivered alert or changes Slack.
-
-**What if you’re in New York?** You [skip lunch on Monday 21 December](#case-33) and plan to return to London next week. Choose **Slack direct messages** as your only channel in fuelr and [pause Slack notifications until 09:00 local time](technology-stack.md#office-time).
+**What if you’re in New York?** You [skip lunch on Monday 21 December](#case-33) and plan to return to London next week. Leave lunch updates on and [pause Slack notifications until 09:00 local time](technology-stack.md#office-time).
 
 - **04:00 in New York** · It’s 09:00 in London. fuelr starts checking upcoming lunches, including Tuesday 29 December.
 - **04:02** · Tuesday’s £15 Chicken bowl appears in **Lunch plan**. The summary is in your Slack DMs, and Slack silences the alert.
@@ -704,13 +708,13 @@ A change of vendor, delivery window, item, option, or quantity needs your approv
 
 <a id="case-38"></a>
 
-### 38 · Place the order after an edit
+### 38 · Catch an edit made while a review was open
 
-The user reviews Monday’s £15 bowl in Slack and adds Water in the terminal. Back in Slack, the user sees “You added Water in the terminal. The total changed from £15 to £16.”
+The user opens Monday’s £15 review on a laptop. In **Messages** on a phone, they ask “Add Water to Monday’s draft.” Home now shows £16. The open review still says £15.
 
-Pressing **Place order** on the old £15 review shows the updated lunch and sends nothing. Choosing **Place order** on the £16 review sends the order. If the user presses again, they see **Waiting for Feedr** or **Ordered on Feedr**. fuelr orders once.
+Pressing **Place order** on the old review sends nothing. The user sees “Water was added to Monday’s draft. The total changed from £15 to £16.” Only **Place order** on the updated £16 review sends the order. A second press shows **Waiting for Feedr** or **Ordered on Feedr**. fuelr orders once.
 
-**What if the user was still editing?** Starting from the £15 bowl, the user previews Greens in Slack and adds Water in the terminal. When they try to save in Slack, fuelr shows the bowl with Greens, Extra chicken, and Water for £16. The user decides whether to save both changes together. If the two edits conflict, fuelr shows the latest draft and asks the user to choose again.
+**What if the user was still editing?** Starting from the £15 bowl, the user previews Greens on the laptop and adds Water in Messages on the phone. When they try to save, fuelr shows the bowl with Greens, Extra chicken, and Water for £16. The user decides whether to save both changes together. If the two edits conflict, fuelr shows the latest draft and asks the user to choose again.
 
 [Scenario index](#review-index) · [Example menu](#review-example) · [User stories](#review-stories)
 
@@ -740,7 +744,7 @@ You ordered Tuesday’s £11 salad. In Slack, fuelr asks “Add Peas for £2? Ne
 
 Choose **Add Peas for £2** in the new review or **Discard change**. The salad and Water stay ordered either way. If you ordered Peas online instead, fuelr shows the Peas as ordered and won’t order them again.
 
-**What if the user asks fuelr to add Water in the terminal instead?** Start again with the £11 salad ordered and the £13 review open in Slack. Slack and the terminal share one proposal for Tuesday, so Water joins the Peas. Only the salad is ordered. Pressing the old Slack button opens a new review. The user sees that Water was added in the terminal, both additions cost £3, and the new total is £14. Confirm that review to order both, or discard the change to keep just the salad.
+**What if you ask for Water in Messages instead?** Start again with the £11 salad ordered and the £13 review open. Ask “Add Water to Tuesday’s lunch.” Water joins the proposed Peas. Only the salad is ordered. Pressing the old button opens a fresh review. It shows **Add Peas and Water for £3**, bringing the total to the same £14. Confirm to order both, or discard the change to keep just the salad.
 
 <a id="case-41"></a>
 
@@ -818,7 +822,7 @@ A vendor might later be unable to supply the bowl. If Feedr changes the order, f
 
 ### 46 · Lose the connection after pressing Place order
 
-The terminal closes just after the user sends Monday’s order. After reopening fuelr, the user sees “Checking Monday’s order on Feedr. Don’t order again.”
+Slack closes just after fuelr sends Monday’s order to Feedr. On returning to **Home**, the user sees “Checking Monday’s order on Feedr. Don’t order again.”
 
 If Feedr reports that it placed the order but couldn’t send the confirmation, the user sees **Ordered on Feedr**. If Feedr confirms it didn’t place the order, the user can review a fresh draft.
 
@@ -903,7 +907,7 @@ In Slack, open **Home → Settings → Edit goals**. Choose **Protein**, select 
 
 Replace that goal with **Calories → Aim for → 500 kcal**. Monday’s draft changes to Example Kitchen’s £11 Lentil salad. The user now sees 500 kcal. Placed orders stay as they are.
 
-In Slack or the terminal you can also say “Aim for 150 g of protein a day.” fuelr asks “Use 50 g for lunch?” Adjust the amount before saving.
+In **Messages**, you can also say “Aim for 150 g of protein a day.” fuelr asks “Use 50 g for lunch?” Adjust the amount before saving.
 
 Or say “Maximise protein, then minimise carbs.” Choose **Save goals**. For each lunch, fuelr looks for the most protein and breaks ties with fewer carbs. The £18 bowl with Rice, Extra chicken, Cheese, and Peas contains ~61 g of protein.
 
@@ -933,7 +937,7 @@ Lower Monday’s target from 50 g to 40 g. fuelr explains “Monday’s draft is
 
 ### 56 · Allow repeat portions for all lunches or just one day
 
-Open **My preferences → All lunches → Repeat portions** in Slack or the terminal. All three settings are off by default.
+Open **My preferences → All lunches → Repeat portions**. All three settings are off by default.
 
 **Which items can fuelr automatically choose more than once per lunch?**
 
@@ -953,7 +957,7 @@ Open **My preferences → Mon 21 Dec → Repeat portions**. Try these changes in
 
 Tuesday still allows repeats only for sides. Under **All lunches**, say “I prefer variety” or clear all three boxes and save. Now fuelr picks each item at most once on Tuesday. Monday keeps its exception. You can have Peas on both days either way.
 
-Saving updates affected drafts and proposed changes in both interfaces. Your Feedr profile and placed orders stay unchanged. You can [ask for an exact quantity](#case-24) without changing your settings.
+When you save, fuelr recalculates the affected drafts and proposed changes. Your Feedr profile and placed orders stay unchanged. You can [ask for an exact quantity](#case-24) without changing your settings.
 
 <a id="case-57"></a>
 
@@ -987,9 +991,9 @@ Pick the Lentil salad as your main, exclude drinks, and set **Maximise protein**
 
 ### 58 · Select several settings without saving anything yet
 
-Choose **Settings → Feedr profile** in Slack or the terminal. You can also ask to see your profile in **Messages**. Choose **Edit** to see all allergies and dietary preferences, with your selections marked. You don’t need a lunch menu.
+Choose **Home → Settings → Feedr profile**. You can also ask to see your profile in **Messages**. Choose **Edit** to see all allergies and dietary preferences, with your selections marked. You don’t need a lunch menu.
 
-Tick several boxes in Slack or use the arrow keys and Space in the terminal. Alternatively, say “I’m allergic to sesame.” fuelr opens the editor with Sesame selected. You can still make other changes before saving.
+Tick several boxes. Alternatively, say “I’m allergic to sesame” in Messages and choose **Edit profile** in the reply. The editor opens with Sesame selected. You can still make other changes before saving.
 
 If you say “nuts,” fuelr asks “Peanuts, tree nuts, or both?” If Feedr doesn’t offer a setting you requested, fuelr explains which part it couldn’t apply. Nothing is saved while you’re deciding.
 

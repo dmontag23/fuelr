@@ -1,79 +1,62 @@
-# What does fuelr need to remember?
+# What must fuelr remember?
 
-**Data model · Approved 18 December 2026** · Updated 20 December 2026 · [User stories](user-stories.md#review-index) · [Domain model](domain-model.md) · [Application logic](application-logic.md#operations) · [Technology stack](technology-stack.md#data)
+**Data model · 23 December 2026** · [Architecture](architecture.md) · [User stories](user-stories.md#review-index)
 
-[Tables](#tables) · [Slack threads](#slack-threads) · [One lunch](#lunch) · [One review](#review) · [After confirmation](#results) · [Notifications](#updates) · [What to forget](#retention) · [Database details](#postgres) · [Review checks](#checks)
+Start with a restart. The user has reviewed a £15 bowl on a laptop and added Water in Messages on a phone. The old review is still open. fuelr needs to recover the £16 draft, recognise the £15 review, and check with Feedr whether anything has been ordered. A copy of the Slack conversation would answer none of those questions reliably.
 
-On Friday you review [Monday’s £15 Chicken bowl](user-stories.md#case-34) in Slack. You add £1 Water in the terminal. Then fuelr restarts.
-
-| Open this             | What you should see              | Where the answer comes from |
-| --------------------- | -------------------------------- | --------------------------- |
-| **Lunch plan**        | Bowl and Water, £16              | The latest saved proposal   |
-| The old Slack message | You reviewed the bowl alone, £15 | The original review         |
-| Feedr                 | No order yet                     | Feedr’s current orders      |
-
-Pressing the [old £15 button](user-stories.md#case-38) opens a fresh £16 review. It sends nothing.
-
-**Save what fuelr would otherwise lose.** Feedr knows what you ordered. Only fuelr knows you want Water and that the review you opened didn’t include it. Fetch menus, prices, available credit, orders, and restrictions from Feedr when you need them.
+[Account](#account) · [Lunch](#lunch) · [Thread](#slack-threads) · [Review](#review) · [Results](#results) · [Updates](#updates) · [Retention](#retention) · [PostgreSQL](#postgres) · [Checks](#checks)
 
 <a id="tables"></a>
 
-## How the six tables fit together
+## Five tables in one installation
 
 ```mermaid
 flowchart LR
-  accTitle: How a Slack thread points to one lunch
-  accDescr: An account has connections, lunches, and review parts. A Slack thread links one connection to one lunch. A lunch can have several threads, updates, and review parts.
-  account["Account"] -->|uses| link["Connection<br/>Slack or terminal"]
-  account -->|has| lunch["Lunch<br/>One day at one office"]
-  link -->|Slack only| thread["Slack thread"]
-  lunch -->|can appear in| thread
-  account -->|owns| part["Review part<br/>One lunch or profile"]
-  lunch -.->|food changes only| part
-  lunch -->|can produce| notice["Lunch update<br/>Read and delivery status"]
+    accTitle: The data that survives a restart
+    accDescr: An account can link to one Slack member. It owns lunches, threads, and review parts. Each update belongs to a lunch. A thread may point to one lunch. A profile review has no lunch.
+
+    account["Account<br/>Feedr identity, Slack link,<br/>and preferences"]
+    lunch["Lunch<br/>One office date"]
+    thread["Slack thread<br/>Current conversation"]
+    part["Review part<br/>Terms and result"]
+    update["Lunch update<br/>One change to announce"]
+
+    account -->|owns| lunch
+    account -->|owns| thread
+    account -->|owns| part
+    thread -.->|May refer to| lunch
+    part -.->|Food only| lunch
+    lunch -->|Produces| update
 ```
 
-| Table            | What one row represents                                      | Example                                                               |
-| ---------------- | ------------------------------------------------------------ | --------------------------------------------------------------------- |
-| **Account**      | One verified Feedr account and its fuelr settings            | You want 50 g of protein at lunch.                                    |
-| **Connection**   | One private sign-in                                          | Slack and two computers give you three connections to your account.   |
-| **Lunch**        | One account, office, and local delivery date                 | Your latest Monday proposal costs £16.                                |
-| **Slack thread** | One private thread with a default lunch                      | Two threads can point to Monday and switch dates independently.       |
-| **Review part**  | The terms and result for one lunch or one profile change     | Monday’s part says **Ordered**. Tuesday’s says **Waiting for Feedr**. |
-| **Lunch update** | One change to tell you about, with separate delivery results | Slack received the summary. Your computer was offline.                |
+| Row            | Question it answers                                        | Example                                                                        |
+| -------------- | ---------------------------------------------------------- | ------------------------------------------------------------------------------ |
+| `account`      | Whose plan and settings apply?                             | This Slack member connected a verified Feedr account with a 50 g protein goal. |
+| `lunch`        | What does the user want on this date?                      | Monday’s draft now includes Water, £16.                                        |
+| `slack_thread` | Which lunch does “Add Water” refer to here?                | The user switched this conversation from Monday to Tuesday.                    |
+| `review_part`  | What could this confirmation authorise, and what happened? | The Monday part covered a £15 bowl. It’s out of date.                          |
+| `lunch_update` | Which changes still need a private message?                | The user has seen Monday’s change. Tuesday’s update is still due.              |
 
-**One confirmation can cover several dates.** Each date gets its own row under the same review ID. A profile change gets one row for both lists. It has no lunch, which is why the link from Lunch is dotted.
+A Feedr account can have many lunches. A lunch can appear in many reviews and conversations. **An account has at most one Slack link**, so the account row can hold it directly. Slack handles devices. A second device adds no rows.
 
-<details>
-<summary>See how two reviews fit in three rows</summary>
+<a id="account"></a>
 
-| Review ID | Part | What you reviewed                | What happened                  |
-| --------- | ---- | -------------------------------- | ------------------------------ |
-| 42        | 1    | Mon 21 Dec · Order the £15 bowl  | Feedr accepted the bowl.       |
-| 42        | 2    | Tue 22 Dec · Order the £11 salad | No reply. Check Tuesday again. |
-| 43        | 1    | Add Sesame and remove Halal      | You haven’t confirmed.         |
+## How does a Slack member find their plan?
 
-**Place orders for Mon 21 and Tue 22 Dec** refers to review 42. Pressing it again shows both results. It can’t order the bowl again. Review 43 has its own confirmation.
+Start with a verified Slack workspace and member. The current link identifies the account. Use the verified Feedr company and user IDs to find the same account after sign-in, even if the user’s email or office changed.
 
-</details>
+| [What happened](user-stories.md#case-05)                | What to keep or change                                                                                                                                                                      |
+| ------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| First verified sign-in                                  | Attach the Slack member and an encrypted session to the account. Assign a fresh link ID.                                                                                                    |
+| The session expires                                     | Invalidate the session. Keep the link, settings, and lunches. Pause work that needs Feedr until the same account reconnects.                                                                |
+| A second Slack member tries to connect the same account | Refuse the link. Keep both members’ existing state private and unchanged.                                                                                                                   |
+| The user disconnects                                    | Remove the link and session together. Turn off daily preparation and private updates. Discard unsent messages and thread references. Invalidate Undo actions and close unconfirmed reviews. |
+| The user switches accounts                              | Verify the target first. Disconnect the old account and link the new one in one transaction. On failure, keep the old link.                                                                 |
+| The user reconnects after disconnecting                 | Issue a new link ID. Load this account’s saved choices, recheck unfinished work, and leave automatic preparation and updates off.                                                           |
 
-### What do Slack and the terminal share?
+**Why keep a link ID?** A member can switch from account A to B and back to A. Checking just the member and account would make a button from the first visit valid again. Bind actions to the link that issued them. Reject a mismatched link before showing any private details. A link ID is never proof of identity.
 
-Your Slack identity and each signed-in computer open the same account. Save Greens in Slack and the terminal shows Greens. If you say “Add Water” in a new terminal session, fuelr asks which date you mean, even if you have [Monday’s editor or thread](user-stories.md#case-03) open in Slack.
-
-The editor holds unsaved choices. **Save draft order** changes the shared lunch. **Review order** creates a fixed review. You can open that review in either interface. Only its confirmation can place an order.
-
-<a id="slack-threads"></a>
-
-### Which lunch does a Slack reply refer to?
-
-You [ask about Monday](user-stories.md#case-03) in Slack. Later, fuelr sends a [replacement notification](user-stories.md#case-09) for Monday. You can ask “What’s my lunch now?” in either thread. Both point to Monday’s current lunch, even after a restart.
-
-Keep one row when the [latest request](application-logic.md#check) concerns one lunch. Ask “What about Tuesday?” in the first thread and fuelr links that thread to Tuesday. The notification thread still points to Monday.
-
-Compare both days in the first thread and fuelr removes its row. The next time you ask about adding Water, fuelr asks “Which date?” Reply “Tuesday” and fuelr saves a new link to Tuesday. That thread still refers to Tuesday after a restart.
-
-**Why remember a revision?** Suppose you add Water to Monday, then say “I meant Tuesday.” Offer **Undo Monday’s edit** only if that edit is still current. Keep the revision number from the edit on the thread until your next request. The [undo details](#lunch) stay with Monday. There’s no transcript or second copy of the draft.
+Discard pending sign-ins on restart. A short-lived link and code can be issued again. A successful sign-in must survive a restart. Never overwrite a newer link with a late sign-in result.
 
 <a id="lunch"></a>
 
@@ -107,6 +90,23 @@ Keep the nutrition figures available for selected food, including ordered food t
 
 </details>
 
+<a id="slack-threads"></a>
+
+## Which lunch does a Slack reply refer to?
+
+Identify a private thread by its conversation ID and the [root message timestamp](https://docs.slack.dev/messaging/retrieving-messages/). A reply supplies that root as `thread_ts`. Look up the row under the current account and link. Use the linked lunch only if it still belongs to the active office and date range.
+
+| [In one thread](user-stories.md#case-03)        | What survives a restart                                                               |
+| ----------------------------------------------- | ------------------------------------------------------------------------------------- |
+| “Add Water to Monday’s draft.”                  | Monday’s lunch ID and the revision produced by this edit.                             |
+| “I meant Tuesday.”                              | Tuesday’s lunch ID. The Undo button still identifies Monday and the revision to undo. |
+| “Compare Monday and Tuesday.”                   | No default date. A new request must identify its lunch.                               |
+| “What would Water cost?” followed by “Tuesday.” | Tuesday’s lunch ID. The answer to “Which date?” completes that request.               |
+
+Another thread can still point to Monday. Opening Home changes neither thread. Resolve a link against the latest saved lunch every time. An old Undo can only reverse its own edit if that revision is still current.
+
+Keep only the current date reference, a short-lived clarification if needed, and enough information to recognise a repeated Slack event. Save a message’s edit and its processing marker in the same transaction. Retain the marker even if a comparison clears the default date. Keep just the missing choice and the interpreted request while awaiting clarification. Discard them after an answer or expiry. Once a thread has no active date, pending question, or recent delivery to recognise, remove its row. There’s no need for a transcript.
+
 <a id="review"></a>
 
 ## Why keep the exact review?
@@ -116,7 +116,7 @@ You’ve ordered Tuesday’s £11 Lentil salad. You open a £13 review to add Pe
 | Where did you add Water? | Feedr now has   | What a new confirmation would order | Total |
 | ------------------------ | --------------- | ----------------------------------- | ----- |
 | Feedr’s website          | Salad and Water | Peas for £2                         | £14   |
-| The terminal             | Salad           | Peas and Water for £3               | £14   |
+| Slack Messages           | Salad           | Peas and Water for £3               | £14   |
 
 **The same total can authorise different purchases.** The £13 review stays fixed. Pressing its button orders nothing in either case.
 
@@ -130,6 +130,21 @@ For [two Waters](user-stories.md#case-41), store the total you want. If one is o
 - **Food.** Keep the office, date, vendor, delivery window, existing items and cancellation groups, what to keep, cancel, and order, options, quantities, prices, employer credit, total, and expected personal cost. Include the replacement risk you saw. Store money as whole pence.
 - **Profile.** Save the two lists as checked and the two lists you want. If Feedr already has both requested lists, send nothing. If the lists changed another way, show a new review.
 - **Confirmation.** Compare the terms with the latest proposal and fresh Feedr facts. A [price drop](user-stories.md#case-36) or a different vendor’s £1 Water needs a new review. Moving Rice down the menu doesn’t. Recheck restrictions, stock, limits, cancellation rights, and [employer credit](technology-stack.md#checkout) even when the terms are unchanged.
+
+</details>
+
+**One confirmation can cover several dates.** Each date gets its own part under the same review ID. A profile change gets one part for both lists. It has no lunch.
+
+<details>
+<summary>See how two reviews fit in three rows</summary>
+
+| Review ID | Part | What you reviewed                | What happened                  |
+| --------- | ---- | -------------------------------- | ------------------------------ |
+| 42        | 1    | Mon 21 Dec · Order the £15 bowl  | Feedr accepted the bowl.       |
+| 42        | 2    | Tue 22 Dec · Order the £11 salad | No reply. Check Tuesday again. |
+| 43        | 1    | Add Sesame and remove Halal      | You haven’t confirmed.         |
+
+**Place orders for Mon 21 and Tue 22 Dec** refers to review 42. Pressing it again shows both results. It can’t order the bowl again. Review 43 has its own confirmation.
 
 </details>
 
@@ -157,78 +172,74 @@ Monday stays ordered throughout. An empty order list alone can’t resolve [an u
 
 ## Who still needs a message?
 
-At 09:02 two drafts are ready. Save the lunches and their two updates together. Give both updates the same group ID so each enabled channel gets **one summary**. The drafts appear in **Lunch plan** even with both channels off.
+At 09:02 two drafts are ready. In the same transaction that saves the lunches, record two updates with one group ID. One send covers the dates in the group that still matter. There is one Slack destination.
 
-Suppose Slack accepts the message while your chosen computer is offline. Read both updates in **Lunch plan** on your phone. When the computer reconnects, there’s nothing left to send. Reading just Monday’s update leaves Tuesday’s alert pending.
+| What happens before or after the send              | What to keep                                                                                                         |
+| -------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| Slack refuses the send temporarily                 | Both updates are pending with a retry time.                                                                          |
+| The user reviews Monday’s new draft before a retry | Drop Monday from the pending summary. Tuesday can still be sent.                                                     |
+| Slack accepts the summary                          | Save the private conversation and message timestamp on the included updates. End their retries.                      |
+| A later change replaces Monday’s draft             | Retire the old message’s outdated buttons and announce the change once. An old click still checks the current lunch. |
+| The user switches off updates                      | Drop pending updates. Leave saved lunches, warnings, and direct replies alone.                                       |
 
-**You can sign in on several computers.** Choose [one for desktop alerts](user-stories.md#case-09). When you move alerts, only pending and future messages follow. The service tracks one delivery to Slack and one to your chosen computer.
+**Why separate updates from threads?** A summary starts with two dates. The user can turn its thread into a conversation about Tuesday. If Monday changes, fuelr must still be able to find the original summary. Pending updates also exist before there’s a Slack message to reply to.
 
-Before sending, leave out read and outdated changes. Check that the account is connected and the channel is still enabled. Record on the lunch when fuelr [offers a returning main](user-stories.md#case-31), so clearing messages can’t trigger a second offer.
-
-[Preparation follows the office clock](technology-stack.md#office-time). Delivery starts as soon as drafts are ready. A future “09:00 wherever I am” setting would change only when the service sends the summary.
+Keep evidence of a [returning main offer](user-stories.md#case-31) on the lunch so clearing old updates can’t cause a second offer. For retry and outage behaviour see [sending the summary](application-logic.md#notifications).
 
 <a id="retention"></a>
 
 ## What does fuelr forget?
 
-| When                                        | What fuelr can let go of                                                                                                                                                                                   |
-| ------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| After checking Feedr                        | Full menus, unselected options, stock counts, current credit balances, and raw replies. Keep the amounts shown in a review. Recheck Feedr before acting.                                                   |
-| When you leave an editor                    | The unsaved choices and the question you were answering. No transcript is needed.                                                                                                                          |
-| When a Slack request covers several lunches | Remove the link for that thread. A summary covering several dates starts without one. Save a new link as soon as a request identifies one lunch, including when you answer “Which date?”                   |
-| When an update is read or superseded        | Any outstanding delivery for that update. Keep current warnings with the ordered food.                                                                                                                     |
-| When a profile review closes or is verified | Its detailed before and after lists. Keep unresolved changes until both lists can be checked.                                                                                                              |
-| After the delivery day                      | Remove thread links. Release choices, the last edit, food, and updates once results settle. Keep the lunch ID while a shared review refers to it. Retire that review after its last date and final result. |
+| When                                                          | What fuelr can let go of                                                                                                                                                                       |
+| ------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| After checking Feedr                                          | Full menus, unselected options, stock counts, current credit balances, and raw replies. Keep the amounts shown in a review. Recheck Feedr before acting.                                       |
+| When an editor closes                                         | The unsaved choices. Only a successful save commits an editor’s choices.                                                                                                                       |
+| When an update becomes irrelevant                             | Its pending delivery. Keep any reference still needed to retire a stale button. Keep warnings with ordered food.                                                                               |
+| When a profile review closes unused or its result is verified | The detailed before and after lists. Keep unresolved changes until both lists can be checked.                                                                                                  |
+| After the delivery day                                        | Clear that date from threads. Release settled lunch details, previous edits, and updates. Keep the lunch ID while a review refers to it. Retire a review after its last date and final result. |
 
-[**Disconnect Feedr**](user-stories.md#case-05) removes access from both interfaces, discards unsent alerts, and disables old buttons. Keep saved preferences, upcoming drafts, date choices, and evidence of unfinished requests. Recheck when the same account reconnects. Daily preparation and alerts stay off. If the sign-in simply expires, those settings stay as they were.
-
-If a review no longer exists, its button can’t send a request. Offer a fresh review if the action is still available.
+**Keep preferences, upcoming lunches, skipped dates, and evidence of unresolved requests after disconnecting.** Stop issuing new requests on the old link. A response already on its way can still settle its recorded attempt. On reconnect, check the outcome before allowing a conflicting change. A missing or closed review can never authorise a request.
 
 <a id="postgres"></a>
 
-## Database details
+## PostgreSQL details
 
 <a id="feedr-session"></a>
 
-### Why keep the Feedr session in PostgreSQL?
+### Why keep the Feedr session here?
 
-**Each company’s secret store holds its encryption key.** The service uses that key to encrypt each person’s Feedr session before saving it on their account. fuelr never stores your Feedr password.
+The service needs an active Feedr session to prepare lunch while the user is away. Encrypt the session before storing it. Each installation keeps its [key outside the database](https://cheatsheetseries.owasp.org/cheatsheets/Cryptographic_Storage_Cheat_Sheet.html#separation-of-keys-and-data). Never store the password.
 
-When you [disconnect](user-stories.md#case-05), fuelr can clear the session, remove your connections, and stop scheduled preparation in [one transaction](https://www.postgresql.org/docs/current/tutorial-transactions.html). Keeping a separate secret for every user would require coordinating that change across two systems.
-
-[Keeping the key separate](https://cheatsheetseries.owasp.org/cheatsheets/Cryptographic_Storage_Cheat_Sheet.html#separation-of-keys-and-data) means a database copy alone won’t give someone a usable session. The running service still needs access to prepare lunch while your computer is off.
+Keeping the encrypted session on the account lets [one transaction](https://www.postgresql.org/docs/current/tutorial-transactions.html) clear access, stop the schedule, and discard pending messages. A secret store entry per person would require coordinating two systems.
 
 <details>
-<summary>Keys, fields, and relationships for the six PostgreSQL tables</summary>
+<summary>Keys and constraints for the five tables</summary>
 
-Each [installation](technology-stack.md#ownership) has a separate database. Every private lookup starts with the account verified through the connection. A link to a lunch or review is never proof of identity.
+Each [installation](technology-stack.md#ownership) serves one workspace. Validate Slack’s signature and the configured workspace before looking up a member. Verify the actor and current link for callbacks. Bind sign-in completion to the same member and the original sign-in attempt.
 
-| Table          | Identify one row by                                               | Other fields                                                                                                                                                 |
-| -------------- | ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `account`      | Account ID. Unique Feedr company and user ID pair.                | Active office and time zone, [encrypted Feedr session](#feedr-session), settings, revision, profile check, preparation time and next run, next read retry    |
-| `connection`   | Account and connection IDs. Unique channel and identity pair.     | Whether this connection receives alerts. Identify Slack by workspace and user. Identify a computer by its sign-in token verifier.                            |
-| `lunch`        | Account and lunch IDs. Unique office and date within the account. | Local date, office ID, revision, day rule, exceptions, proposal, undo, last check and time, next read retry, returning main already offered                  |
-| `slack_thread` | Private conversation ID and original message timestamp            | Account ID, connection ID, lunch ID, and the resulting lunch revision if the previous message edited the draft. Several threads may refer to the same lunch. |
-| `review_part`  | Account ID, review ID, and part number                            | Kind of change, lunch ID for food, fixed terms, confirmation time, state, progress by step and item, next check time                                         |
-| `lunch_update` | Account and update IDs                                            | Lunch ID, group ID, reason and affected selections, read time, Slack and desktop delivery status, next retry                                                 |
+| Table          | Key and uniqueness                                                                                   | Other data, added with the feature that uses it                                                                                                                                                                                                          |
+| -------------- | ---------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `account`      | Account ID. Unique Feedr company and user pair. Unique Slack workspace and member pair while linked. | Current Slack link ID and start time, private conversation ID when updates are enabled, encrypted Feedr session, office and time zone, preferences, revision, profile check, preparation time, next run, private update preference, and next read retry. |
+| `lunch`        | Account and lunch IDs. Unique office and local delivery date within that account.                    | Revision, day rule, exceptions, proposal, previous edit, last checked food and time, next read retry, and whether a returning main has been offered.                                                                                                     |
+| `slack_thread` | Private conversation ID and root message timestamp.                                                  | Account, current link ID, optional lunch ID, revision for the last edit, pending clarification and expiry, and last processed message reference.                                                                                                         |
+| `review_part`  | Account ID, review ID, and part number.                                                              | Link ID at opening, kind, lunch ID for food, fixed terms, confirmation time, state, progress by step and item, and next check time.                                                                                                                      |
+| `lunch_update` | Account and update IDs. One row per lunch in a summary group.                                        | Lunch ID, group ID, change and lunch revision, delivery state, attempt and retry times, and Slack message reference once sent.                                                                                                                           |
 
-Use [foreign keys](https://www.postgresql.org/docs/current/ddl-constraints.html#DDL-CONSTRAINTS-FK) that include the account ID. Every review part and update belongs to an account. A reference to a lunch must match both the account and lunch IDs.
+**Account links.** The workspace, member, link ID, and start time are either all present or all absent. Discard the private conversation ID on disconnect. A usable session requires a link. Expiry can leave a link without a session. Lock the accounts involved in a switch in a consistent order. Enforce both uniqueness rules in PostgreSQL so two simultaneous sign-ins cannot take the same account. Before committing a refresh, publishing Home, or sending an update, verify that the same link is still active. An earlier request can’t restore a disconnected session.
 
-**Slack threads.** Each installation serves one workspace. Identify a thread by its private conversation ID and the [original message’s timestamp](https://docs.slack.dev/messaging/retrieving-messages/) (`thread_ts` on replies). Match the active Slack connection, account, and office before using the lunch. If there’s no valid link, ask for the missing date.
+**Ownership.** Include the account ID in each [foreign key](https://www.postgresql.org/docs/current/ddl-constraints.html#DDL-CONSTRAINTS-FK) to a lunch. A thread must also match the account’s active link. Delete its row before clearing that link. Review parts reference the durable account. Their recorded link ID is historical, so removing the link cannot erase evidence of an order.
 
-Each thread row references both the connection and the lunch. Include the same account ID in both foreign keys. [Delete the link automatically](https://www.postgresql.org/docs/current/ddl-constraints.html#DDL-CONSTRAINTS-FK) if either record is deleted. Switching accounts replaces the connection and removes its old links.
+**Messages.** Reject events from before the current link. Keep Slack timestamps as exact identifiers. For a user message, check its identity and order within the thread before committing a change. A repeated or older delivery can’t overwrite a newer decision.
 
-**Undo after a correction.** Compare the saved revision with Monday’s current revision before switching the link. Clear the saved revision when switching. Bind the button to Monday’s lunch and the matching revision. Check both again when pressed. If Monday has since changed in the terminal, show Monday’s latest draft and leave both lunches alone.
+**Summaries.** Keep the latest relevant change per lunch in the group. Claim all eligible rows in the group and record the send attempt before contacting Slack. After acceptance, record the same private message reference on all included rows. Initialise the thread’s default only for a one-date summary. If delivery is [uncertain](technology-stack.md#slack), check for the group in that private conversation. Retrying a draft notification and verifying a purchase are separate operations.
 
-**Alert destinations.** Allow at most one selected connection per account and channel. Move the selection in one transaction. Track each channel as off, pending, sent, or stopped. Retry a failed delivery only for that channel. Recheck the selected connection before sending.
-
-**Review parts.** Save the whole group in one transaction. New orders can cover several lunches, each once. A change or cancellation covers one. A profile review has one part and no lunch ID. Validate this shape before saving. Never append parts or edit their terms later. A part starts open. Closing an unconfirmed review closes all its parts. Once confirmed, track each part as active, uncertain, or finished.
+**Reviews.** Save the whole group in one transaction. New orders can cover several lunches, each once. A change or cancellation covers one. A profile review has one part and no lunch ID. Validate this shape before saving. Never append parts or edit their terms later. Closing an unconfirmed review closes all its parts. Once confirmed, track each part as active, uncertain, or finished.
 
 **Settings.** Store usual office days, food rules by item, ingredient, or category, goals in priority order with a target or direction, and three repeat switches. A missing daily switch inherits the account setting. An explicit off overrides an account’s on. Keep the hour in office time. Use absolute times for the next run, retries, and recorded events. Advance the next run when the scheduled work is saved.
 
 **Feedr profile.** Read both lists from Feedr for planning. To detect changes on the website, keep a fingerprint of the last verified lists. Compute it from the account ID and sorted selections in each list using a key held outside the database. If it changes or is missing, recheck affected dates. Save any outstanding checks with the new fingerprint. Only open or unresolved profile reviews need copies of both lists.
 
-**Private data.** Follow the [session and logging rules](technology-stack.md#data). Keep profile review contents and warnings private. Never pass saved Feedr restrictions to the language service. Use a new connection ID when switching accounts so callbacks tied to the old connection can’t be reused.
+**Private data.** Follow the [session and logging rules](technology-stack.md#data). Keep profile reviews and warnings private. Never pass saved Feedr restrictions to the language service.
 
 **Storage types.** Use ordinary columns for keys, dates, times, revisions, and states the service filters on. Use small [JSONB values](https://www.postgresql.org/docs/current/datatype-json.html#JSON-DOC-DESIGN) for settings, choices, selected food, fixed terms, and step results. Validate their shape with Zod. Keep fixed terms separate from mutable progress.
 
@@ -238,8 +249,8 @@ Each thread row references both the connection and the lunch. Include the same a
 <summary>How to prevent two confirmations from ordering twice</summary>
 
 1. **Check before taking a lock.** Verify the account and review. If it’s closed, stop. If already confirmed, show the outcome so far. Otherwise read Feedr, keeping track of the account and lunch revisions used.
-2. **Make one short decision in PostgreSQL.** [Lock the account row](https://www.postgresql.org/docs/current/explicit-locking.html#LOCKING-ROWS) first. Recheck the connection, revisions, and outstanding work. Load every part for this account and review ID. Only an entirely open group can start. Record one confirmation time across the group. Mark eligible parts active and the others unsent with reasons. A second press sees the results.
-3. **Record each request before sending it.** Mark the step as possibly sent and commit. Only the caller that marked it can send the request. Release the lock before calling Feedr. Keep Feedr’s progress, transaction, and cancellation references as they arrive.
+2. **Make one short decision in PostgreSQL.** [Lock the account row](https://www.postgresql.org/docs/current/explicit-locking.html#LOCKING-ROWS) first. Recheck the link, revisions, and outstanding work. Load every part for this account and review ID. Only an entirely open group can start. Record one confirmation time across the group. Mark eligible parts active and the others unsent with reasons. A second press sees the results.
+3. **Record each request before sending it.** Check the link and mark the step as possibly sent in the same transaction. Commit before contacting Feedr. Only the caller that marked it can send the request. Keep Feedr’s progress, transaction, and cancellation references as they arrive.
 4. **Record the outcome.** Track accepted, refused, uncertain, and unsent quantities per step. Keep actual amounts separate, including personal credits used and any amount due. If interrupted, recheck anything that might have been sent. Mark steps that never started as unsent.
 
 Use [partial unique indexes](https://www.postgresql.org/docs/current/indexes-partial.html) to allow at most one active or uncertain change per lunch and one active or uncertain profile change per account. Check conflicts across those two scopes under the account lock. A profile save and an order mustn’t start together. An unverified profile blocks new orders. An uncertain lunch blocks that date. Another date in the same review can proceed.
@@ -254,33 +265,13 @@ The database can prevent two callers from starting the same change. It can’t p
 
 ## Review checks
 
-For a short review, try [disconnecting](user-stories.md#case-05), [editing the same lunch in two places](user-stories.md#case-40), and [losing a reply](user-stories.md#case-46). In each case, check what must still be there after a restart and what fuelr must read again.
+Test the boundaries with real PostgreSQL and simulated Feedr replies.
 
-<details>
-<summary>Check the model against all 64 scenarios</summary>
-
-| Scenarios                                                                                                                                                                           | Area                     | What to check                                                                                                                                |
-| ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| [01](user-stories.md#case-01) [02](user-stories.md#case-02) [03](user-stories.md#case-03) [04](user-stories.md#case-04) [05](user-stories.md#case-05) [06](user-stories.md#case-06) | Sign-in and privacy      | Compare days in one thread, choose Tuesday, and restart. Check the other thread still uses Monday. Switching accounts disables old links.    |
-| [07](user-stories.md#case-07) [08](user-stories.md#case-08) [09](user-stories.md#case-09)                                                                                           | Office days and alerts   | Remove Tuesdays and keep an existing order. Move alerts between two computers with one alert waiting. Read it in Lunch plan before delivery. |
-| [10](user-stories.md#case-10) [11](user-stories.md#case-11)                                                                                                                         | Missing information      | Fail one vendor’s check. Keep the earlier draft with its time and retry only missing reads.                                                  |
-| [12](user-stories.md#case-12) [13](user-stories.md#case-13) [14](user-stories.md#case-14) [15](user-stories.md#case-15) [16](user-stories.md#case-16)                               | Planning                 | Compare the £15 bowl with a request to spend the last £3. An offered snack stays out of the draft until accepted.                            |
-| [17](user-stories.md#case-17) [18](user-stories.md#case-18) [19](user-stories.md#case-19) [20](user-stories.md#case-20) [21](user-stories.md#case-21)                               | Nutrition                | Count Rice once, show which figures were estimated, and distinguish 0 g from an unknown value.                                               |
-| [22](user-stories.md#case-22) [23](user-stories.md#case-23) [24](user-stories.md#case-24) [25](user-stories.md#case-25) [26](user-stories.md#case-26)                               | Editing                  | Give two bowls different bases. Decline a suggested swap and check the saved draft hasn’t changed.                                           |
-| [27](user-stories.md#case-27) [28](user-stories.md#case-28) [29](user-stories.md#case-29) [30](user-stories.md#case-30)                                                             | Replacements             | Keep your Water, improve fuelr’s pick, and explain both replacements in one update. A price cut alone stays quiet.                           |
-| [31](user-stories.md#case-31) [32](user-stories.md#case-32) [33](user-stories.md#case-33)                                                                                           | Returning mains and undo | Offer a main once after a snack “for now”. Try undo, reset, and skip separately.                                                             |
-| [34](user-stories.md#case-34) [35](user-stories.md#case-35) [36](user-stories.md#case-36) [37](user-stories.md#case-37) [38](user-stories.md#case-38)                               | Confirmation             | Edit a £15 review in the other interface. The stale button sends nothing. Confirm the new £16 review twice. Only one request can start.      |
-| [39](user-stories.md#case-39) [40](user-stories.md#case-40) [41](user-stories.md#case-41) [42](user-stories.md#case-42)                                                             | Website and terminal     | Compare the two £14 reviews. Try reducing two separately ordered Waters, then two grouped Waters.                                            |
-| [43](user-stories.md#case-43) [44](user-stories.md#case-44) [45](user-stories.md#case-45)                                                                                           | Cancellations            | Cancel Water online. A later change must leave it off. Selling out alone never cancels an order.                                             |
-| [46](user-stories.md#case-46) [47](user-stories.md#case-47) [48](user-stories.md#case-48) [49](user-stories.md#case-49)                                                             | Partial results          | Lose the reply after ordering. Restart. Keep confirmed items, recheck the rest, and identify steps never sent.                               |
-| [50](user-stories.md#case-50) [51](user-stories.md#case-51) [52](user-stories.md#case-52)                                                                                           | Tastes                   | Avoid the drink, then the ingredient. Declining a lasting rule leaves the one-day edit intact.                                               |
-| [53](user-stories.md#case-53) [54](user-stories.md#case-54) [55](user-stories.md#case-55) [56](user-stories.md#case-56) [57](user-stories.md#case-57)                               | Goals and repeats        | Save a Monday goal or repeat exception. Clear it and check the latest account setting takes effect.                                          |
-| [58](user-stories.md#case-58) [59](user-stories.md#case-59) [60](user-stories.md#case-60)                                                                                           | Profile review           | Add Sesame and remove Halal. Only Sesame changes. Verify both lists before offering another review.                                          |
-| [61](user-stories.md#case-61) [62](user-stories.md#case-62) [63](user-stories.md#case-63) [64](user-stories.md#case-64)                                                             | Profile effects          | Recheck after adding and removing restrictions. Warn about ordered Rice even with Greens proposed. Retry an unavailable Tuesday separately.  |
-
-</details>
-
-[Back to the tables](#tables) · [Scenario index](user-stories.md#review-index)
+1. [Connect and switch](user-stories.md#case-05). Race two Slack members for one account. Exactly one succeeds. Switch A → B → A. Old actions cannot access the restored plan.
+2. [Edit from Messages](user-stories.md#case-03). Replay “Add Water” after a restart. Only one Water is added. Change the thread’s date and try Undo.
+3. [Miss a summary](user-stories.md#case-09). Fail delivery, view Monday, and restart. Only Tuesday can still be sent.
+4. [Confirm together](user-stories.md#case-38). Race two buttons for Monday’s current draft. Feedr receives one order.
+5. [Lose a reply](user-stories.md#case-46). Disconnect and reconnect with an uncertain result. Check Feedr without repeating the purchase.
 
 <!-- Review notes · 18 December 2026
 

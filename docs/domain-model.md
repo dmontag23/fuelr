@@ -1,6 +1,6 @@
 # How fuelr represents a lunch
 
-**Domain model · Approved 17 December 2026** · Updated 20 December 2026 · [Approved stories](user-stories.md#review-stories) · [Example menu](user-stories.md#review-example) · [Architecture](architecture.md)
+**Domain model · 23 December 2026** · [User stories](user-stories.md#review-stories) · [Example menu](user-stories.md#review-example) · [Architecture](architecture.md)
 
 You’ve ordered Tuesday’s £11 Lentil salad. You’re considering adding Peas for £2. **The salad is ordered. The Peas are still a proposal.** Both belong to Tuesday’s lunch.
 
@@ -8,18 +8,21 @@ You’ve ordered Tuesday’s £11 Lentil salad. You’re considering adding Peas
 - A [lunch](#lunch) brings together the facts and choices for one date.
 - A [review](#review) records the exact change you considered and what happened if you confirmed it.
 
-[Repeat portions](#repeat-portions) · [Review ownership](#review-ownership) · [One shared proposal](#shared-proposal) · [Check all 64 scenarios](#coverage)
+[Repeat portions](#repeat-portions) · [Review ownership](#review-ownership) · [Two £14 reviews](#shared-proposal) · [Worked examples](#coverage)
 
 <a id="account"></a>
 
 ## 1. Account · What applies across dates?
 
+A **Feedr account** owns the plan. A **Slack member** is the person using it in this workspace. The two are linked after [sign-in](user-stories.md#case-01). Opening Slack on a second device uses that same link.
+
 ```mermaid
 flowchart LR
     accTitle: What belongs to an account and what belongs to one lunch
-    accDescr: An account has one Feedr profile, saved fuelr settings and many lunches. A lunch is specific to a company, office and date. It has that day's choices, menus, credit, order information and any proposed change.
+    accDescr: One Slack member can access one Feedr account at a time. The account has a Feedr profile, fuelr settings, and lunches. Each office date has its own choices, menus, credit, ordered food, and proposal.
 
-    account["Feedr account"] --> settings["fuelr settings"]
+    member["Slack member"] -.->|Can access one| account["Feedr account"]
+    account --> settings["fuelr settings"]
     account -->|One per office date| lunch("Lunch")
     account --> profile["Feedr profile"]
     lunch --> choices["Your choices"]
@@ -27,6 +30,8 @@ flowchart LR
     lunch --> order["Ordered food"]
     lunch --> proposal["Proposal"]
 ```
+
+Each side can have at most one current link. Disconnecting breaks the link and stops automatic work. Reconnecting the same Feedr account restores its saved choices. [Switching accounts](user-stories.md#case-05) never moves one account’s lunches to another.
 
 ### Where does a Monday exception belong?
 
@@ -36,9 +41,9 @@ flowchart LR
 | Monday’s lunch · Your choices | [“Cheese is fine on Monday”](user-stories.md#case-51) allows Cheese that day. “Add Cheese” puts it in the proposal. Tuesday still uses your usual preference. |
 | Account · Feedr profile       | A Milk allergy rules out Cheese on both days, even with Monday’s exception.                                                                                   |
 
-Your usual office days, daily preparation time, notification channels, and [repeat settings](#repeat-portions) also belong to your account. The preparation time uses the delivery office’s time zone.
+Your usual office days, daily preparation time, [repeat settings](#repeat-portions), and preference for private lunch updates belong to the account. Preparation follows the delivery office’s clock.
 
-**The draft and its notifications are separate.** One [daily summary](user-stories.md#case-09) can cover several lunches. Slack might accept the summary while your computer is offline. If you read the update in **Lunch plan** on your phone, fuelr skips the desktop alert when your computer reconnects.
+**A lunch can change without a message.** For example, a price drop changes the draft total quietly. A [summary](user-stories.md#case-09) can announce several lunches at once. Turning updates off leaves those lunches available in Home.
 
 Adding or removing a Feedr restriction prompts fuelr to check every draft and proposed change. Existing orders stay in place. If you add Sesame after ordering Rice, [the warning about Rice stays visible](user-stories.md#case-63) even while you consider switching to Greens.
 
@@ -46,7 +51,7 @@ Adding or removing a Feedr restriction prompts fuelr to check every draft and pr
 
 ### Who owns a review?
 
-**Each review belongs to exactly one account.** When you connect Slack and the terminal to the same Feedr account, they share its lunches and reviews.
+**Each review belongs to one account.** It can only be confirmed through the Slack link that opened it. The result stays with that account even after a disconnect.
 
 ```mermaid
 flowchart LR
@@ -86,7 +91,15 @@ Here’s Tuesday 22 December 2026 at the London office.
 
 ### One way to describe every change
 
-A lunch has at most **one current proposal**, shared by Slack and the terminal. For a new order, that proposal is the draft. Comparing it with the food already ordered tells fuelr what to **keep, cancel, and order**.
+A lunch has at most **one saved proposal**. For a new order, that proposal is the draft. For an existing order, it records the changes still wanted. Comparing the proposal with what Feedr has already accepted tells fuelr what to **keep, cancel, and order**.
+
+| In Slack                             | What it refers to                                                      | What it can change                                                                            |
+| ------------------------------------ | ---------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| [A thread](user-stories.md#case-03)  | The latest lunch discussed there, if there’s just one                  | A clear request edits the proposal. Correcting the date changes where the next reply applies. |
+| [An editor](user-stories.md#case-02) | A preview of one lunch, based on the saved proposal when editing began | Saving changes the proposal. Discarding leaves the saved lunch alone.                         |
+| [A review](user-stories.md#case-38)  | The exact terms shown when it opened                                   | Confirming can change Feedr only if those terms are still current.                            |
+
+Opening Tuesday in Home never moves a Monday thread, editor, or review. A thread can switch to Tuesday without moving a button that was issued for Monday.
 
 Each row starts fresh. “Bowl” means the £13 Chicken bowl with Rice and £2 Extra chicken. The last four rows start with that bowl and £1 Water already ordered from Example Kitchen. Switching to Greens keeps Extra chicken.
 
@@ -168,9 +181,9 @@ Start with Tuesday’s £11 salad and the £13 review for Peas open in Slack. Be
 | Where you added Water | Already ordered      | What needs your approval | Total |
 | --------------------- | -------------------- | ------------------------ | ----: |
 | On Feedr’s website    | Salad and Water, £12 | Peas, £2                 |   £14 |
-| In the terminal       | Salad, £11           | Peas and Water, £3       |   £14 |
+| In Slack Messages     | Salad, £11           | Peas and Water, £3       |   £14 |
 
-Slack and the terminal share one proposal. In both examples, the old Slack button still belongs to the £13 review. Pressing it opens a fresh £14 review and sends nothing. Confirming that review orders only Peas in the first example and both additions in the second.
+In both examples, the old button belongs to the £13 review. Pressing it opens a fresh £14 review and sends nothing. Confirming that review orders only Peas in the first example and both additions in the second.
 
 If you’d bought Peas on Feedr instead of Water, fuelr would see that you already had the portion you wanted and send nothing.
 
@@ -196,33 +209,15 @@ For a **profile review**, Feedr might [add Sesame but leave Halal selected](user
 
 <a id="coverage"></a>
 
-<details>
-<summary>Check the model against all 64 approved scenarios</summary>
+## Try the distinctions
 
-The scenario numbers link to the approved stories. These are details of the account, lunch, and review above.
+- [One account, two Slack devices](user-stories.md#case-02) · Which changes have been saved?
+- [Two threads about Monday](user-stories.md#case-03) · Which dates do the next replies refer to?
+- [Two identical lunches](user-stories.md#case-28) · Which choices can fuelr improve?
+- [Two identical totals](user-stories.md#case-40) · Which food would actually be ordered?
+- [One confirmation, two dates](user-stories.md#case-49) · What happens if only one order goes through?
 
-| Scenarios                                                       | Detail the model must preserve                                                                                                                                                                                                                                                           |
-| --------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [01–03 · Finding a lunch](user-stories.md#review-start)         | Each private connection identifies the account. An editor keeps its lunch date. A [Slack thread](user-stories.md#case-03) can change its default date without changing any lunch or review. Viewing Monday alone doesn’t set a date for a new message.                                   |
-| [04–06 · Accounts and privacy](user-stories.md#review-account)  | Changing accounts disables old review buttons. Saved Feedr restrictions stay out of language requests. If a taste can’t be checked, the affected food stays out of the proposal.                                                                                                         |
-| [07–09 · Scheduling and alerts](user-stories.md#review-week)    | Office days, exceptions, and the daily schedule are separate settings. One summary can cover several dates. Slack and desktop deliveries have independent results. Reading the update in Lunch plan ends retries. Disconnecting stops the schedule and clears unsent alerts.             |
-| [10–11 · Availability](user-stories.md#review-missing)          | Track service, publication, delivery time, dishes, and whether ordering is open. A failed check leaves the last information for that date and vendor readable with its timestamp. Stale information can’t authorise a change.                                                            |
-| [12–16 · Choosing lunch](user-stories.md#review-picks)          | A goal applies to the whole lunch. Different sides and drinks can appear together. Repeat settings limit automatic quantities per item. Available credit sets the budget. Spending spare credit takes a separate request. A suggested snack becomes a draft only when chosen.            |
-| [17–21 · Menus and nutrition](user-stories.md#review-menu)      | Each figure has a serving size, source, and any options it already includes. The bowl’s 30 g of protein excludes Rice and Extra chicken. With their estimated 4 g and 16 g, the total is ~50 g. Zero and unknown have different meanings.                                                |
-| [22–25 · Edits](user-stories.md#review-edit)                    | A selection is a vendor’s item, quantity, and options. A lunch can contain multiple mains or just Water. An explicit quantity leaves repeat settings alone. The bowl needs a base. Unknown stock differs from a known shortage. A suggested alternative leaves the saved draft intact.   |
-| [26–30 · Replacements](user-stories.md#review-draft)            | Remember who chose each item and which rules are strict. A tie preserves the current draft. A lower price updates the total without a replacement alert.                                                                                                                                 |
-| [31–33 · Waiting, undo, and skip](user-stories.md#review-reset) | A snack “for now” permits one offer when a main returns. “Only Peas” doesn’t. Undo uses the last edit. Reset clears that date’s choices and rules. Skip pauses planning and preserves choices for later.                                                                                 |
-| [34–38 · Reviews](user-stories.md#review-order)                 | A review records the account, office, dates, vendors, delivery windows, items, options, quantities, prices, employer credit, expected personal cost, and changes. A price or quantity change needs a new review. Menu order doesn’t matter. A second click shows progress or the result. |
-| [39–42 · Changes](user-stories.md#review-change)                | Slack and the terminal share the same proposed changes. With one Water already ordered, “two Waters” requires one more. Feedr’s grouping determines which portions can be cancelled separately.                                                                                          |
-| [43–45 · Cancellations](user-stories.md#review-cancel)          | A sold-out bowl may still be coming. After a full cancellation on Feedr, **Plan this day** starts a new draft. A later website order appears even on a skipped day.                                                                                                                      |
-| [46–49 · Results](user-stories.md#review-problems)              | Track the result for each item. Feedr can accept the bowl while Water remains uncertain. It can accept both while the final charge is still unknown.                                                                                                                                     |
-| [50–52 · Tastes](user-stories.md#review-tastes)                 | Distinguish a drink, an ingredient, and a whole category. Declining a lasting preference leaves a one-day edit intact.                                                                                                                                                                   |
-| [53–55 · Nutrition goals](user-stories.md#review-goals)         | Each goal has a priority and a target or direction. A date can override the account’s goals.                                                                                                                                                                                             |
-| [56–57 · Repeat portions](user-stories.md#repeat-portions)      | Store the default on the account and any exception on the lunch. The proposal records who chose each quantity. The review keeps the quantities you saw.                                                                                                                                  |
-| [58–60 · Profile edits](user-stories.md#review-profile)         | Unsaved selections, the review, and the verified profile can differ. A lost reply calls for another read. fuelr never automatically repeats the save.                                                                                                                                    |
-| [61–64 · Profile effects](user-stories.md#review-effects)       | Every item and option must meet all restrictions. An unknown allergen list differs from a declaration of none. Once the profile is verified, an unreadable Tuesday menu blocks new orders for Tuesday alone.                                                                             |
-
-</details>
+The [scenario index](user-stories.md#review-index) covers all three journeys.
 
 <!-- Review notes · 17 December 2026
 

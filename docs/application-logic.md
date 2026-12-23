@@ -1,10 +1,10 @@
 # How fuelr handles a request
 
-**Application logic · Approved 18 December 2026** · Updated 20 December 2026 · [User stories](user-stories.md#review-index) · [Architecture](architecture.md) · [Domain model](domain-model.md)
+**Application logic · 23 December 2026** · [User stories](user-stories.md#review-index) · [Architecture](architecture.md) · [Domain model](domain-model.md)
 
-The user has ordered Tuesday’s £11 Lentil salad. In Slack, they ask **“Add Peas on Tuesday.”** In the terminal, the user sees a £13 proposal. The salad is still the only thing ordered.
+The user has ordered Tuesday’s £11 Lentil salad. In Messages, they ask **“Add Peas on Tuesday.”** fuelr replies in the thread with the proposed £13 total and a button to review the change. The salad is still the only thing ordered.
 
-**How do the Peas get ordered?** The user confirms the exact change in either interface. The same service checks it, sends it to Feedr, and finds out whether Feedr accepted it.
+Choosing **Add Peas for £2** on the current review authorises that purchase. The service checks the terms, sends the request to Feedr, and verifies what happened.
 
 <a id="operations"></a>
 
@@ -12,7 +12,7 @@ The user has ordered Tuesday’s £11 Lentil salad. In Slack, they ask **“Add 
 
 ```mermaid
 flowchart TB
-    accTitle: How the shared fuelr service handles a change
+    accTitle: How fuelr handles a change
     accDescr: The timer and Lunch plan check Feedr and plan lunches. Reviewing a lunch uses the plan. A profile review needs no menu. Only your confirmation can start a change on Feedr. The service checks Feedr before and after sending it.
     check["1 · Check Feedr"] --> plan["2 · Plan lunch"]
     plan --> review["3 · Review"]
@@ -24,25 +24,47 @@ flowchart TB
 | Operation             | What happens on Tuesday                                                       | Contact with Feedr         |
 | --------------------- | ----------------------------------------------------------------------------- | -------------------------- |
 | [1 · Check](#check)   | Find the ordered salad, £7 of credit left, and Peas at £2.                    | Read the relevant facts.   |
-| [2 · Plan](#plan)     | Keep the salad and add Peas to the shared proposal.                           | None.                      |
+| [2 · Plan](#plan)     | Keep the salad and add Peas to the proposal.                                  | None.                      |
 | [3 · Review](#review) | Show and save the £2 addition, £13 total, and £5 left.                        | None.                      |
 | [4 · Apply](#apply)   | You choose **Add Peas for £2**. If the review still matches, order only Peas. | Recheck, send, and verify. |
 
 Browsing a menu stops at **Check**. The daily timer uses **Check** and **Plan**. You can **Review** a profile change without planning a lunch. **Only Apply can change orders or settings on Feedr.**
 
-[Repeat portions](#saved-rules) · [Sign-in and settings](#inputs) · [Daily summary](#notifications) · [Feedr requests](#feedr) · [What needs verifying](#verify) · [All 64 scenarios](#coverage)
+[Slack actions](#inputs) · [Repeat portions](#saved-rules) · [Daily summary](#notifications) · [Feedr requests](#feedr) · [What needs verifying](#verify) · [Scenario checklist](#coverage)
+
+<a id="inputs"></a>
+
+## What does each Slack action mean?
+
+Verify the request, workspace, member, and [current link](data-model.md#account) before using private data. Acknowledge Slack promptly. An acknowledgement only means fuelr received the interaction. If a dialog needs a slow read, open it from the button press and update it once the result is ready.
+
+| Entry point                         | What fuelr does                                                                                                                                                                                                                          |
+| ----------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Connect Feedr**                   | Bind the browser sign-in to the requesting member. Verify Feedr before committing the link. On expiry, switching, or disconnecting, follow [the account rules](user-stories.md#case-05).                                                 |
+| **Home** or **Refresh**             | Run Check and Plan for upcoming dates. Publish the latest saved plan. Opening **Messages** doesn’t refresh the plan.                                                                                                                     |
+| Private message                     | Reply in its thread. A question reads the plan. A clear draft edit saves immediately and offers Undo. For an existing order, update only the proposed change. A request to order offers **Review order**. A typed “yes” can’t submit it. |
+| **Edit draft** or **Type a change** | Keep a preview for this editor only. Discarding changes nothing. **Save draft order** commits the changes together and returns to the updated review.                                                                                    |
+| **Save in fuelr**                   | Save local settings. Reconsider the affected dates for changes to tastes, goals, repeats, or office days. A time or notification change ends there. On failure, show the actual saved settings.                                          |
+| Confirmation on a review            | Run [Apply](#apply) for the exact review. Use the dates on the review, even if the thread has since changed.                                                                                                                             |
+| Mention in a shared channel         | Offer only a link to the private conversation. Skip account lookup, food details, and language processing.                                                                                                                               |
+
+Slack handles presentation. Pass the user’s requested action, account, and relevant date or review to the lunch logic. That logic needs no Slack blocks or device details. A clear request and a control use the same rules for eligibility, quantities, and cost.
+
+**When a message is unclear**, ask for the missing choice. Keep the request in its thread until answered or expired. Use the optional language service only for interpretation and estimates. Keep saved Feedr restrictions private. If interpretation fails, [menus and controls still work](user-stories.md#case-06).
+
+**When Slack retries an event**, recognise the same message and apply its effects at most once. Persist the [thread reference](data-model.md#slack-threads) and any edit together. A delayed reply from before an account switch must never affect the new account.
 
 <a id="check"></a>
 
 ## 1 · Check what’s true now
 
-First identify the [account](domain-model.md#account), company, and office. Use the office’s local date.
+Use the company and office on the [verified account](domain-model.md#account). Resolve “today” and “tomorrow” in the office’s time zone.
 
-**Which lunch does [“Add Water”](user-stories.md#case-03) mean?** Use the date the user gives. If they leave it out, check where they asked.
+**Which lunch does [“Add Water”](user-stories.md#case-03) mean?** In Messages, use the date the user gives. If they leave it out, check where they asked.
 
-- **In an editor**, change only that lunch’s preview.
+- **In an editor**, change only that lunch’s preview. If the user names another day, ask them to open that date.
 - **In a private Slack thread**, use the [linked lunch](data-model.md#slack-threads) if there is one. Read its current draft or order.
-- **In a new private message, at the main terminal prompt, or in a thread without a linked lunch**, ask “Which date?” Never guess from the last screen viewed.
+- **In a new direct message or a thread without a linked lunch**, ask “Which date?” Never guess from the last screen viewed.
 
 **Which date should the next reply use?** Answer private Slack messages in their threads. Start with the dates in the opening message or [notification](user-stories.md#case-09). Then follow the latest lunch request in that thread. Treat any clarification as part of that request. Include the date in the reply.
 
@@ -80,7 +102,9 @@ Each example starts with Monday’s £15 Chicken bowl with Rice and Extra chicke
 | [Rice sold out](user-stories.md#case-30).                           | Find a replacement. Greens and £3 Orange slaw bring lunch to £18 and ~50 g. Explain both changes together. |
 | You said “Only a Chicken bowl with Rice will do” and Rice sold out. | Wait for Rice. Your rule still applies.                                                                    |
 
-**What if you save Greens while the 09:00 check is running?** Before saving its answer, fuelr checks that the lunch and settings it used are still current. If they changed, it works from your latest edit. Only the saved result can trigger an alert.
+**What if the 09:00 check overlaps an edit?** Recheck the lunch and settings before committing. If they changed, compute again from the latest choices. Only the saved result can trigger an update.
+
+**What if another edit wins while a dialog is open?** Compare the preview with its starting revision and the saved lunch. If Greens and Water can both fit, [show the £16 combination](user-stories.md#case-38) and ask before saving it. If the edits conflict, show the current choices and ask again. Never silently overwrite a newer change.
 
 ### What can the planner change?
 
@@ -104,15 +128,15 @@ Compare whole lunches by your goals in priority order. Keep a valid draft unless
 - **Use the rest of my credit.** [Keep the £15 bowl](user-stories.md#case-15) and spend as much of the £3 as possible. Use your goals to break ties. With a 50 g target and the default settings, Orange juice and Water together beat slaw.
 - **No goal.** [Choose the first suitable main](user-stories.md#case-13) with the cheapest required options. Leave it at one serving even if repeats are allowed.
 
-Saving preferences in fuelr updates affected drafts and proposed changes in both interfaces. Reconsider quantities fuelr picked and keep those you requested while they fit. Leave placed orders and the Feedr profile unchanged.
+A saved preference applies to affected drafts and proposed changes. Reconsider quantities fuelr picked and keep those the user requested while they fit. Leave placed orders and the Feedr profile unchanged.
 
 <a id="review"></a>
 
 ## 3 · Review exactly what would change
 
-Compare the [shared proposal](domain-model.md#proposal) with the food already ordered. Work out what to **keep, cancel, and order**. Suppose you want to reduce two Waters to one. If ordered separately, cancel one. If Feedr grouped them, the review must explain that you could lose both when cancelling and reordering one.
+Compare the [current proposal](domain-model.md#proposal) with the food already ordered. Work out what to **keep, cancel, and order**. Suppose you want to reduce two Waters to one. If ordered separately, cancel one. If Feedr grouped them, the review must explain that you could lose both when cancelling and reordering one.
 
-Save the [exact review](domain-model.md#review) under the account that opened it. Record the office, dates, vendors, deliveries, items, options, quantities, prices, available employer credit, and expected personal cost. Keep this copy fixed even when the proposal changes.
+Save the [exact review](domain-model.md#review) under the account and link that opened it. Record the office, dates, vendors, deliveries, items, options, quantities, prices, available employer credit, and expected personal cost. Keep this copy fixed even when the proposal changes.
 
 On each [order review](user-stories.md#case-34), show the lunch total and the remaining credit or shortfall. Only explain that employer credit must cover the full cost if the user tries to place an order that exceeds their credit. Keep the personal payment check internal unless it blocks the order or Feedr reports an unexpected cost.
 
@@ -124,11 +148,11 @@ Compare the previous order with your latest proposal to identify what you asked 
 
 Each row starts with the ordered £11 salad and the £13 review for Peas open in Slack.
 
-| What happened meanwhile          | What fuelr shows now                    | What a fresh confirmation would order |
-| -------------------------------- | --------------------------------------- | ------------------------------------- |
-| You bought Water on Feedr.       | Salad and Water ordered. New total £14. | Peas for £2.                          |
-| You added Water in the terminal. | Only salad ordered. New total £14.      | Peas and Water for £3.                |
-| You bought Peas on Feedr.        | Salad and Peas ordered, £13.            | Nothing. You already have the Peas.   |
+| What happened meanwhile      | What fuelr shows now                    | What a fresh confirmation would order |
+| ---------------------------- | --------------------------------------- | ------------------------------------- |
+| You bought Water on Feedr.   | Salad and Water ordered. New total £14. | Peas for £2.                          |
+| You added Water in Messages. | Only salad ordered. New total £14.      | Peas and Water for £3.                |
+| You bought Peas on Feedr.    | Salad and Peas ordered, £13.            | Nothing. You already have the Peas.   |
 
 **The old button sends nothing in all three cases.** The first two reviews both total £14, yet they authorise different orders.
 
@@ -140,10 +164,10 @@ For a [profile review](user-stories.md#case-59), save both lists as they are and
 
 Only the confirmation on the review gives permission. Closing it or typing “yes” elsewhere sends nothing.
 
-1. **Find the review for this account.** If the change has already started, show progress or the result.
-2. **Check again.** Compare fresh Feedr facts with the latest lunch proposal or the profile selections you reviewed. If the terms differ, stop the affected change and show a fresh review. Even a price drop matters. Moving Rice down the menu doesn’t.
-3. **Prevent duplicate orders.** In one database transaction, check that the review is still current, check for conflicting changes, and mark the action pending. If Slack and the terminal confirm together, only one can take this step.
-4. **Send and verify.** Recheck quantities, stock, vendor limits, delivery, and restrictions. Compare the price of the food being added with the remaining employer credit. Stop if the price exceeds that credit, either amount is unknown, or Feedr asks for a personal payment. Record each step and its result by date and item, including any steps never sent.
+1. **Find the review.** Check its owner, issuing link, and status. A closed or missing review never authorises a change. If already confirmed, show progress or the result.
+2. **Check again.** Compare the exact terms with the latest proposal and fresh Feedr facts. If they differ, stop the affected change and show a fresh review. Even a price drop matters. Moving Rice down the menu doesn’t.
+3. **Prevent duplicate orders.** In [one short transaction](data-model.md#postgres), recheck the link, revisions, and conflicting work. Claim the review once. Two open dialogs, a double press, or a repeated submission can’t start the same purchase twice.
+4. **Send and verify.** Recheck quantities, stock, vendor limits, delivery, and restrictions. Compare the price of the food being added with the remaining employer credit. Stop if the price exceeds that credit, either amount is unknown, or Feedr asks for a personal payment. Record each step before sending and its result by date and item afterwards. Account for steps never sent.
 
 | What you confirmed               | What fuelr does                                                                                                                                                                                                                                 |
 | -------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -157,39 +181,26 @@ Only the confirmation on the review gives permission. Closing it or typing “ye
 - **Uncertain order or cancellation** blocks another order on that date.
 - **Unverified profile** blocks new orders across the account. Once verified, a missing Tuesday menu blocks only Tuesday.
 
-<a id="inputs"></a>
-
-<details>
-<summary>How sign-in and saved settings fit around the four operations</summary>
-
-| When                            | What the service does                                                                                                                                                                                                                                                                |
-| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| You connect or switch accounts. | Use a separate sign-in screen and link the private interface to the verified account. On expiry, keep your settings. On a switch, disable the old account’s buttons in that interface.                                                                                               |
-| You disconnect Feedr.           | [Explain what stays](user-stories.md#case-05). Remove the Feedr session and all links for that account. Stop preparation, disable alerts, and discard unsent messages. Keep preferences, upcoming lunch choices, and unresolved results. Recheck on reconnect. Leave automation off. |
-| You type a message.             | In a shared channel, link to a private conversation without showing personal details. In private, the optional language service can interpret your words and estimate missing nutrition. Keep saved Feedr restrictions out of its input. Buttons and menus still work without it.    |
-| You save settings in fuelr.     | Save local choices at the account or date you selected. A time or notification change ends there. A change to tastes, goals, repeat settings, or office days sends the affected dates to Plan. If a save fails, show what’s still in effect.                                         |
-| The timer finishes planning.    | Make drafts visible immediately. [Send one summary](#notifications) per enabled channel if there are new drafts or replacements.                                                                                                                                                     |
-| The service restarts.           | Resume outstanding checks and undelivered alerts from the database. Neither a timer nor an alert can supply confirmation.                                                                                                                                                            |
-
-</details>
-
 <a id="notifications"></a>
 
-## When does fuelr send the daily summary?
+## When does fuelr send a private update?
 
-**Save the drafts.** The service runs Check and Plan on the [office schedule](user-stories.md#case-08). In one database transaction, save the drafts and record which new drafts and replacements each enabled channel needs to announce. **Lunch plan** shows the results immediately, even with both channels off. A manual refresh replies where you asked and creates no extra alert.
+**Prepare and save.** The timer uses [office time](user-stories.md#case-08). It checks when preparation is due or an earlier read needs a retry. Save changed lunches and any [pending updates](data-model.md#updates) together. Home can show the new plan immediately. Sign-in, Home, **Refresh**, and **Prepare draft orders now** return the result directly without a second message.
 
-**Send the [summary](user-stories.md#case-09).** The delivery step decides when to send to each channel. For now, send as soon as preparation finishes. Combine the updates that still apply into one message. If Slack accepts the message while your computer is offline, only the desktop alert remains pending.
+**Send one summary.** With **Private lunch updates** on, combine new drafts, replacements, changes to placed orders, and eligible offers from one check. Keep multiple changes to one lunch together. A price drop alone stays quiet. For a notification covering just Monday, initialise the thread to Monday. A [two-day summary](user-stories.md#case-09) starts without a default date.
 
-**Before each send or retry**, check that the account is connected and the channel is still enabled. Include only current updates you haven’t read in **Lunch plan**. Leave out a date if you’ve skipped lunch, already ordered, or missed the ordering deadline. If nothing remains, send nothing. Slack quiet hours never trigger a retry.
+**Check again before each send or retry.** Use the current account link and settings. Drop changes already seen or superseded. Exclude a draft once the user skips the date, places an order, or misses the deadline. A [returning main offer](user-stories.md#case-31) can still apply to an ordered snack. Recheck availability, credit, restrictions, and any required cancellations first. Keep changes to placed orders and safety warnings distinct from draft reminders.
 
-**If you sign in on another computer**, keep sending alerts to the one you chose. [Moving desktop alerts](user-stories.md#case-09) changes the destination for pending and future desktop alerts. Recheck the destination before delivery. Leave previously delivered alerts and Slack alone.
+| Event                                                        | Delivery decision                                                                                                                                                                                      |
+| ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| A visit to Home, Refresh, or a current review shows a change | Treat the displayed version of each included lunch as seen. A background Home publication, an old review, or an opening of Messages never counts.                                                      |
+| Slack accepts a private message                              | Save its reference and finish delivery. A muted phone or [quiet hours](technology-stack.md#office-time) never cause another send.                                                                      |
+| Slack temporarily refuses delivery                           | Keep the pending dates. Retry after the delay Slack specifies, or back off if none is given. Filter again before retrying.                                                                             |
+| The service loses Slack’s reply                              | Look for the group in the app’s recent DMs. If found, record delivery. If the check fails, retry the lookup while relevant. Resend only after checking for the original and filtering the dates again. |
+| A draft changes after a message was sent                     | Remove obsolete buttons from the earlier message. Always recheck on click, even if updating the message failed. A thread keeps its current date.                                                       |
+| Private updates are switched off                             | Drop pending summaries. Continue to show results of requested actions and warnings on affected orders.                                                                                                 |
 
-**A future option could be “Send my summary at 09:00 wherever I am.”** You’d set the time once. Desktop alerts would follow your Mac’s current time zone. Slack messages could follow your Slack time zone.
-
-In the [New York example](user-stories.md#case-09), Tuesday’s draft would still appear in **Lunch plan** at 04:02. Only the summary would wait until 09:00 in New York. Back in London, the same setting would mean 09:00 in London. If the drafts were ready at 09:02, fuelr would send the summary then.
-
-The existing timer could handle delivery. Preparation and Feedr deadlines would stay on office time. fuelr would still send replies, order results, and allergy warnings straight away.
+**One timer handles due work.** After restart, resume due checks and pending deliveries from the database. A summary is due as soon as preparation finishes. A future delivery schedule could change that time independently of the office schedule.
 
 <a id="feedr"></a>
 
@@ -248,26 +259,26 @@ Example Kitchen and Park Deli both sell £1 Water for Monday’s 12:30–13:00 d
 
 ## Check the design against the 64 scenarios
 
-Open a group to check a specific decision. Each number links to the approved example. The middle column names the operation responsible for that decision.
+Open a group to find the operation responsible for a decision. Each number links to the full example.
 
 <a id="cases-01-11"></a>
 
 <details>
 <summary>01–11 · Finding lunch, signing in, and scheduling</summary>
 
-| Scenario                                         | Operation     | What to check                                                                                                                                                                    |
-| ------------------------------------------------ | ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [01 · Sign in](user-stories.md#case-01)          | Check → Plan  | Offer **Connect Feedr** or **Try again**. Confirm the name, company, and office. Show **Help** beside **Refresh** once the lunch plan opens.                                     |
-| [02 · One shared draft](user-stories.md#case-02) | Plan          | Save Greens in Slack. The terminal shows the same £15 bowl. Feedr still has no order.                                                                                            |
-| [03 · Date and intent](user-stories.md#case-03)  | Check → Plan  | Ask which Monday or orange item when unclear. A comparison clears the date. Answering “Tuesday” sets it for later replies. Undo targets the original edit. Editors only preview. |
-| [04 · Office time](user-stories.md#case-04)      | Check → Plan  | “Today” follows London time. Compare both vendors and use only one vendor and delivery window per lunch.                                                                         |
-| [05 · Change account](user-stories.md#case-05)   | Check         | Switching accounts disables old buttons. Expiry preserves settings. After disconnect, recheck future drafts on reconnect. Preparation and alerts stay off. Orders stay put.      |
-| [06 · Privacy](user-stories.md#case-06)          | Check → Plan  | Use a private conversation. Explain what may be shared. If language help fails, allow manual edits, explain missing estimates, and omit slaw if its dressing can’t be checked.   |
-| [07 · Office days](user-stories.md#case-07)      | Plan → Review | Start with all service days. Allow one extra Thursday. Removing Tuesdays excludes drafts. Each ordered Tuesday requires its own decision before cancellation.                    |
-| [08 · Daily check](user-stories.md#case-08)      | Check → Plan  | Use 09:00 at the office even while traveling. If 08:30 fails to save, show 09:00. With daily preparation off, opening **Lunch plan** still prepares drafts.                      |
-| [09 · Alerts](user-stories.md#case-09)           | Plan          | Send once per enabled channel when ready. Retry failed sends until read in **Lunch plan**. No repeat after quiet hours or a manual refresh. Reading a message never orders food. |
-| [10 · Missing draft](user-stories.md#case-10)    | Check         | Distinguish no service, unpublished menu, missing time, no dishes, closed ordering, and a passed deadline. Show a deadline only if supplied.                                     |
-| [11 · Incomplete data](user-stories.md#case-11)  | Check         | Show the time of the last good check. Retry the missing reads. Retain an unchecked vendor’s draft and keep other dates usable.                                                   |
+| Scenario                                        | Operation     | What to check                                                                                                                                                                    |
+| ----------------------------------------------- | ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [01 · Sign in](user-stories.md#case-01)         | Check → Plan  | Offer **Connect Feedr** or **Try again**. Confirm the name, company, and office. Show **Help** beside **Refresh** once the lunch plan opens.                                     |
+| [02 · Save a draft](user-stories.md#case-02)    | Plan          | Preview Greens on a laptop. Home on a phone shows Rice until the save. Feedr still has no order.                                                                                 |
+| [03 · Date and intent](user-stories.md#case-03) | Check → Plan  | Ask which Monday or orange item when unclear. A comparison clears the date. Answering “Tuesday” sets it for later replies. Undo targets the original edit. Editors only preview. |
+| [04 · Office time](user-stories.md#case-04)     | Check → Plan  | “Today” follows London time. Compare both vendors and use only one vendor and delivery window per lunch.                                                                         |
+| [05 · Change account](user-stories.md#case-05)  | Check         | Reject a second Slack member. Switching disables old buttons. Expiry preserves settings. After disconnect, recheck future drafts on reconnect and leave automatic work off.      |
+| [06 · Privacy](user-stories.md#case-06)         | Check → Plan  | Use a private conversation. Explain what may be shared. If language help fails, allow manual edits, explain missing estimates, and omit slaw if its dressing can’t be checked.   |
+| [07 · Office days](user-stories.md#case-07)     | Plan → Review | Start with all service days. Allow one extra Thursday. Removing Tuesdays excludes drafts. Each ordered Tuesday requires its own decision before cancellation.                    |
+| [08 · Daily check](user-stories.md#case-08)     | Check → Plan  | Use 09:00 at the office even while traveling. If 08:30 fails to save, show 09:00. With daily preparation off, opening **Lunch plan** still prepares drafts.                      |
+| [09 · Updates](user-stories.md#case-09)         | Plan          | Group dates into one private summary. Retry only current, unseen changes. No repeat after quiet hours or a manual refresh. Reading a message never orders food.                  |
+| [10 · Missing draft](user-stories.md#case-10)   | Check         | Distinguish no service, unpublished menu, missing time, no dishes, closed ordering, and a passed deadline. Show a deadline only if supplied.                                     |
+| [11 · Incomplete data](user-stories.md#case-11) | Check         | Show the time of the last good check. Retry the missing reads. Retain an unchecked vendor’s draft and keep other dates usable.                                                   |
 
 </details>
 
@@ -326,7 +337,7 @@ Open a group to check a specific decision. Each number links to the approved exa
 | [37 · Review changes](user-stories.md#case-37)       | Apply → Review | Changes to requirements, vendor, delivery, food, or quantities need review. Menu order alone doesn’t. Unaffected confirmed dates can proceed.                                                    |
 | [38 · Old button](user-stories.md#case-38)           | Apply → Review | After Water is added, pressing the £15 button opens the £16 review. Confirming the new review twice sends just one order.                                                                        |
 | [39 · Website order](user-stories.md#case-39)        | Review → Apply | With £2 Peas ordered, add £1 Water from that vendor only. Explain any switch before proposing it.                                                                                                |
-| [40 · Same total](user-stories.md#case-40)           | Check → Review | The £14 review includes only Peas to order if Water was bought online. If Water was added in the terminal, review both additions. Existing Peas fulfil the request.                              |
+| [40 · Same total](user-stories.md#case-40)           | Check → Review | The £14 review adds only Peas if Water was bought online. If Water was requested in Messages, review both additions. Existing Peas fulfil the request.                                           |
 | [41 · Grouped portions](user-stories.md#case-41)     | Review         | Cancel one of two separate Waters. If grouped, warn that both must be cancelled before reordering one and both could be lost.                                                                    |
 | [42 · Replace food](user-stories.md#case-42)         | Review → Apply | A base change keeps Water. A vendor switch replaces Water too. Show the risk before confirmation. If any prerequisite fails, cancel nothing.                                                     |
 | [43 · Cancel some or all](user-stories.md#case-43)   | Apply          | Check all items first. If only Water is cancellable, offer it separately unless switching vendors. If a cancellation fails midway, stop and show what remains. Emptying a draft cancels nothing. |

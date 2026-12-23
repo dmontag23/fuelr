@@ -1,16 +1,16 @@
-# What should fuelr run on?
+# Running fuelr as a Slack app
 
-**Technology stack · Approved 18 December 2026** · Updated 19 December 2026 · [User stories](user-stories.md#review-index) · [Architecture](architecture.md) · [Domain model](domain-model.md) · [Application logic](application-logic.md#operations)
+**Technology stack · 23 December 2026** · [Architecture](architecture.md) · [User stories](user-stories.md#review-index)
 
-**One codebase, two independent installations.** UnlikelyAI and Sierra will each run their own copy of fuelr. Each company controls its Slack app, service, database, and credentials.
+One installation serves one Slack workspace and one company. It needs an HTTPS address, an always-on application process, PostgreSQL, and a place to store secrets. Users need only Slack and a browser for sign-in.
 
-[Ownership](#ownership) · [Technology choices](#choices) · [Office time](#office-time) · [Stored data](#data) · [Checks](#proof) · [£0 checkout](#checkout)
+[Ownership](#ownership) · [Technology choices](#choices) · [Slack integration](#slack) · [Office time](#office-time) · [Stored data](#data) · [Checks](#proof) · [Checkout](#checkout)
 
 <a id="ownership"></a>
 
 ## Who operates each installation?
 
-Assume one Slack workspace per company. Each team creates an internal app from the same [Slack manifest], a file describing the features and permissions.
+Each company creates an internal app from the same [Slack manifest]. Use separate installations for development, test, and production. Test uses fictional Feedr accounts.
 
 | Reuse at both companies                                               | Keep separate at each company                                       |
 | --------------------------------------------------------------------- | ------------------------------------------------------------------- |
@@ -18,74 +18,78 @@ Assume one Slack workspace per company. Each team creates an internal app from t
 
 Hosting everyone together saves one deployment. It also makes one operator responsible for both companies’ data. Separate installations let either team upgrade or shut down independently.
 
-**At UnlikelyAI**, ask someone staying on the team to install the app and add a second collaborator. Slack may [uninstall the app when the installer leaves][Slack lifecycle]. Check that the team can deploy, rotate credentials, and restore a backup without your account. Until someone takes ownership, I’d use sample data.
+**Before inviting users**, confirm that the company uses Feedr, approves the handling of Feedr sessions, and has named an operator. Give at least two continuing maintainers access. Slack may [uninstall an app when the installer leaves][Slack lifecycle]. Check the team can deploy, rotate secrets, and restore a backup independently.
 
-**At Sierra**, confirm that the office uses Feedr and that the company allows the Slack app, storage of Feedr sessions, an always-on container, and PostgreSQL. Leave the hosting platform, secret manager, and language provider to each team.
+Keep the service portable. Each team chooses its host, secret manager, and optional language provider. An approved operator can promote the tested image unchanged, supplying the target installation’s configuration.
 
 <a id="choices"></a>
 
-## Which tools will we use?
+## Why these tools?
 
-| What fuelr needs                      | Decision                                                      | Why                                                                                                                                                            |
-| ------------------------------------- | ------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Slack, sign-in page, and terminal API | TypeScript, [Node.js 26 LTS], and Slack Bolt                  | Bolt’s [Express receiver] can serve all three in one process.                                                                                                  |
-| Terminal and desktop                  | A small TypeScript client                                     | The service plans lunch. A local helper delivers [desktop alerts](user-stories.md#case-09) with the terminal closed.                                           |
-| Feedr requests                        | Node’s [fetch] and [Zod]                                      | Validate incoming data. A missing price must never become £0.                                                                                                  |
-| Reviews and pending changes           | Managed PostgreSQL with [Kysely] for queries and [migrations] | A short [transaction] lets only one confirmation mark a change as pending.                                                                                     |
-| Daily preparation                     | One timer inside the service                                  | Use Node’s [Temporal date and time API][Temporal] with the office’s time zone, such as `Europe/London`. Record due work in PostgreSQL so it survives restarts. |
-| Messages and nutrition estimates      | An optional language service                                  | fuelr checks the model’s suggestions. [Menus and buttons](user-stories.md#case-06) work without it.                                                            |
-| Deployment                            | One [container image]                                         | Each team supplies its own configuration. The shared code needs no company-specific packages.                                                                  |
+| What fuelr needs                 | Decision                                                      | Why                                                                                                                                                            |
+| -------------------------------- | ------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Slack and the sign-in page       | TypeScript, [Node.js 26][Node.js 26 LTS], and Slack Bolt      | Bolt handles signed Slack interactions. Its [Express receiver] also serves the short-lived sign-in flow and health check.                                      |
+| Feedr requests                   | Node’s [fetch] and [Zod]                                      | Validate incoming data. A missing price must never become £0.                                                                                                  |
+| Reviews and pending changes      | Managed PostgreSQL with [Kysely] for queries and [migrations] | A short [transaction] lets only one confirmation mark a change as pending.                                                                                     |
+| Daily preparation                | One timer inside the service                                  | Use Node’s [Temporal date and time API][Temporal] with the office’s time zone, such as `Europe/London`. Record due work in PostgreSQL so it survives restarts. |
+| Messages and nutrition estimates | An optional language service                                  | fuelr checks the model’s suggestions. [Menus and buttons](user-stories.md#case-06) work without it.                                                            |
+| Deployment                       | One [container image]                                         | Each team supplies its own configuration. The shared code needs no company-specific packages.                                                                  |
 
-**Why TypeScript?** The service and terminal can share definitions of a draft and a review. Bolt already provides the HTTP routes we need. Python with FastAPI and [Bolt for Python] is a close alternative if the long-term maintainers prefer it.
+**Why TypeScript?** TypeScript checks views, events, and interactions against the Slack SDK’s types. Validate incoming payloads at runtime. Keep Slack-specific types at the edge so the planner can be tested directly with the [example menu](user-stories.md#review-example). Pin the exact Node.js version in [`.nvmrc`](../.nvmrc) for development, CI, and the container.
 
-**Why PostgreSQL?** [SQLite] would work on one machine with a persistent disk. Managed PostgreSQL can add a hosting bill. In return, we can use managed backups and replace the application container without moving a database file.
+**Why PostgreSQL?** [SQLite] would work with one process and a persistent disk. PostgreSQL gives concurrent requests a common place to claim a confirmation, supports managed backups, and lets the host replace the application container independently.
 
-**Why just a timer?** A [workflow engine] can resume interrupted work. It still can’t tell us whether Feedr accepted an order before a connection failed. We need to record that uncertainty and check Feedr either way. The service’s timer can handle those checks.
+**Why one timer?** Due times and unfinished work already live in PostgreSQL. A check for due rows handles daily runs, retries, and recovery. A separate scheduler couldn’t determine whether Feedr accepted an order after a lost reply.
 
-**How does Slack reach fuelr?** Use [signed HTTPS requests]. [Acknowledge button presses within three seconds][Slack acknowledgement], then check Feedr. Only Feedr can confirm the order. If the company blocks inbound requests, [Socket Mode] lets fuelr connect out to Slack. The sign-in page and terminal API still need to be reachable by users.
+<a id="slack"></a>
+
+## How does Slack reach fuelr?
+
+Use [signed HTTPS requests] at `/slack/events`. Check the app and workspace, validate incoming data, and identify the member from Slack. Serve browser sign-in at `/connect/` on the same host. The browser gets no reusable Feedr session. Use `/health` for the host’s own checks.
+
+| Need                        | Slack support                                                                                                                                                                                                                                                                                                                                                |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| A private plan              | On [`app_home_opened`](https://docs.slack.dev/reference/events/app_home_opened/), check for the Home tab. [Publish the view](https://docs.slack.dev/reference/methods/views.publish/) for that member. Publish after saved changes too. Prevent a slower refresh from replacing a newer view.                                                                |
+| Questions and replies       | Enable the writable [Messages tab](https://docs.slack.dev/reference/app-manifest/). Subscribe to [`message.im`](https://docs.slack.dev/reference/events/message.im/) with `im:history`. Use `chat:write` to answer in the private thread. Ignore bot echoes and message edits. Deduplicate [Events API](https://docs.slack.dev/apis/events-api/) deliveries. |
+| Mentions in shared channels | Subscribe to [`app_mention`](https://docs.slack.dev/reference/events/app_mention/) with `app_mentions:read` when introducing the private redirect. A mention gets a link to the private conversation. No channel history access is needed.                                                                                                                   |
+| Previews and confirmations  | [Acknowledge][Slack acknowledgement] promptly. An ordinary message gets a button to open a [dialog](https://docs.slack.dev/surfaces/modals/). Use the button’s [single-use trigger](https://docs.slack.dev/interactivity/handling-user-interaction/) within three seconds. Open a loading view first if needed.                                              |
+| Private updates             | [Post to the app’s DM](https://docs.slack.dev/reference/methods/chat.postMessage/) and respect [retry delays](https://docs.slack.dev/apis/web-api/rate-limits/). Save the message reference to [remove obsolete actions](https://docs.slack.dev/reference/methods/chat.update/).                                                                             |
+
+Add each permission with its first use. Keep credentials, personal facts, and order terms out of button values. Use opaque references and verify their ownership on every action.
+
+**If a summary’s delivery is uncertain**, use the private conversation ID from Slack and an opaque group reference in a [block ID](https://docs.slack.dev/reference/block-kit/blocks/actions-block/) to find fuelr’s own message in [DM history](https://docs.slack.dev/reference/methods/conversations.history/). Limit the lookup to that send window. Discard the contents after checking. Verify this recovery path in Slack before relying on it. A lost acknowledgement can still leave delivery uncertain, so keep Home up to date independently.
 
 <a id="office-time"></a>
 
 ## What happens when you travel?
 
-**Prepare on office time. Send the summary when it’s ready.** The delivery office sets the time zone for [“today”](user-stories.md#case-04) and the daily start time. A 09:00 start stays at 09:00 through daylight saving changes. Travel leaves your office days and [ordering deadlines][Feedr deadlines] unchanged.
+[Daily preparation](user-stories.md#case-08), “today”, and [ordering deadlines][Feedr deadlines] follow the delivery office. Store the chosen local time and the office’s time zone. Recalculate the next run using the local date so 09:00 stays at 09:00 through clock changes.
 
-In the [New York example](user-stories.md#case-09), fuelr sends the summary at 09:02 in London. That’s 04:02 in New York. You can silence the alert while you sleep.
+In the [New York example](user-stories.md#case-09), the 09:02 London summary arrives in Slack at 04:02 in New York. Slack’s [notification schedule][Slack quiet hours] and [time zone settings][Slack time zone] control when devices alert the user. Ending quiet hours does not trigger a second message from fuelr.
 
-| Where | What to set                                                                                                                                                                                                                       |
-| ----- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Slack | In **Preferences**, set your [notification schedule][Slack quiet hours] to start at 09:00 under **Working hours**. Under **Language & region**, turn on [Set time zone automatically][Slack time zone] so those hours follow you. |
-| Mac   | If you also use computer notifications, use [Focus][Mac Focus] to silence them overnight.                                                                                                                                         |
-
-Quiet hours can silence other notifications too. Without them, the alert could wake you at 04:02. With them, you can open the message when you wake up. Neither setting guarantees a fresh alert at 09:00.
-
-**Could fuelr send just the summary at 09:00 wherever I am?** That would be a future setting. Slack supports [scheduled messages][Slack scheduled messages]. If [fuelr waits until 09:00 local time](application-logic.md#notifications), it can check whether you still need the message before sending it. That works for both Slack and desktop alerts. For now, fuelr needs only the office time zone and one timer.
+The [delivery step](application-logic.md#notifications) runs after preparation. A future setting to delay a summary could change when delivery is due, then recheck its contents before sending. The planner would still follow the office clock.
 
 <a id="data"></a>
 
 ## What should survive a restart?
 
-The approved [data model](data-model.md) shows which records support these decisions and when fuelr can remove them.
+The [data model](data-model.md#tables) specifies what to retain and when to remove it. Each installation encrypts its reusable Feedr sessions with a [separate key] outside the database. Keep passwords, tokens, request bodies, and private lunch and profile details out of [logs]. Never send saved Feedr restrictions to the language service.
 
-Review a £15 bowl in Slack, add Water in the terminal, and restart fuelr. [The old button must open the £16 review](user-stories.md#case-38). Feedr has seen neither draft.
-
-- **Keep what only fuelr knows.** Account links, [Slack thread links](data-model.md#slack-threads), preferences, schedules, the [last checked draft and timestamp](user-stories.md#case-11), edits, exact reviews, pending changes, results, and alert delivery status.
-- **Recheck current facts.** Read menus, credit, restrictions, and orders from Feedr. Retain only the details needed to explain a draft, compare a review, or investigate an uncertain result.
-- **Protect account access.** Encrypt reusable Feedr sessions with a [separate key] per installation. Store each key outside the database. Exclude credentials and personal details from [logs]. Never send saved Feedr restrictions to the language service.
+A restart may end an unfinished sign-in or editor preview. It must preserve a saved draft, a thread’s date, the exact terms of an open review, pending messages, and evidence of any write that might have reached Feedr.
 
 <a id="proof"></a>
 
-## How will we know this is enough?
+## How do we check the integration?
 
-Start with the [example menu](user-stories.md#review-example), a simulated Feedr service, and the [Node test runner].
+Test the lunch rules with the [Node test runner], simulated Feedr, and a controlled clock. Test transactions against real PostgreSQL. Exercise the Slack boundary with signed event fixtures and a test app in Slack.
 
-| Try this                                                                                               | Expected result                                                                               |
-| ------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------- |
-| On 21 Dec, turn off your Mac in New York before [09:00 in London](user-stories.md#case-08).            | Start at 04:00 in New York. Send one DM when the draft is ready. No order is placed.          |
-| Slack is down until 09:00 in New York. Open **Lunch plan** in the terminal at 08:00.                   | Tuesday’s draft is already there. Reading the update prevents a late DM when Slack returns.   |
-| Add Water to the £15 bowl. Try the old button, then confirm the £16 review in both interfaces at once. | The old button orders nothing. The two confirmations send one order.                          |
-| Let the simulator accept that order, drop its reply, and restart fuelr.                                | fuelr [checks the result](user-stories.md#case-46). It never automatically resends the order. |
-| Run the same release in a second test workspace with its own database.                                 | A link or terminal session from the first installation grants no access to the second.        |
+| Try this                                                  | Expected result                                                                |
+| --------------------------------------------------------- | ------------------------------------------------------------------------------ |
+| Open Home, then Messages, as two members.                 | Each sees only their own plan. Opening Messages doesn’t count as reading Home. |
+| Replay a message or double-submit a review.               | One edit or one order attempt.                                                 |
+| Delay a morning message and open Home.                    | Changes shown in Home are omitted on retry.                                    |
+| Drop Feedr’s reply and restart.                           | fuelr [checks the order](user-stories.md#case-46) without resubmitting it.     |
+| Run the same image against two independent installations. | A sign-in link or Slack action from one grants no access to the other.         |
 
 <a id="checkout"></a>
 
@@ -118,19 +122,14 @@ fuelr checks the receipt for personal credits used and any amount due. It shows 
 [transaction]: https://www.postgresql.org/docs/current/explicit-locking.html#LOCKING-ROWS
 [Temporal]: https://nodejs.org/en/blog/release/v26.0.0
 [container image]: https://docs.docker.com/learn/content/what-is-a-container/
-[Bolt for Python]: https://docs.slack.dev/tools/bolt-python/reference/adapter/fastapi/index.html
 [SQLite]: https://www.sqlite.org/whentouse.html
-[workflow engine]: https://docs.dbos.dev/architecture
 [signed HTTPS requests]: https://docs.slack.dev/authentication/verifying-requests-from-slack/
 [Slack acknowledgement]: https://docs.slack.dev/tools/bolt-js/concepts/acknowledge/
-[Socket Mode]: https://docs.slack.dev/apis/events-api/comparing-http-socket-mode/
 [separate key]: https://cheatsheetseries.owasp.org/cheatsheets/Cryptographic_Storage_Cheat_Sheet.html#separation-of-keys-and-data
 [logs]: https://cheatsheetseries.owasp.org/cheatsheets/Logging_Cheat_Sheet.html#data-to-exclude
 [Node test runner]: https://nodejs.org/api/test.html
 [Slack quiet hours]: https://slack.com/help/articles/214908388-Pause-your-Slack-notifications
 [Slack time zone]: https://slack.com/help/articles/219889247-Manage-your-time-zone-preferences
-[Mac Focus]: https://support.apple.com/en-gb/guide/mac-help/mchl613dc43f/27/mac/27
-[Slack scheduled messages]: https://docs.slack.dev/reference/methods/chat.scheduleMessage/
 [Feedr deadlines]: https://feedrhelp.zendesk.com/hc/en-us/articles/38202699809169-How-ordering-deadlines-work
 [Feedr terms]: https://feedr.co/en-gb/about/terms-and-conditions
 
