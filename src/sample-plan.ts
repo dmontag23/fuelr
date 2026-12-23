@@ -1,8 +1,15 @@
 import type { LunchPlan } from "#src/lunch-plan.ts";
 
+export const sampleAccount = {
+	name: "Alex Morgan",
+	email: "alex.morgan@example.com",
+	company: "Example Company",
+	office: "London office",
+};
+
 export function samplePlan(): LunchPlan {
 	return {
-		office: "London office",
+		office: sampleAccount.office,
 		days: [
 			{
 				date: Temporal.PlainDate.from("2026-12-21"),

@@ -28,6 +28,11 @@ export function formatPrice(pence: number) {
 	return pounds.format(pence / 100);
 }
 
+export function formatSlackTime(date: Date) {
+	const seconds = Math.floor(date.getTime() / 1000);
+	return `<!date^${seconds}^{time}|${date.toUTCString()}>`;
+}
+
 export function formatDeliveryDate(date: Temporal.PlainDate) {
 	return date.toLocaleString("en-GB", {
 		weekday: "short",

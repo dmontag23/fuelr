@@ -2,9 +2,9 @@
 
 **Application logic · Approved 18 December 2026** · Updated 20 December 2026 · [User stories](user-stories.md#review-index) · [Architecture](architecture.md) · [Domain model](domain-model.md)
 
-You’ve ordered Tuesday’s £11 Lentil salad. In Slack you ask **“Add Peas on Tuesday.”** Open the terminal and you’ll see a £13 proposal. The salad is still the only thing ordered.
+The user has ordered Tuesday’s £11 Lentil salad. In Slack, they ask **“Add Peas on Tuesday.”** In the terminal, the user sees a £13 proposal. The salad is still the only thing ordered.
 
-**How do the Peas get ordered?** You confirm the exact change in either interface. The same service checks it, sends it to Feedr, and finds out whether Feedr accepted it.
+**How do the Peas get ordered?** The user confirms the exact change in either interface. The same service checks it, sends it to Feedr, and finds out whether Feedr accepted it.
 
 <a id="operations"></a>
 
@@ -53,7 +53,7 @@ Switching dates never repeats or reverses an edit. If the previous message chang
 
 Read just what’s needed. **Full menu** can show both vendors even on a skipped day. **Feedr profile** needs the two saved lists. **Lunch plan** checks upcoming dates, menus, orders, credit, and restrictions.
 
-**Is the sold-out Chicken bowl still coming?** Check the order on Feedr. A sell-out only tells you whether you can buy another one.
+**Is the sold-out Chicken bowl still coming?** Check the order on Feedr. A sell-out only means the user can’t buy another bowl.
 
 If Monday’s check fails, show the last good draft with its timestamp. Pause orders and cancellations for Monday, offer **Try again**, and continue with Tuesday. If just Park Deli fails to load, keep any Park Deli draft until it can be checked.
 
@@ -114,7 +114,7 @@ Compare the [shared proposal](domain-model.md#proposal) with the food already or
 
 Save the [exact review](domain-model.md#review) under the account that opened it. Record the office, dates, vendors, deliveries, items, options, quantities, prices, available employer credit, and expected personal cost. Keep this copy fixed even when the proposal changes.
 
-On each [order review](user-stories.md#case-34), show the lunch total and the credit that would remain. Keep the personal payment check internal unless it blocks the order or Feedr reports an unexpected cost.
+On each [order review](user-stories.md#case-34), show the lunch total and the remaining credit or shortfall. Only explain that employer credit must cover the full cost if the user tries to place an order that exceeds their credit. Keep the personal payment check internal unless it blocks the order or Feedr reports an unexpected cost.
 
 For example, you open the £17 review for salad and 3 × Peas, then switch off repeated sides. fuelr now proposes the £16 lunch with Peas and Orange slaw. The old button opens that new review and orders nothing.
 
@@ -257,7 +257,7 @@ Open a group to check a specific decision. Each number links to the approved exa
 
 | Scenario                                         | Operation     | What to check                                                                                                                                                                    |
 | ------------------------------------------------ | ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [01 · Sign in](user-stories.md#case-01)          | Check → Plan  | Explain employer credit once at setup. Show the office, Monday’s draft, Tuesday’s order, and Wednesday’s missing menu. Offer retry on failure and help on each screen.           |
+| [01 · Sign in](user-stories.md#case-01)          | Check → Plan  | Offer **Connect Feedr** or **Try again**. Confirm the name, company, and office. Show **Help** beside **Refresh** once the lunch plan opens.                                     |
 | [02 · One shared draft](user-stories.md#case-02) | Plan          | Save Greens in Slack. The terminal shows the same £15 bowl. Feedr still has no order.                                                                                            |
 | [03 · Date and intent](user-stories.md#case-03)  | Check → Plan  | Ask which Monday or orange item when unclear. A comparison clears the date. Answering “Tuesday” sets it for later replies. Undo targets the original edit. Editors only preview. |
 | [04 · Office time](user-stories.md#case-04)      | Check → Plan  | “Today” follows London time. Compare both vendors and use only one vendor and delivery window per lunch.                                                                         |

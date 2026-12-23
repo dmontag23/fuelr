@@ -42,6 +42,10 @@ test("Monday’s review lists the whole dish beside a self-contained cost breakd
 		],
 		["*~50 g protein*\n🎯 On target", "*£15 total*\n£3 of £18 credit left"],
 	]);
+	assert.doesNotMatch(
+		JSON.stringify(review.blocks),
+		/place an order|cover the full cost/i,
+	);
 	assert.equal(review.submit, undefined);
 	assert(!review.blocks.some((block) => block.type === "actions"));
 });

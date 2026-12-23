@@ -1,18 +1,21 @@
 import "./check-node-version.ts";
 import { once } from "node:events";
 import { ExpressReceiver, LogLevel } from "@slack/bolt";
+import { sampleSignInRouter } from "#src/browser/sample-sign-in.ts";
+import { SignIns } from "#src/sign-in.ts";
 import { createSlackApp, type GetLunchPlanForUser } from "#src/slack/app.ts";
 import { samplePlan } from "./sample-plan.ts";
 
 export interface ServerEnvironment {
 	FUELR_MODE: "sample";
+	FUELR_PUBLIC_URL: string;
 	SLACK_BOT_TOKEN: string;
 	SLACK_SIGNING_SECRET: string;
 }
 
 type RawServerEnvironment = { [Key in keyof ServerEnvironment]?: string };
 
-export function createService(
+export async function createService(
 	env: RawServerEnvironment,
 	getLunchPlanForUser: GetLunchPlanForUser = async () => samplePlan(),
 ) {
@@ -24,6 +27,15 @@ export function createService(
 	const signingSecret = env.SLACK_SIGNING_SECRET?.trim();
 	if (!botToken) throw new Error("SLACK_BOT_TOKEN is required.");
 	if (!signingSecret) throw new Error("SLACK_SIGNING_SECRET is required.");
+	const publicUrl = URL.parse(env.FUELR_PUBLIC_URL ?? "");
+	if (
+		publicUrl?.protocol !== "https:" ||
+		publicUrl.href !== `${publicUrl.origin}/`
+	) {
+		throw new Error(
+			"Set FUELR_PUBLIC_URL to the public HTTPS address without a path.",
+		);
+	}
 
 	const receiver = new ExpressReceiver({
 		signingSecret,
@@ -33,7 +45,20 @@ export function createService(
 		response.json({ status: "ok" });
 	});
 
-	return createSlackApp({ receiver, botToken, mode, getLunchPlanForUser });
+	const signIns = new SignIns();
+	const slack = await createSlackApp({
+		receiver,
+		botToken,
+		mode,
+		getLunchPlanForUser,
+		signIns,
+		publicOrigin: publicUrl.origin,
+	});
+	receiver.router.use(
+		"/connect",
+		sampleSignInRouter(signIns, publicUrl.origin, slack),
+	);
+	return slack;
 }
 
 if (import.meta.main) {

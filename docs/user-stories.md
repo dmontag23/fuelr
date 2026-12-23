@@ -121,17 +121,15 @@ Figures are per serving. **~** marks a fuelr estimate. Other figures come from F
 
 ### 01 · See your lunches after signing in
 
-Open **Apps → fuelr** in Slack or run `fuelr` in the terminal. Choose **Connect Feedr** to sign in through your browser. fuelr never asks for your password in Slack. If sign-in fails, fuelr explains why and offers **Try again**.
+The user opens **Apps → fuelr** in Slack or runs `fuelr` in the terminal, then chooses **Connect Feedr** to sign in through a browser. fuelr never asks for a password in Slack. If sign-in fails, fuelr explains why and offers **Try again**.
 
-After signing in, check your name, company, and office. The first time you connect your account, fuelr explains how it uses your credit.
+After signing in, the user sees their name, company, and office. They can choose **Back to Slack** or return to the terminal to see their lunch plan.
 
-> I’ll only place an order if I can confirm your employer credit covers the full cost.
+The user can start [without a nutrition goal](#case-13) or set one straight away.
 
-You can use fuelr [without a nutrition goal](#case-13) or set one straight away.
+In Slack, the user sees their current **Lunch plan** on the **Home** tab. **Help** appears beside **Refresh**. It explains what fuelr does and what each lunch status means. The **Messages** tab contains [private updates](#case-09) and [conversations about a lunch](#case-03). Menus, editors, and order reviews open in dialogs. The terminal opens the same plan.
 
-In Slack, **Home** shows your current **Lunch plan**. Choose **Home → Help** to learn what fuelr does and what each lunch status means. Use **Messages** for [private updates](#case-09) and [conversations about a lunch](#case-03). Menus, editors, and order reviews open in dialogs. The terminal opens the same plan.
-
-Suppose you set a 50 g protein goal and already ordered Tuesday’s salad on Feedr. Each date is the day lunch arrives.
+Suppose the user set a 50 g protein goal and already ordered Tuesday’s salad on Feedr. Each date is the day lunch arrives.
 
 | Delivery date | Status           | Lunch                                                           | Next step        |
 | ------------- | ---------------- | --------------------------------------------------------------- | ---------------- |
@@ -139,7 +137,7 @@ Suppose you set a 50 g protein goal and already ordered Tuesday’s salad on Fee
 | Tue 22 Dec    | Ordered on Feedr | Example Kitchen · Lentil salad, £11                             | **View order**   |
 | Wed 23 Dec    | Waiting for menu | Feedr hasn’t published Wednesday’s menu yet.                    | **View details** |
 
-In **Settings** you can change your office days, goals, and alerts. **Help** lists the actions available where you are.
+In **Settings**, the user can change their office days, goals, and alerts. **Help** lists the actions available on the current screen.
 
 <a id="case-02"></a>
 
@@ -171,7 +169,7 @@ The change appears in **Home** and the terminal immediately. Looking at Tuesday 
 
 > **You** · Oh wait, I meant Tuesday, sorry.
 >
-> **fuelr** · I’ll use Tue 22 Dec for this thread. Your draft is the £11 Lentil salad.
+> **fuelr** · This thread now covers Tue 22 Dec. Your draft is the £11 Lentil salad.
 >
 > **You** · How much protein does it have?
 >
@@ -212,11 +210,11 @@ Even when the date is clear, “Add orange” prompts “Orange juice or Orange 
 
 ### 04 · See which vendor best fits Monday’s goal
 
-“Today” and “tomorrow” use the office’s local date. If it’s Sunday where you are and Monday in London, asking about today’s lunch opens **Mon 21 Dec · London office**.
+“Today” and “tomorrow” use the office’s local date. If it’s Sunday for the user but Monday at the London office, asking about today’s lunch opens **Mon 21 Dec · London office**.
 
-**Any vendor** is the default. fuelr compares whole lunches from every vendor still taking orders for Monday. Everything for Monday, including later additions, comes from one vendor in one delivery window. You see the vendor and time with your draft.
+**Any vendor** is the default. fuelr compares whole lunches from every vendor still taking orders for Monday. Everything for Monday, including later additions, comes from one vendor in one delivery window. The user sees the vendor and delivery time on the draft.
 
-With a 50 g protein goal, you see Example Kitchen’s £15 bowl with Rice and Extra chicken. If only Park Deli is open, you see its £14 Chicken wrap. Both menus are in **Full menu**. You can choose a different vendor for Monday without changing Tuesday. See [scenario 22](#case-22).
+With a 50 g protein goal, the user sees Example Kitchen’s £15 bowl with Rice and Extra chicken. If only Park Deli is open, the draft shows its £14 Chicken wrap. Both menus are in **Full menu**. The user can choose a different vendor for Monday without changing Tuesday. See [scenario 22](#case-22).
 
 <a id="case-05"></a>
 
@@ -228,7 +226,7 @@ With a 50 g protein goal, you see Example Kitchen’s £15 bowl with Rice and Ex
 
 **You choose Disconnect Feedr.** Suppose you picked Water for Monday and skipped Wednesday. Before you disconnect, fuelr explains what will happen.
 
-> Disconnecting signs you out of fuelr in Slack and the terminal. Daily preparation and notifications stop. I’ll keep your preferences, upcoming drafts, and skipped days. Your orders on Feedr stay as they are.
+> Disconnecting signs you out of fuelr in Slack and the terminal. Daily preparation and notifications stop. You keep your preferences, upcoming drafts, and skipped days. Your orders on Feedr stay as they are.
 
 When you disconnect, fuelr removes its access to Feedr, disables old reviews, and discards unsent alerts. Reconnect the same account before Monday. fuelr checks Feedr again, keeps Water if it still fits, and leaves Wednesday skipped. You can review Monday’s lunch right away. Daily preparation and notifications stay off until you turn them back on.
 
@@ -238,7 +236,7 @@ If you disconnected while an [order was uncertain](#case-46), fuelr checks what 
 
 ### 06 · Choose food when fuelr can’t interpret messages
 
-Normally, “Make Monday lighter” prompts “Fewer calories or fewer items?” If the language service is unavailable, fuelr says “I can’t interpret messages or estimate new nutrition figures right now.”
+Normally, “Make Monday lighter” prompts “Fewer calories or fewer items?” If the language service is unavailable, the user sees “fuelr can’t interpret messages or estimate new nutrition figures right now.”
 
 You can still use **Full menu** and **Edit draft**. Suppose you avoid orange juice in food. If fuelr can’t check the slaw dressing against that preference, it leaves the slaw out of Monday’s draft order and explains why.
 
@@ -264,7 +262,7 @@ Remove Tuesday from **Office days**. fuelr removes Tuesday’s draft orders from
 
 “You’ve ordered a Lentil salad for Tue 22 Dec, £11. Keep or cancel this order?”
 
-The same message offers **Keep order** and **Confirm cancellation**. Only **Confirm cancellation** asks Feedr to cancel the salad. Closing the question keeps it. If Feedr no longer allows cancellation, fuelr tells you the salad stays ordered.
+The same message offers **Keep order** and **Confirm cancellation**. Only **Confirm cancellation** asks Feedr to cancel the salad. Closing the question keeps it. If Feedr no longer allows cancellation, fuelr tells the user that the salad stays ordered.
 
 <a id="case-08"></a>
 
@@ -274,7 +272,7 @@ Turn on **Prepare draft orders daily** and choose **09:00 · London office time*
 
 At 09:00, fuelr checks upcoming menus and orders on Feedr. It prepares a draft for each office day when ordering is open and you haven’t already ordered or skipped lunch. It keeps the food you chose if it’s still available and looks for a better match to your goals for the rest. It never orders automatically.
 
-If you change the start time to 08:30 and the change fails, fuelr reports the actual schedule. For example, “I couldn’t save 08:30. I’ll still prepare draft orders at 09:00.”
+If the user tries to change the start time to 08:30 and the change fails, fuelr reports the actual schedule. For example, “The change to 08:30 didn’t save. fuelr will still prepare drafts at 09:00.”
 
 Turning off **Prepare draft orders daily** stops the scheduled preparation. If you sign in, open **Lunch plan**, or choose **Prepare draft orders now**, fuelr still prepares draft orders using the latest Feedr menus.
 
@@ -329,11 +327,11 @@ A **published menu** means Feedr has released the menu for that date. **Open for
 
 Open **Wed 23 Dec** in **Lunch plan**. Here are six possible explanations for a missing draft order.
 
-| What fuelr learns from Feedr                     | What fuelr tells you                                                                               |
+| What fuelr learns from Feedr                     | What the user sees                                                                                 |
 | ------------------------------------------------ | -------------------------------------------------------------------------------------------------- |
 | No lunch service                                 | “Your office has no lunch delivery on Wednesday.”                                                  |
 | Menu unpublished                                 | “Feedr hasn’t published Wednesday’s menu yet.”                                                     |
-| Menu published without a delivery time           | “Feedr hasn’t listed a delivery time. I need a time to find the vendors and dishes for Wednesday.” |
+| Menu published without a delivery time           | “Feedr hasn’t given a delivery time for Wednesday, so fuelr can’t show you the vendors or dishes.” |
 | Delivery listed without dishes                   | “The 12:30 menu has no items yet.”                                                                 |
 | Feedr isn’t accepting orders and gives no reason | “Feedr isn’t accepting orders for Wednesday’s 12:30 delivery right now.”                           |
 | Ordering deadline passed                         | “Ordering for Wednesday’s 12:30 delivery has ended. You have no order on Feedr.”                   |
@@ -346,11 +344,11 @@ fuelr shows a deadline only if Feedr supplies one. If Wednesday’s menu becomes
 
 At 09:00, fuelr prepared Monday’s £15 draft order. At 10:00, you open **Lunch plan**. Feedr returns Tuesday’s menu but doesn’t respond for Monday.
 
-“I couldn’t reach Feedr for Monday. You’re seeing the 09:00 draft order. I can’t tell whether the menu, prices, your credit, or your orders have changed since 09:00. I haven’t sent an order or cancellation request.”
+“Feedr didn’t respond for Monday. You’re seeing the 09:00 draft. The menu, prices, your credit, or your orders may have changed since then. No order or cancellation request was sent.”
 
 You can read the earlier draft order. **Try again** asks Feedr for Monday’s menu, stock, credit, order status, and cancellation options. Until fuelr can verify those details, it won’t place or cancel an order for Monday. Meanwhile, fuelr can prepare Tuesday’s draft order from Tuesday’s menu.
 
-If Park Deli’s menu alone fails to load, you see “I could only check Example Kitchen.” fuelr keeps any Park Deli draft until it can check again.
+If Park Deli’s menu alone fails to load, the user sees “Only Example Kitchen’s menu loaded.” fuelr keeps any Park Deli draft until it can check again.
 
 If the connection failed after fuelr sent an order, fuelr first tries to find out whether Feedr accepted the order. See [scenario 46](#case-46).
 
@@ -435,17 +433,17 @@ Open Monday’s lunch and choose **Full menu**. Browse both vendors by category,
 
 Browse **Park Deli → Drinks**. Go back and your Example Kitchen draft is unchanged. Choose **Edit draft** from that menu instead and the editor opens on Park Deli’s drinks. You can preview the [vendor switch](#case-22) before saving.
 
-fuelr marks an unavailable salad **Sold out**. If you asked for no Cheese, you see **Excluded for Monday** beside Cheese. You can still choose the bowl.
+fuelr marks an unavailable salad **Sold out**. A user who asked for no Cheese sees **Excluded for Monday** beside Cheese. They can still choose the bowl.
 
-“Add Water” uses your current vendor. With no vendor chosen, fuelr takes the first identical offer on the menu, Example Kitchen’s £1 Water. If offers differ, it asks you to choose.
+“Add Water” uses the current vendor. With no vendor chosen, fuelr takes the first identical offer on the menu, Example Kitchen’s £1 Water. If offers differ, fuelr asks the user to choose.
 
 <a id="case-18"></a>
 
 ### 18 · Compare the bases before changing your draft order
 
-In **Edit draft**, compare Rice and Greens. With a protein goal you see about 4 g of protein for Rice and 2 g for Greens. Choose **All macros** to see calories, protein, carbs, and fat together under each choice. The names and selections stay in place.
+In **Edit draft**, compare Rice and Greens. With a protein goal, the user sees about 4 g of protein for Rice and 2 g for Greens. Choose **All macros** to see calories, protein, carbs, and fat together under each choice. The names and selections stay in place.
 
-In the editor and **Full menu**, fuelr initially shows just the figures for your goals, in priority order. With no goals, choose **Show nutrition** to reveal the figures.
+In the editor and **Full menu**, fuelr initially shows just the figures for the user’s goals, in priority order. With no goals, choose **Show nutrition** to reveal the figures.
 
 Or ask “Which base has fewer carbs?” fuelr answers “The Greens base has about 8 g of carbs. Rice has about 40 g. Either choice is included in the £13 price.” Your draft order stays the same.
 
@@ -455,7 +453,7 @@ If Monday’s draft order is the bowl with Rice and Extra chicken, say “Use Gr
 
 ### 19 · See where the numbers come from
 
-Choose **Nutrition for this lunch** on Monday’s draft or placed order. You see just that lunch, with a breakdown for each item and option. Use [**Full menu**](#case-17) to compare other food.
+Choose **Nutrition for this lunch** on Monday’s draft or placed order. The user sees just that lunch, with a breakdown for each item and option. Use [**Full menu**](#case-17) to compare other food.
 
 Feedr supplied the figures for the bowl. fuelr estimated the figures for Rice and Extra chicken. The **~** marks each estimate and every total that includes an estimate.
 
@@ -492,11 +490,11 @@ For a protein goal, fuelr prefers lunches with known or estimated protein. If no
 
 ### 22 · Choose a different main or vendor for Monday
 
-You added Water to Example Kitchen’s bowl with Rice and Extra chicken. That’s £16.
+The user added Water to Example Kitchen’s bowl with Rice and Extra chicken. That’s £16.
 
-“Swap the bowl for Lentil salad” gives you salad and Water for £12. If the salad has sold out, fuelr explains why it kept the £16 draft.
+“Swap the bowl for Lentil salad” changes the draft to salad and Water for £12. If the salad has sold out, fuelr explains why it kept the £16 draft.
 
-Or choose **Change vendor → Park Deli**. You see the wrap and Water for £15. If you’d added Peas too, fuelr would show you’d lose them. **Save draft order** selects Park Deli for Monday. **Discard edits** keeps the £16 lunch. Neither places an order.
+With **Change vendor → Park Deli**, the user sees the wrap and Water for £15. If the draft also included Peas, fuelr warns that switching vendors would remove them. **Save draft order** selects Park Deli for Monday. **Discard edits** keeps the £16 lunch. Neither places an order.
 
 Choose **Change vendor → Any vendor** to compare both menus again.
 
@@ -522,7 +520,7 @@ Open Monday’s editor at Example Kitchen. Try each request on its own, then sav
 | “Salad, both drinks, and dip.” | Lentil salad, Orange juice, Water, and Chilli dip | £14.50 |
 | “Bowl and salad.” (£24 credit) | Chicken bowl with Rice, plus Lentil salad         | £24    |
 
-“Wrap and Peas” fits your £18 credit, but no vendor sells both. fuelr asks you to choose between the wrap and a lunch with Peas before changing anything.
+“Wrap and Peas” fits the £18 credit, but no vendor sells both. fuelr asks the user to choose between the wrap and a lunch with Peas before changing anything.
 
 Under **Drinks**, change the quantity beside **Water** from one to two. The name stays the same and the price for two is £2. Saying “Two Waters” also means two in total. “One more Water” then raises the quantity to three. “Remove one” brings the quantity back to two.
 
@@ -554,7 +552,7 @@ If you agree, Monday’s £18 draft order now includes the bowl with Rice and Ch
 
 ### 27 · Keep chicken out of Monday’s lunch
 
-“No chicken on Monday” excludes the bowl, wrap, and Extra chicken. You get Lentil salad, Peas, Orange slaw, and Orange juice for £18. Both sides help bring the lunch to 49 g of protein. If the salad sells out, you see “No main meets your request.” Chicken stays excluded until you change the request.
+“No chicken on Monday” excludes the bowl, wrap, and Extra chicken. The draft includes Lentil salad, Peas, Orange slaw, and Orange juice for £18. Both sides help bring the lunch to 49 g of protein. If the salad sells out, the user sees “No main meets your request.” Chicken stays excluded until the user changes the request.
 
 “I’d like the salad” still allows fuelr to propose the bowl if the salad sells out.
 
@@ -562,19 +560,19 @@ If you agree, Monday’s £18 draft order now includes the bowl with Rice and Ch
 
 ### 28 · Get a better lunch when the menu changes
 
-You chose Water. fuelr picked Lentil salad, Peas, and Orange slaw. That’s £17 for 48 g of protein. Suppose the bowl returns to the menu or drops from £17 to £13. Either way, you get one message.
+The user chose Water. fuelr picked Lentil salad, Peas, and Orange slaw. That’s £17 for 48 g of protein. Suppose the bowl returns to the menu or drops from £17 to £13. Either way, the user receives one message.
 
-“I kept your Water and replaced the salad, Peas, and slaw with a Chicken bowl with Rice and Extra chicken. Monday’s draft order now costs £16 and meets your 50 g protein goal.”
+“Monday’s draft still includes your Water. The Chicken bowl with Rice and Extra chicken replaces the salad, Peas, and slaw. Lunch now costs £16 and meets your 50 g protein goal.”
 
-While your draft is still available, fuelr changes its picks only for a better match to your goals. If you chose the salad, it stays. A £1 drop for the same food lowers the total without an alert. **Pick again** compares the menu on request.
+While the draft is still available, fuelr changes its picks only for a better match to the user’s goals. If the user chose the salad, it stays. A £1 drop for the same food lowers the total without an alert. **Pick again** compares the menu on request.
 
 <a id="case-29"></a>
 
 ### 29 · See when fuelr will switch vendors for you
 
-The bowl sells out. fuelr proposes Lentil salad, Peas, Orange slaw, and Orange juice for £18. If the salad sells out too, fuelr tells you it picked Park Deli’s £14 Chicken wrap.
+The bowl sells out. fuelr proposes Lentil salad, Peas, Orange slaw, and Orange juice for £18. If the salad sells out too, fuelr tells the user it picked Park Deli’s £14 Chicken wrap.
 
-Add Water. When the bowl returns, you see “I switched to Example Kitchen to reach 50 g of protein. Your bowl with Rice, Extra chicken, and Water costs £16.” A tie keeps your draft unchanged.
+The user adds Water. When the bowl returns, the user sees “Monday’s lunch is now from Example Kitchen to meet your 50 g protein goal. Your bowl with Rice, Extra chicken, and Water costs £16.” A tie keeps the draft unchanged.
 
 fuelr keeps the food you chose while it’s available. If you chose Park Deli, the wrap stays. If it sells out, wait or choose **Any vendor**. fuelr never switches a placed order automatically.
 
@@ -584,9 +582,9 @@ fuelr keeps the food you chose while it’s available. If you chose Park Deli, t
 
 You chose Rice for Monday’s Chicken bowl with Extra chicken, £15 in total. Rice sells out. fuelr sends one notification covering both changes.
 
-“Rice sold out. I replaced Rice with Greens and added Orange slaw to reach your 50 g protein goal. The bowl still includes Extra chicken. Monday’s new total is £18.”
+“Rice sold out. Your bowl now comes with Greens and still includes Extra chicken. Orange slaw brings lunch up to your 50 g protein goal. Monday’s new total is £18.”
 
-If you said “Only a Chicken bowl with Rice will do,” fuelr tells you it can’t prepare a draft order until Rice returns or you change your request.
+If the user said “Only a Chicken bowl with Rice will do,” fuelr explains that the draft must wait until Rice returns or the user changes the request.
 
 [Scenario index](#review-index) · [Example menu](#review-example) · [User stories](#review-stories)
 
@@ -602,34 +600,34 @@ Both chicken dishes sell out. The salad rises to £19. fuelr removes Monday’s 
 
 Choose [**Wait for a main**](#case-16). **Lunch plan** shows **Mon 21 Dec · Waiting for a main**. Monday stays out of **Review all new orders**.
 
-The confirmation depends on your [daily preparation settings](#case-08).
+The confirmation depends on the user’s [daily preparation settings](#case-08).
 
-- **Daily preparation set to 09:00.** “I’ll check again when you next open your lunch plan or at 09:00 London time, whichever comes first.”
-- **Daily preparation off.** “I’ll check again when you next open your lunch plan.”
+- **Daily preparation set to 09:00.** “fuelr will check again when you next open your lunch plan or at 09:00 London time, whichever comes first.”
+- **Daily preparation off.** “fuelr will check again when you next open your lunch plan.”
 
-At the next check, the salad is back to £11 and ordering is still open. What happens depends on what you chose earlier.
+At the next check, the salad is back to £11 and ordering is still open. The next step depends on the user’s earlier choice.
 
-- **You left Monday open.** fuelr proposes Lentil salad, Peas, Orange slaw, and Orange juice for £18 and lets you know.
+- **The user left Monday open.** fuelr proposes Lentil salad, Peas, Orange slaw, and Orange juice for £18 and notifies the user.
 - **“Peas and Water for now.”** fuelr keeps the £3 draft and offers to add the £11 salad.
-- **You ordered that snack.** Choose **Add salad for £11** to bring Monday’s total to £14. Ignore the offer to keep the £3 order.
+- **The user ordered that snack.** Choosing **Add salad for £11** brings Monday’s total to £14. Ignoring the offer keeps the £3 order.
 
-If the wrap returns first, you can’t add it to Example Kitchen’s Peas. With **Any vendor**, fuelr can offer **Review switch** to replace the snack with Park Deli’s wrap and Water, £15. If you already ordered, this requires cancelling both items. See [scenario 42](#case-42).
+If the wrap returns first, the user can’t add it to Example Kitchen’s Peas. With **Any vendor**, fuelr can offer **Review switch** to replace the snack with Park Deli’s wrap and Water, £15. If the user already ordered, this requires cancelling both items. See [scenario 42](#case-42).
 
-You get one offer per date. Before sending or retrying it, fuelr checks that ordering is open, the lunch fits your credit and restrictions, and any cancellations are possible. There’s no alert if you said “Only Peas and Water” or already have a main.
+The user receives one offer per date. Before sending or retrying it, fuelr checks that ordering is open, the lunch fits the user’s credit and restrictions, and any cancellations are possible. There’s no alert if the user said “Only Peas and Water” or already has a main.
 
 <a id="case-32"></a>
 
 ### 32 · Undo an edit, choose a different lunch, or clear Monday’s rules
 
-In **My preferences**, **All lunches** shows 50 g of protein. **Mon 21 Dec** adds “Minimise carbs first” and “No drinks”. You just changed Rice to Greens in the £15 bowl with Extra chicken.
+In **My preferences**, **All lunches** shows 50 g of protein. **Mon 21 Dec** adds “Minimise carbs first” and “No drinks”. The user just changed Rice to Greens in the £15 bowl with Extra chicken.
 
-| What you choose    | What happens to Monday’s draft order                                                                                                                                                    |
-| ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Undo last edit** | fuelr restores Rice. If Rice has sold out, fuelr keeps Greens and explains why.                                                                                                         |
-| **Pick again**     | fuelr keeps Monday’s goal, drink rule, repeat settings, and any vendor you chose. The £15 bowl with Greens and Extra chicken still fits best.                                           |
-| **Reset Monday**   | fuelr clears Monday’s choices and rules, including the vendor and any repeat exceptions. Your 50 g goal from **All lunches** gives you a Chicken bowl with Rice and Extra chicken, £15. |
+| User action        | What happens to Monday’s draft order                                                                                                                                                          |
+| ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Undo last edit** | fuelr restores Rice. If Rice has sold out, fuelr keeps Greens and explains why.                                                                                                               |
+| **Pick again**     | fuelr keeps Monday’s goal, drink rule, repeat settings, and any vendor the user chose. The £15 bowl with Greens and Extra chicken still fits best.                                            |
+| **Reset Monday**   | fuelr clears Monday’s choices and rules, including the vendor and any repeat exceptions. For the 50 g goal from **All lunches**, fuelr picks a Chicken bowl with Rice and Extra chicken, £15. |
 
-After **Reset Monday**, fuelr shows “Monday reset” and the new draft order. These actions leave **All lunches** and your orders on Feedr unchanged.
+After **Reset Monday**, fuelr shows “Monday reset” and the new draft order. These actions leave **All lunches** and existing orders on Feedr unchanged.
 
 <a id="case-33"></a>
 
@@ -651,7 +649,7 @@ If you’ve ordered, fuelr lists the food and cost. Choose **Keep order** or **C
 
 ### 34 · Review one lunch before placing the order
 
-Choose **Review order** for Monday in **Lunch plan**. You can also ask “Order Monday’s lunch” or reply “Order it” in [Monday’s Slack thread](#case-03). fuelr offers **Review order** in its reply. Open it to see the latest draft.
+The user chooses **Review order** for Monday in **Lunch plan**. They can also ask “Order Monday’s lunch” or reply “Order it” in [Monday’s Slack thread](#case-03). fuelr then offers **Review order** in its reply. Both routes open the latest draft.
 
 **Mon 21 Dec 2026 · London office · 12:30–13:00 · Example Kitchen**
 
@@ -666,19 +664,19 @@ Choose **Review order** for Monday in **Lunch plan**. You can also ask “Order 
 
 **\~50 g protein · On target**
 
-The review shows only the nutrition figures for your goals. Each total covers the whole lunch, including food you’re keeping. With no goals, nutrition stays hidden until you ask. [**Nutrition for this lunch**](#case-19) shows all four figures and the breakdown. A **\~** marks an estimate. [Missing totals](#case-21) say **Unavailable**.
+The review shows only the nutrition figures for the user’s goals. Each total covers the whole lunch, including any food being kept. With no goals, nutrition stays hidden until requested. [**Nutrition for this lunch**](#case-19) shows all four figures and the breakdown. A **\~** marks an estimate. [Missing totals](#case-21) say **Unavailable**.
 
-Choose **Edit draft** to change the lunch. [Saving](#case-02) brings you straight back here with the new items and total. If you’re happy with the draft, you can place the order right here.
+**Edit draft** lets the user change the lunch. After [saving](#case-02), the user sees the updated items and total in the same review and can place the order there.
 
-**Place order** tells fuelr to check the price and remaining employer credit again. If the £15 is still fully covered and the review still matches, fuelr sends the order. Closing the review or saying “yes” elsewhere sends nothing. Once Feedr confirms, you see **Mon 21 Dec · Ordered on Feedr**, the food, and the actual cost. **Lunch plan** now offers **View order**.
+**Place order** tells fuelr to check the price and remaining employer credit again. If the £15 is still fully covered and the review still matches, fuelr sends the order. Closing the review or saying “yes” elsewhere sends nothing. Once Feedr confirms, the user sees **Mon 21 Dec · Ordered on Feedr**, the food, and the actual cost. **Lunch plan** now offers **View order**.
 
-If fuelr can’t confirm that your credit covers lunch, it stops before ordering and tells you why.
+If fuelr can’t confirm that the available credit covers lunch, it stops before ordering and tells the user why.
 
-- **Only £14 left.** Under **£15 total**, you see “£1 over your £14 lunch credit”.
-- **Price or credit unavailable.** fuelr names the missing figure. For example, “I couldn’t check your remaining credit.”
-- **Feedr asks for payment.** “Feedr is asking you to pay. I haven’t placed the order.”
+- **Only £14 left.** The review shows “£1 over your £14 lunch credit” under **£15 total**. After choosing **Place order**, the user sees “Order not placed. Your employer credit must cover the full £15. You have £14 left.”
+- **Price or credit unavailable.** fuelr names the missing figure. For example, “Order not placed. Your remaining credit is unavailable.”
+- **Feedr asks for payment.** “Order not placed. Feedr is asking you to pay.”
 
-You can choose **Open Feedr** to decide there. fuelr never buys credits or asks Feedr to charge you.
+The user can choose **Open Feedr** to decide there. fuelr never buys credits or asks Feedr to charge the user.
 
 If Feedr reports a personal charge or an amount due after accepting the order, fuelr shows the amount and offers **Contact Feedr**. Don’t order the lunch again.
 
@@ -708,11 +706,11 @@ A change of vendor, delivery window, item, option, or quantity needs your approv
 
 ### 38 · Place the order after an edit
 
-Review Monday’s £15 bowl in Slack. Add Water in the terminal. When you return to the review in Slack, you see “You added Water in the terminal. The total changed from £15 to £16.”
+The user reviews Monday’s £15 bowl in Slack and adds Water in the terminal. Back in Slack, the user sees “You added Water in the terminal. The total changed from £15 to £16.”
 
-Pressing **Place order** on the old £15 review shows the updated lunch and sends nothing. Choose **Place order** on the £16 review to send it. Press again and you see **Waiting for Feedr** or **Ordered on Feedr**. fuelr orders once.
+Pressing **Place order** on the old £15 review shows the updated lunch and sends nothing. Choosing **Place order** on the £16 review sends the order. If the user presses again, they see **Waiting for Feedr** or **Ordered on Feedr**. fuelr orders once.
 
-**What if you were still editing?** Start again at £15. Preview Greens in Slack and add Water in the terminal. When you try to save in Slack, fuelr shows the bowl with Greens, Extra chicken, and Water for £16. You decide whether to save both changes together. If the two edits conflict, fuelr shows the latest draft and asks you to choose again.
+**What if the user was still editing?** Starting from the £15 bowl, the user previews Greens in Slack and adds Water in the terminal. When they try to save in Slack, fuelr shows the bowl with Greens, Extra chicken, and Water for £16. The user decides whether to save both changes together. If the two edits conflict, fuelr shows the latest draft and asks the user to choose again.
 
 [Scenario index](#review-index) · [Example menu](#review-example) · [User stories](#review-stories)
 
@@ -742,7 +740,7 @@ You ordered Tuesday’s £11 salad. In Slack, fuelr asks “Add Peas for £2? Ne
 
 Choose **Add Peas for £2** in the new review or **Discard change**. The salad and Water stay ordered either way. If you ordered Peas online instead, fuelr shows the Peas as ordered and won’t order them again.
 
-**What if you ask fuelr to add Water in the terminal instead?** Start again with the £11 salad ordered and the £13 review open in Slack. Slack and the terminal share one proposal for Tuesday, so Water joins the Peas. Only the salad is ordered. Pressing the old Slack button opens a new review. You see that Water was added in the terminal, both additions cost £3, and the new total is £14. Confirm that review to order both, or discard the change to keep just the salad.
+**What if the user asks fuelr to add Water in the terminal instead?** Start again with the £11 salad ordered and the £13 review open in Slack. Slack and the terminal share one proposal for Tuesday, so Water joins the Peas. Only the salad is ordered. Pressing the old Slack button opens a new review. The user sees that Water was added in the terminal, both additions cost £3, and the new total is £14. Confirm that review to order both, or discard the change to keep just the salad.
 
 <a id="case-41"></a>
 
@@ -750,7 +748,7 @@ Choose **Add Peas for £2** in the new review or **Discard change**. The salad a
 
 With one Water ordered, “Make that two Waters” proposes adding one Water for £1. After Feedr accepts the extra Water, ask to remove one.
 
-If the Waters were ordered separately, the review shows one cancellation, leaving one Water at £1. If Feedr grouped both Waters, you see **Cancel both Waters and order one**. fuelr warns that you could lose both if the new order fails.
+If the Waters were ordered separately, the review shows one cancellation, leaving one Water at £1. If Feedr grouped both Waters, the user sees **Cancel both Waters and order one**. fuelr warns that the user could lose both if the new order fails.
 
 <a id="case-42"></a>
 
@@ -767,7 +765,7 @@ You’ve already ordered Monday’s lunch. Say “Use Greens.” To change the b
 
 If you say “Switch to Park Deli” instead, the review shows both vendors. You’d cancel the bowl and Water at Example Kitchen (−£16) and order a Chicken wrap and a new Water from Park Deli (+£15). The new total would be £15.
 
-fuelr warns “I can’t reserve the replacement. It could sell out after I cancel.” Choose **Keep order** or **Cancel and replace**. Closing the review keeps the £16 order.
+fuelr warns “The replacement can’t be reserved. It could sell out after your current order is cancelled.” Choose **Keep order** or **Cancel and replace**. Closing the review keeps the £16 order.
 
 fuelr rechecks cancellation rights, availability, restrictions, and the credit you’ll have after cancellation. If any check fails, it cancels nothing. See [scenario 48](#case-48).
 
@@ -785,7 +783,7 @@ You ordered a Lentil salad for £11 through fuelr and Water for £1 on the Feedr
 
 fuelr checks both items first. If the salad can’t be cancelled, fuelr keeps both and asks whether to cancel just the £1 Water. If you asked to switch vendors, it keeps both and explains why it can’t switch.
 
-Suppose both items can be cancelled when you confirm. Feedr cancels the Water but then refuses to cancel the salad. You see “Water cancelled. Your £11 salad is still ordered.” fuelr stops at the first refusal or missing reply and shows the result for each item.
+Suppose both items can be cancelled when the user confirms. Feedr cancels the Water but then refuses to cancel the salad. The user sees “Water cancelled. Your £11 salad is still ordered.” fuelr stops at the first refusal or missing reply and shows the result for each item.
 
 <a id="case-44"></a>
 
@@ -803,12 +801,12 @@ Cancel the whole order on the website and fuelr shows **Cancelled on Feedr**. Ea
 
 Open Monday’s order in **Lunch plan** after the last Chicken bowl sells out.
 
-| What happened                             | What you see in fuelr                                                                                                                                      |
-| ----------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| The bowl sold out before you could order. | “Feedr didn’t accept Monday’s order.” You can review a new draft order with salad.                                                                         |
-| You ordered before the bowl sold out.     | “Your £15 bowl with Rice and Extra chicken is still ordered. It’s sold out. If you cancel, you may not get it back.” Adding Water leaves the bowl ordered. |
+| What happened                                  | What the user sees in fuelr                                                                                                                                |
+| ---------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| The bowl sold out before the user could order. | “Feedr didn’t accept Monday’s order.” The user can review a new draft order with salad.                                                                    |
+| The user ordered before the bowl sold out.     | “Your £15 bowl with Rice and Extra chicken is still ordered. It’s sold out. If you cancel, you may not get it back.” Adding Water leaves the bowl ordered. |
 
-A vendor might later be unable to supply the bowl. If Feedr changes your order, fuelr sends a notification. For example, “Feedr now lists Lentil salad instead of your Chicken bowl for Monday.”
+A vendor might later be unable to supply the bowl. If Feedr changes the order, fuelr notifies the user. For example, “Feedr now lists Lentil salad instead of your Chicken bowl for Monday.”
 
 [Scenario index](#review-index) · [Example menu](#review-example) · [User stories](#review-stories)
 
@@ -820,24 +818,24 @@ A vendor might later be unable to supply the bowl. If Feedr changes your order, 
 
 ### 46 · Lose the connection after pressing Place order
 
-The terminal closes just after you send Monday’s order. Reopen fuelr and you see “I’m checking Monday’s order on Feedr. Don’t order again.”
+The terminal closes just after the user sends Monday’s order. After reopening fuelr, the user sees “Checking Monday’s order on Feedr. Don’t order again.”
 
-If Feedr says it placed your order but couldn’t send the confirmation, you see **Ordered on Feedr**. If Feedr confirms it didn’t place the order, you can review a fresh draft.
+If Feedr reports that it placed the order but couldn’t send the confirmation, the user sees **Ordered on Feedr**. If Feedr confirms it didn’t place the order, the user can review a fresh draft.
 
-A delay, a lost reply, or an empty order list leaves the result uncertain. You can browse while fuelr checks again. It blocks a second order for Monday until Feedr confirms the result. You can also check **My Dashboard → CC Orders** on Feedr.
+A delay, a lost reply, or an empty order list leaves the result uncertain. fuelr blocks a second order for Monday until Feedr confirms the result. The user can browse while fuelr checks again. They can also check **My Dashboard → CC Orders** on Feedr.
 
 <a id="case-47"></a>
 
 ### 47 · Receive only part of the receipt
 
-If Feedr accepts your bowl and Water without reporting the price, you see **Ordered on Feedr · Waiting for the final amount**. If Feedr confirms only the bowl, you see both items listed.
+If Feedr accepts the bowl and Water without reporting the price, the user sees **Ordered on Feedr · Waiting for the final amount**. If Feedr confirms only the bowl, the receipt still lists both items.
 
 | Item         | What fuelr knows                                                  |
 | ------------ | ----------------------------------------------------------------- |
 | Chicken bowl | Feedr accepted the bowl.                                          |
 | Water        | fuelr is still waiting to learn whether Feedr accepted the Water. |
 
-fuelr won’t resend either item automatically. If the result stays unclear, **Contact Feedr** opens a message with the order details for you to review before sending.
+fuelr won’t resend either item automatically. If the result stays unclear, **Contact Feedr** opens a message with the order details for the user to review before sending.
 
 <a id="case-48"></a>
 
@@ -849,15 +847,15 @@ Swap the £15 bowl for an £11 salad and keep £1 Water. Choose **Cancel and rep
 - **No reply.** fuelr waits for Feedr to confirm cancellation before ordering anything.
 - **After cancellation.** “The salad sold out. Feedr cancelled the bowl. Only Water is still ordered, £1.” Open the remaining order. You have £17 left. While ordering is open, **See what I can add** shows what fits alongside Water. You could add a main, a side, or a drink. [Review the addition](#case-39) before ordering it. Closing leaves just Water ordered.
 
-For a switch, fuelr waits for Feedr to confirm both cancellations and enough credit for Park Deli. If only the bowl is cancelled, fuelr stops. “Only Water is still ordered, £1.” If the wrap sells out after both cancellations, you see “No lunch ordered for Monday.”
+For a switch, fuelr waits for Feedr to confirm both cancellations and enough credit for Park Deli. If only the bowl is cancelled, fuelr stops. “Only Water is still ordered, £1.” If the wrap sells out after both cancellations, the user sees “No lunch ordered for Monday.”
 
 <a id="case-49"></a>
 
 ### 49 · Confirm two dates and get different results
 
-You chose **Place orders for Mon 21 and Tue 22 Dec**. Feedr accepted Monday’s lunch but refused Tuesday’s because the deadline passed. In **Lunch plan**, you see **Monday · Ordered on Feedr** and **Tuesday · Ordering ended · No order placed**.
+The user chose **Place orders for Mon 21 and Tue 22 Dec**. Feedr accepted Monday’s lunch but refused Tuesday’s because the deadline passed. In **Lunch plan**, the user sees **Monday · Ordered on Feedr** and **Tuesday · Ordering ended · No order placed**.
 
-If the connection failed before fuelr sent Tuesday’s request, you see **Tuesday · Order not sent** instead. Reconnect to review Tuesday alone. Monday’s order stays on Feedr.
+If the connection failed before fuelr sent Tuesday’s request, the user sees **Tuesday · Order not sent** instead. After reconnecting, the user can review Tuesday alone. Monday’s order stays on Feedr.
 
 [Scenario index](#review-index) · [Example menu](#review-example) · [User stories](#review-stories)
 
@@ -901,13 +899,13 @@ Monday’s draft order includes Water. “No drinks on Monday and stop choosing 
 
 ### 53 · Save a target or a priority for every lunch
 
-In Slack, open **Home → Settings → Edit goals**. Choose **Protein**, select **Aim for**, enter **45** grams per lunch and choose **Save goals**. If you left the choice to fuelr, Monday’s draft changes to Park Deli’s £14 Chicken wrap. You see 45 g of protein.
+In Slack, open **Home → Settings → Edit goals**. Choose **Protein**, select **Aim for**, enter **45** grams per lunch, and choose **Save goals**. If the user left the choice to fuelr, Monday’s draft changes to Park Deli’s £14 Chicken wrap. The user sees 45 g of protein.
 
-Replace that goal with **Calories → Aim for → 500 kcal**. Monday’s draft changes to Example Kitchen’s £11 Lentil salad. Now you see 500 kcal. Orders you’ve already placed stay as they are.
+Replace that goal with **Calories → Aim for → 500 kcal**. Monday’s draft changes to Example Kitchen’s £11 Lentil salad. The user now sees 500 kcal. Placed orders stay as they are.
 
 In Slack or the terminal you can also say “Aim for 150 g of protein a day.” fuelr asks “Use 50 g for lunch?” Adjust the amount before saving.
 
-Or say “Maximise protein, then minimise carbs.” Choose **Save goals**. For each lunch, fuelr looks for the most protein and breaks ties with fewer carbs. The £18 bowl with Rice, Extra chicken, Cheese, and Peas gives you ~61 g of protein.
+Or say “Maximise protein, then minimise carbs.” Choose **Save goals**. For each lunch, fuelr looks for the most protein and breaks ties with fewer carbs. The £18 bowl with Rice, Extra chicken, Cheese, and Peas contains ~61 g of protein.
 
 You can add, reorder, or remove goals for calories, protein, carbs, and fat. The first goal matters most. These settings apply to **All lunches** unless you [change a single day](#case-55). fuelr can’t track fibre or guarantee a strict calorie limit.
 
@@ -923,7 +921,7 @@ Say “Minimise carbs on Monday.” fuelr looks for the lunch with the fewest ca
 
 ### 55 · Change the target for Monday only
 
-Lower Monday’s target from 50 g to 40 g. fuelr explains “I switched Monday’s draft order to Lentil salad, £11, to match your 40 g target.” If you chose the bowl yourself and left the rest to fuelr, you get the bowl with Rice and Peas for ~40 g at £15. **Clear Monday’s goal change** restores the 50 g goal from **All lunches**.
+Lower Monday’s target from 50 g to 40 g. fuelr explains “Monday’s draft is now the £11 Lentil salad. It matches your 40 g target.” If the user chose the bowl and left the rest to fuelr, the draft keeps the bowl and includes Rice and Peas for ~40 g at £15. **Clear Monday’s goal change** restores the 50 g goal from **All lunches**.
 
 [Scenario index](#review-index) · [Example menu](#review-example) · [User stories](#review-stories)
 
@@ -975,7 +973,7 @@ Pick the Lentil salad as your main, exclude drinks, and set **Maximise protein**
 
 **What if you turn off repeated sides during the £17 review?** The draft returns to the £16 lunch in the first row. The old button opens the new review. Nothing gets ordered until you confirm it.
 
-**What about mains?** Try £24 credit with **Mains** on and the same goal. Let fuelr pick the whole lunch. It chooses 2 × Lentil salad and one portion of Peas for £24 and 86 g of protein. You see both quantities before confirming.
+**What about mains?** Try £24 credit with **Mains** on and the same goal. Let fuelr pick the whole lunch. It chooses 2 × Lentil salad and one portion of Peas for £24 and 86 g of protein. The user sees both quantities before confirming.
 
 **What about drinks?** In [scenario 15](#case-15), you allow drinks and ask to spend the last £3 on a £15 lunch. With a 50 g target, fuelr adds Orange juice and Water by default, or 3 × Water if drinks can repeat.
 
@@ -1006,7 +1004,7 @@ Your Feedr account currently lists no allergies and one dietary preference, Hala
 | Allergies           | None               | Sesame       |
 | Dietary preferences | Halal              | None         |
 
-If you only tick Sesame, the review shows just the allergy change. Either way, fuelr explains “I’ll recheck your drafts. Your placed orders will stay as they are.”
+If the user ticks only Sesame, the review shows just the allergy change. Either way, the user sees “fuelr will recheck your drafts. Your placed orders will stay as they are.”
 
 Choose **Save changes on Feedr** to request both changes or **Discard changes** to keep the current settings. If your Feedr profile changed online during the review, fuelr shows the latest settings for a fresh review. If Feedr already has the requested settings, fuelr sends nothing.
 
@@ -1018,7 +1016,7 @@ You ask fuelr to add Sesame and remove Halal. After you save, fuelr reads your a
 
 - **Both changes saved.** “Your allergy list now includes Sesame. You have no dietary preferences on Feedr.”
 - **One change saved.** “Feedr added Sesame. Halal is still selected.” You can review removing Halal again on its own.
-- **Result unknown.** “I can’t read your Feedr profile right now. I’ll try reading it again before letting you place another order.”
+- **Result unknown.** “Your Feedr profile is unavailable. fuelr will check again before you can place another order.”
 
 fuelr never repeats the save request automatically.
 
@@ -1034,7 +1032,7 @@ fuelr never repeats the save request automatically.
 
 fuelr has proposed the £15 Chicken bowl with Rice and Extra chicken for Monday, Tuesday, and Wednesday. Make these changes in order.
 
-| Change on Feedr        | Draft orders reviewed | Draft orders changed | What you see                                                                     |
+| Change on Feedr        | Draft orders reviewed | Draft orders changed | What the user sees                                                               |
 | ---------------------- | --------------------- | -------------------- | -------------------------------------------------------------------------------- |
 | Add Halal              | 3                     | 3                    | Each lunch becomes Lentil salad and Peas for £13. Both items are labelled Halal. |
 | Remove Halal           | 3                     | 3                    | fuelr restores the £15 bowl with Rice and Extra chicken for all three days.      |
@@ -1060,13 +1058,13 @@ No main is labelled Kosher. Remove Kosher and fuelr prepares draft orders again 
 
 Add Sesame after ordering a Chicken bowl with Rice. fuelr warns “The vendor lists sesame in the Rice you ordered for Monday. Your order on Feedr hasn’t changed.” A proposed change to Greens doesn’t hide the warning about Rice.
 
-Open Monday’s order to review a change or contact Feedr. fuelr warns you about website orders and orders you can’t edit. If you remove one restriction, fuelr still checks orders against your remaining restrictions.
+Open Monday’s order to review a change or contact Feedr. fuelr warns the user about website orders and orders that can’t be edited. If the user removes one restriction, fuelr still checks orders against the remaining restrictions.
 
 <a id="case-64"></a>
 
 ### 64 · Know what was saved if a menu won’t load
 
-“Feedr saved your Sesame allergy. I couldn’t check Tuesday’s order for sesame because the menu didn’t load.” fuelr still reviews Monday’s lunch. It retries reading Tuesday’s menu and blocks new Tuesday orders until it can check the food against your restrictions. It won’t repeat the profile change.
+“Feedr saved your Sesame allergy. Tuesday’s menu didn’t load, so fuelr couldn’t check that order for sesame.” fuelr still reviews Monday’s lunch. It retries reading Tuesday’s menu and blocks new Tuesday orders until it can check the food against the user’s restrictions. It won’t repeat the profile change.
 
 [Scenario index](#review-index) · [Example menu](#review-example) · [User stories](#review-stories)
 
@@ -1102,7 +1100,7 @@ Feedr supports [card top-ups and daily or weekly allowances](https://feedrhelp.z
 
 ### Did my order fail if I didn’t get a confirmation?
 
-**It may still have gone through.** [Feedr’s checkout](https://feedr.co/en-gb/canteen) distinguishes an order failure from a problem sending the confirmation. Check [My Dashboard → CC Orders](https://feedrhelp.zendesk.com/hc/en-us/articles/38203319946641-Navigating-your-Feedr-dashboard). Feedr’s website recognises the order status **error**. We haven’t seen it on a live fuelr order, so we can’t confirm the exact message you’d see.
+**It may still have gone through.** [Feedr’s checkout](https://feedr.co/en-gb/canteen) distinguishes an order failure from a problem sending the confirmation. Check [My Dashboard → CC Orders](https://feedrhelp.zendesk.com/hc/en-us/articles/38203319946641-Navigating-your-Feedr-dashboard). Feedr’s website recognises the order status **error**. This status hasn’t appeared on a live fuelr order, so the exact message the user sees is still unknown.
 
 **Feedr can also order for you.** Its [Autopilot](https://feedr.co/en-gb/our-tech) can place orders independently of fuelr. If you want to approve every lunch yourself, check whether it’s enabled on Feedr.
 

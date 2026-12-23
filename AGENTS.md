@@ -19,3 +19,5 @@ Before asking for review, reread the whole change, including new files. What wou
 [CLAUDE.md](CLAUDE.md) describes the local workflow and engineering conventions. The maintainer keeps these guides and `docs/` on this Mac, outside version control.
 
 Use the Oxford comma in replies, documentation, and other user-facing text.
+
+Describe a generic user in the third person. Write “the user sees” when describing an outcome. Use “you” when speaking directly to the reader, including in fuelr’s messages. Avoid “I” and “we” in fuelr’s own voice.

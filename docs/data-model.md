@@ -137,11 +137,11 @@ For [two Waters](user-stories.md#case-41), store the total you want. If one is o
 
 ## What if Feedr’s reply goes missing?
 
-You confirm Monday and Tuesday together. Feedr accepts Monday. The service stops before you see Tuesday’s result.
+The user confirms Monday and Tuesday together. Feedr accepts Monday. The service stops before the user sees Tuesday’s result.
 
 | Last evidence saved for Tuesday                  | What happens when fuelr restarts                                                            |
 | ------------------------------------------------ | ------------------------------------------------------------------------------------------- |
-| The request never started                        | Show **Order not sent**. You can review Tuesday alone.                                      |
+| The request never started                        | Show **Order not sent**. The user can review Tuesday alone.                                 |
 | Feedr refused because ordering closed            | Show **Ordering ended · No order placed**.                                                  |
 | The request could have reached Feedr             | Show **Waiting for Feedr**. Check again without resending. Block another order for Tuesday. |
 | Feedr accepted the bowl but didn’t mention Water | Show the bowl as ordered. Keep checking Water.                                              |

@@ -53,12 +53,12 @@ The old button opens a [new £16 review](user-stories.md#case-38). Nothing gets 
 
 ### 2. [Change just Tuesday’s lunch](user-stories.md#story-2)
 
-You ask to add Peas to an £11 salad you already ordered. fuelr shows a £13 total. Choosing **Add Peas for £2** orders only the Peas.
+The user asks to add Peas to an £11 salad they already ordered. fuelr shows a £13 total. Choosing **Add Peas for £2** orders only the Peas.
 
-Before sending, fuelr rechecks Feedr. A single database transaction marks the change as pending only if the review is still current and no conflicting change is underway. Even if you confirm in Slack and the terminal at once, fuelr sends the £2 addition only once. It tracks the result for [each date](user-stories.md#case-49) and [each item](user-stories.md#case-47).
+Before sending, fuelr rechecks Feedr. A single database transaction marks the change as pending only if the review is still current and no conflicting change is underway. Even if the user confirms in Slack and the terminal at once, fuelr sends the £2 addition only once. It tracks the result for [each date](user-stories.md#case-49) and [each item](user-stories.md#case-47).
 
-- **Feedr’s reply goes missing.** Even after a restart, fuelr [checks the order](user-stories.md#case-46) without sending it again. An empty order list leaves the result uncertain. You can browse while fuelr blocks another order for that date.
-- **A replacement needs a cancellation.** fuelr checks both steps before starting. It waits for Feedr to confirm the cancellations, then checks credit and availability again. If the replacement [sells out](user-stories.md#case-48), you see exactly what remains ordered.
+- **Feedr’s reply goes missing.** Even after a restart, fuelr [checks the order](user-stories.md#case-46) without sending it again. An empty order list leaves the result uncertain. The user can browse while fuelr blocks another order for that date.
+- **A replacement needs a cancellation.** fuelr checks both steps before starting. It waits for Feedr to confirm the cancellations, then checks credit and availability again. If the replacement [sells out](user-stories.md#case-48), the user sees exactly what remains ordered.
 
 ### 3. [Tell fuelr what to remember](user-stories.md#story-3)
 

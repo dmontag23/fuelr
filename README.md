@@ -31,13 +31,13 @@ On `SIGTERM` or `SIGINT`, fuelr stops accepting new requests and waits for activ
 
 ## Slack app setup
 
-To test fuelr in a real Slack workspace without a Feedr account, set `FUELR_MODE=sample` in `.env`. In **sample mode**, everyone sees the same [example lunch plan](src/sample-plan.ts), labelled **Sample data**. fuelr never contacts Feedr or places an order in this mode.
+To test fuelr in a real Slack workspace without a Feedr account, set `FUELR_MODE=sample` in `.env`. In **sample mode**, each Slack user connects to a fictional account through their browser and sees the same [example lunch plan](src/sample-plan.ts), labelled **Sample data**. fuelr never contacts Feedr or places an order in this mode.
 
 Use a Slack workspace where you can install apps, or [create a test workspace](https://slack.com/help/articles/206845317-Create-a-Slack-workspace).
 
 ### Expose the local server over HTTPS
 
-Slack sends events and button clicks to the same public HTTPS endpoint, `/slack/events`. Forward an HTTPS address to `http://127.0.0.1:3000`. If you set `PORT` in `.env`, use that port instead.
+Slack sends events and button clicks to `/slack/events`. Browsers use `/connect/` links on the same host to open and submit the sign-in form. Forward an HTTPS address to `http://127.0.0.1:3000`. If you set `PORT` in `.env`, use that port instead.
 
 For example, install `cloudflared` (`brew install cloudflared` on macOS) and run a [Cloudflare Quick Tunnel](https://developers.cloudflare.com/tunnel/get-started/quick-tunnels/) in a separate terminal. Check that the port is free first. The tunnel makes the service on that port publicly accessible.
 
@@ -66,11 +66,12 @@ Create `.env` in the repository root. Git ignores this file. Keep both credentia
 
 ```dotenv
 FUELR_MODE=sample
+FUELR_PUBLIC_URL=<PUBLIC_HTTPS_URL>
 SLACK_BOT_TOKEN=<BOT_USER_OAUTH_TOKEN>
 SLACK_SIGNING_SECRET=<SIGNING_SECRET>
 ```
 
-Copy the **Bot User OAuth Token** from **OAuth & Permissions** and the **Signing Secret** from **Basic Information → App Credentials**. Replace the placeholders in `.env`, then start the service.
+Set `FUELR_PUBLIC_URL` to the same HTTPS address you used in the manifest, without `/slack/events`. Copy the **Bot User OAuth Token** from **OAuth & Permissions** and the **Signing Secret** from **Basic Information → App Credentials**. Replace the placeholders in `.env`, then start the service.
 
 ```sh
 npm start
@@ -88,6 +89,6 @@ If you set `PORT` in `.env`, replace both occurrences of `3000` with that port.
 
 Once fuelr is listening, return to **App Manifest** in the Slack app settings and [verify the event request URL](https://docs.slack.dev/reference/app-manifest/#settings). Retry if Slack attempted verification before the server started.
 
-Open **Apps → fuelr** in Slack and check that the sample lunch plan loads.
+Open **Apps → fuelr → Home** in Slack and choose **Connect Feedr → Continue in browser**. Enter the private code from Home to confirm your Slack account. Select **Sign in** with the prefilled sample details, then **Back to Slack**. Check that Home shows the sample lunch plan.
 
-Stop the tunnel before stopping fuelr. If the public address changes, update the request URLs under **Event Subscriptions** and **Interactivity & Shortcuts**, then verify the event URL again. The app and credentials can be reused.
+Stop the tunnel before stopping fuelr. If the public address changes, update `FUELR_PUBLIC_URL` and restart fuelr. Update the request URLs under **Event Subscriptions** and **Interactivity & Shortcuts**, then verify the event URL again. The app and credentials can be reused.

@@ -14,6 +14,7 @@ import {
 	formatDeliveryDate,
 	formatItemDescription,
 	formatPrice,
+	formatSlackTime,
 	type PlanMode,
 	planContext,
 } from "./format.ts";
@@ -170,13 +171,12 @@ export function homeView(plan: LunchPlan, mode: PlanMode, refreshedAt: Date) {
 		],
 	});
 
-	const seconds = Math.floor(refreshedAt.getTime() / 1000);
 	blocks.push({
 		type: "context",
 		elements: [
 			{
 				type: "mrkdwn",
-				text: `Refreshed at <!date^${seconds}^{time}|${refreshedAt.toUTCString()}>`,
+				text: `Refreshed at ${formatSlackTime(refreshedAt)}`,
 			},
 		],
 	});

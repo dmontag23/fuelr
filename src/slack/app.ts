@@ -7,6 +7,7 @@ import {
 	webApi,
 } from "@slack/bolt";
 import type { LunchPlan } from "#src/lunch-plan.ts";
+import type { SignIns } from "#src/sign-in.ts";
 import type { PlanMode } from "./format.ts";
 import {
 	homeHelp,
@@ -16,6 +17,12 @@ import {
 	reviewOrderAction,
 } from "./home.ts";
 import { orderReviewView } from "./order-review.ts";
+import {
+	cancelSignInAction,
+	connectFeedrAction,
+	openSignInAction,
+	signInView,
+} from "./sign-in.ts";
 
 export type GetLunchPlanForUser = (userId: string) => Promise<LunchPlan>;
 
@@ -24,6 +31,8 @@ interface SlackOptions {
 	botToken: string;
 	mode: PlanMode;
 	getLunchPlanForUser: GetLunchPlanForUser;
+	signIns: SignIns;
+	publicOrigin: string;
 }
 
 export async function createSlackApp({
@@ -31,6 +40,8 @@ export async function createSlackApp({
 	botToken,
 	mode,
 	getLunchPlanForUser,
+	signIns,
+	publicOrigin,
 }: SlackOptions) {
 	// Identify the workspace once, without waiting for Slack's long retry cycle.
 	const client = new webApi.WebClient(botToken, {
@@ -72,32 +83,57 @@ export async function createSlackApp({
 		return listenerWork.finally(() => activeListeners.delete(listenerWork));
 	});
 
-	async function publishLunchPlan(client: webApi.WebClient, userId: string) {
-		const plan = await getLunchPlanForUser(userId);
-		await client.views.publish({
-			user_id: userId,
-			view: homeView(plan, mode, new Date()),
-		});
+	async function publishHome(userId: string) {
+		const state = signIns.getState(userId);
+		const view =
+			state.status === "connected"
+				? homeView(await getLunchPlanForUser(userId), mode, new Date())
+				: signInView(state, publicOrigin);
+		await client.views.publish({ user_id: userId, view });
 	}
 
-	app.event("app_home_opened", async ({ event, client }) => {
+	app.event("app_home_opened", async ({ event }) => {
 		if (event.tab !== "home") return;
-		await publishLunchPlan(client, event.user);
+		await publishHome(event.user);
+	});
+
+	app.action<BlockButtonAction>(connectFeedrAction, async ({ ack, body }) => {
+		await ack();
+		signIns.start(body.user.id, body.api_app_id);
+		await publishHome(body.user.id);
+	});
+
+	// The user may have left Home open past the code's expiry.
+	app.action<BlockButtonAction>(openSignInAction, async ({ ack, body }) => {
+		await ack();
+		if (signIns.getState(body.user.id).status !== "awaiting-code") {
+			await publishHome(body.user.id);
+		}
 	});
 
 	app.action<BlockButtonAction>(
-		refreshPlanAction,
-		async ({ ack, body, client }) => {
+		cancelSignInAction,
+		async ({ ack, action, body }) => {
 			await ack();
-			await publishLunchPlan(client, body.user.id);
+			signIns.cancel(body.user.id, action.value);
+			await publishHome(body.user.id);
 		},
 	);
+
+	app.action<BlockButtonAction>(refreshPlanAction, async ({ ack, body }) => {
+		await ack();
+		await publishHome(body.user.id);
+	});
 
 	app.action<BlockButtonAction>(
 		reviewOrderAction,
 		async ({ ack, action, body, client }) => {
 			await ack();
-			const plan = await getLunchPlanForUser(body.user.id);
+			const userId = body.user.id;
+			if (signIns.getState(userId).status !== "connected") {
+				return publishHome(userId);
+			}
+			const plan = await getLunchPlanForUser(userId);
 			await client.views.open({
 				trigger_id: body.trigger_id,
 				view: orderReviewView(plan, action.value, mode),
@@ -109,6 +145,9 @@ export async function createSlackApp({
 		homeHelpAction,
 		async ({ ack, body, client }) => {
 			await ack();
+			if (signIns.getState(body.user.id).status !== "connected") {
+				return publishHome(body.user.id);
+			}
 			await client.views.open({ trigger_id: body.trigger_id, view: homeHelp });
 		},
 	);
@@ -124,6 +163,8 @@ export async function createSlackApp({
 	});
 
 	return {
+		teamId: bot.team_id,
+		publishHome,
 		start: app.start.bind(app),
 		async stop() {
 			await app.stop();

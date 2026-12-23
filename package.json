@@ -16,11 +16,13 @@
 		"check": "biome ci . && npm run typecheck && npm test"
 	},
 	"dependencies": {
-		"@slack/bolt": "5.2.1"
+		"@slack/bolt": "5.2.1",
+		"express": "5.3.0"
 	},
 	"devDependencies": {
 		"@biomejs/biome": "2.6.11",
 		"@slack/types": "3.6.0",
+		"@types/express": "5.0.6",
 		"@types/node": "26.6.12",
 		"typescript": "7.1.2"
 	}
