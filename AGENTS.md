@@ -16,7 +16,7 @@ Check configuration, API payloads, and test fixtures against the types owned by 
 
 Before asking for review, reread the whole change, including new files. What would break if you removed each new field, branch, or abstraction? Would the tests catch a realistic failure and still pass if the implementation changed but the behaviour stayed the same? Simplify the code and fix gaps you find before handing it back.
 
-Consult `CLAUDE.md` for local workflow and engineering conventions when present. The implementation plan is local to this checkout and stays outside version control.
+Consult `CLAUDE.md` for local workflow and engineering conventions when present. Use the [implementation plan](docs/implementation-plan.md) for the PR sequence and verification steps. Keep each PR focused on one outcome a reviewer can verify independently.
 
 Use the Oxford comma in replies, documentation, and other user-facing text.
 
