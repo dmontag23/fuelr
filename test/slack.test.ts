@@ -10,7 +10,7 @@ import type { AppHomeOpenedEvent, Button } from "@slack/types";
 import type { LunchPlan } from "#src/lunch-plan.ts";
 import { samplePlan } from "#src/sample-plan.ts";
 import { createService, type ServerEnvironment } from "#src/server.ts";
-import { createSlackApp } from "#src/slack/app.ts";
+import type { GetLunchPlanForUser } from "#src/slack/app.ts";
 import { homeView } from "#src/slack/home.ts";
 import { orderReviewView } from "#src/slack/order-review.ts";
 import manifest from "../slack-manifest.json" with { type: "json" };
@@ -83,7 +83,7 @@ function buttonClick(button: Button, userId: string, triggerId: string) {
 
 async function startTestServer(
 	testContext: TestContext,
-	getLunchPlanForUser?: (userId: string) => Promise<LunchPlan>,
+	getLunchPlanForUser?: GetLunchPlanForUser,
 ) {
 	const slackApiCalls: { method: string; args: Record<string, unknown> }[] = [];
 	testContext.mock.method(
@@ -91,24 +91,21 @@ async function startTestServer(
 		"apiCall",
 		async function (this: webApi.WebClient, method: string, args = {}) {
 			assert.equal(this.token, testEnvironment.SLACK_BOT_TOKEN);
+			slackApiCalls.push({ method, args });
 			if (method === "auth.test") {
 				return { ok: true, team_id: "T1", bot_id: "B1", user_id: "UBOT" };
 			}
-			slackApiCalls.push({ method, args });
 			return { ok: true };
 		},
 	);
 
-	const app = getLunchPlanForUser
-		? await createSlackApp({
-				botToken: testEnvironment.SLACK_BOT_TOKEN,
-				signingSecret: testEnvironment.SLACK_SIGNING_SECRET,
-				mode: testEnvironment.FUELR_MODE,
-				getLunchPlanForUser,
-			})
-		: await createService(testEnvironment);
+	const app = await createService(testEnvironment, getLunchPlanForUser);
 	const server = await app.start({ host: "127.0.0.1", port: 0 });
-	testContext.after(() => app.stop());
+	// Observe calls after startup, which verifies the bot with auth.test.
+	slackApiCalls.length = 0;
+	testContext.after(async () => {
+		if (server.listening) await app.stop();
+	});
 	const address = server.address();
 	assert(address && typeof address === "object");
 	const serverUrl = `http://127.0.0.1:${address.port}`;
@@ -150,7 +147,12 @@ async function startTestServer(
 			signal: AbortSignal.timeout(3000),
 		});
 	}
-	return { slackApiCalls, postSignedRequest };
+	return {
+		slackApiCalls,
+		postSignedRequest,
+		serverUrl,
+		stopServer: () => app.stop(),
+	};
 }
 
 test("the server requires FUELR_MODE=sample to start", () => {
@@ -192,6 +194,39 @@ test("the server reports failed Slack bot verification without exposing the toke
 		assert(!error.message.includes(testEnvironment.SLACK_BOT_TOKEN));
 		return true;
 	});
+});
+
+test("the health check reports readiness without loading a lunch or contacting Slack", async (testContext) => {
+	const getLunchPlanForUser = testContext.mock.fn(async () => samplePlan());
+	const { serverUrl, slackApiCalls } = await startTestServer(
+		testContext,
+		getLunchPlanForUser,
+	);
+
+	const response = await fetch(`${serverUrl}/health`);
+	assert.equal(response.status, 200);
+	assert.deepEqual(await response.json(), { status: "ok" });
+	assert.equal(getLunchPlanForUser.mock.callCount(), 0);
+	assert.deepEqual(slackApiCalls, []);
+});
+
+test("shutdown stops new requests and finishes a Home update already acknowledged to Slack", async (testContext) => {
+	const pendingPlan = Promise.withResolvers<LunchPlan>();
+	const { postSignedRequest, serverUrl, slackApiCalls, stopServer } =
+		await startTestServer(testContext, () => pendingPlan.promise);
+	const response = await postSignedRequest(appHomeOpenedPayload);
+	assert.equal(response.status, 200);
+
+	const onServerStopped = testContext.mock.fn();
+	const shutdown = stopServer().then(onServerStopped);
+	await assert.rejects(fetch(`${serverUrl}/health`), TypeError);
+	assert.equal(onServerStopped.mock.callCount(), 0);
+
+	pendingPlan.resolve(samplePlan());
+	await shutdown;
+	assert.partialDeepStrictEqual(slackApiCalls, [
+		{ method: "views.publish", args: { user_id: "U1" } },
+	]);
 });
 
 test("Slack can verify the event URL with a signed challenge", async (testContext) => {

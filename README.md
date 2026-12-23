@@ -25,6 +25,10 @@ npm run build:image
 
 CI builds the same image, compares its Node.js version with the runner’s, and runs the Slack integration tests inside the container. To upgrade Node.js, change the full version in `.nvmrc`, run `nvm install`, repeat the local checks, and rebuild the image.
 
+Point the host’s health check at `GET /health` on `PORT` (default `3000`). Once startup succeeds, it returns HTTP 200 and `{"status":"ok"}`. The check makes no external requests.
+
+On `SIGTERM` or `SIGINT`, fuelr stops accepting new requests and waits for active Slack handlers to finish. The host sets the deadline for forced termination.
+
 ## Slack app setup
 
 To test fuelr in a real Slack workspace without a Feedr account, set `FUELR_MODE=sample` in `.env`. In **sample mode**, everyone sees the same [example lunch plan](src/sample-plan.ts), labelled **Sample data**. fuelr never contacts Feedr or places an order in this mode.

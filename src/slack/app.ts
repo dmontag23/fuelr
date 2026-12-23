@@ -2,8 +2,8 @@ import {
 	App,
 	AuthorizationError,
 	type BlockButtonAction,
-	ExpressReceiver,
 	LogLevel,
+	type Receiver,
 	webApi,
 } from "@slack/bolt";
 import type { LunchPlan } from "#src/lunch-plan.ts";
@@ -17,16 +17,18 @@ import {
 } from "./home.ts";
 import { orderReviewView } from "./order-review.ts";
 
+export type GetLunchPlanForUser = (userId: string) => Promise<LunchPlan>;
+
 interface SlackOptions {
+	receiver: Receiver;
 	botToken: string;
-	signingSecret: string;
 	mode: PlanMode;
-	getLunchPlanForUser: (userId: string) => Promise<LunchPlan>;
+	getLunchPlanForUser: GetLunchPlanForUser;
 }
 
 export async function createSlackApp({
+	receiver,
 	botToken,
-	signingSecret,
 	mode,
 	getLunchPlanForUser,
 }: SlackOptions) {
@@ -47,7 +49,7 @@ export async function createSlackApp({
 	}
 
 	const app = new App({
-		receiver: new ExpressReceiver({ signingSecret, logLevel: LogLevel.ERROR }),
+		receiver,
 		logLevel: LogLevel.ERROR,
 		convoStore: false,
 		authorize: async ({ teamId }, body) => {
@@ -60,6 +62,14 @@ export async function createSlackApp({
 			}
 			return { botToken, botId: bot.bot_id, botUserId: bot.user_id };
 		},
+	});
+
+	// Bolt can acknowledge Slack before a listener finishes publishing its view.
+	const activeListeners = new Set<Promise<void>>();
+	app.use(({ next }) => {
+		const listenerWork = next();
+		activeListeners.add(listenerWork);
+		return listenerWork.finally(() => activeListeners.delete(listenerWork));
 	});
 
 	async function publishLunchPlan(client: webApi.WebClient, userId: string) {
@@ -113,5 +123,11 @@ export async function createSlackApp({
 		console.error("Slack request failed.", code);
 	});
 
-	return app;
+	return {
+		start: app.start.bind(app),
+		async stop() {
+			await app.stop();
+			await Promise.allSettled(activeListeners);
+		},
+	};
 }
