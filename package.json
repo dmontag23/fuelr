@@ -2,19 +2,16 @@
 	"name": "fuelr",
 	"private": true,
 	"type": "module",
-	"devEngines": {
-		"runtime": {
-			"name": "node",
-			"version": ">=26"
-		}
-	},
 	"imports": {
 		"#src/*": "./src/*"
 	},
 	"scripts": {
+		"preinstall": "node src/check-node-version.ts",
 		"start": "node --env-file-if-exists=.env src/server.ts",
+		"build:image": "docker build --build-arg NODE_VERSION=\"$(cat .nvmrc)\" --tag fuelr .",
 		"fix": "biome check --write .",
 		"typecheck": "tsc",
+		"pretest": "node src/check-node-version.ts",
 		"test": "node --test \"test/**/*.test.ts\"",
 		"check": "biome ci . && npm run typecheck && npm test"
 	},

@@ -1,3 +1,4 @@
+import "./check-node-version.ts";
 import { createSlackApp } from "#src/slack/app.ts";
 import { samplePlan } from "./sample-plan.ts";
 

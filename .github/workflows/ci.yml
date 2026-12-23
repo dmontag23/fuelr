@@ -30,3 +30,11 @@ jobs:
           node-version-file: .nvmrc
       - run: npm ci
       - run: npm run check
+      - run: npm run build:image
+      - name: Check Node.js and Slack in the production image
+        run: |
+          test "$(docker run --rm fuelr node --version)" = "$(node --version)"
+          docker run --rm --network none \
+            --volume "$PWD/test:/app/test:ro" \
+            --volume "$PWD/slack-manifest.json:/app/slack-manifest.json:ro" \
+            fuelr node --test test/slack.test.ts

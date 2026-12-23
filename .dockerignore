@@ -1,0 +1,5 @@
+*
+!.nvmrc
+!package.json
+!package-lock.json
+!src/

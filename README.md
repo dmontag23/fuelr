@@ -4,9 +4,9 @@ fuelr is a TypeScript service for planning and ordering office lunches on Feedr.
 
 ## Local development
 
-Use Node.js 26 and npm. fuelr uses Node’s built-in `Temporal` API for lunch dates. If you use nvm, run `nvm install` once from the repository root. In each new terminal, run `nvm use` from the repository to select the version in [`.nvmrc`](.nvmrc).
+Use npm with the exact Node.js version in [`.nvmrc`](.nvmrc). With nvm, run `nvm install` from the repository root on first setup and whenever the version changes. Run `nvm use` in each new terminal.
 
-From the repository root, install dependencies and run the same checks as CI. These commands require no Slack or Feedr credentials.
+From the repository root, install dependencies and run the checks. These commands require no Slack or Feedr credentials.
 
 ```sh
 npm ci
@@ -14,6 +14,16 @@ npm run check
 ```
 
 This runs Biome, the TypeScript compiler, and the test suite. Use `npm test` to run just the tests or `npm run fix` to apply Biome’s automatic fixes.
+
+### Production image
+
+With Docker running, build the image from the repository root.
+
+```sh
+npm run build:image
+```
+
+CI builds the same image, compares its Node.js version with the runner’s, and runs the Slack integration tests inside the container. To upgrade Node.js, change the full version in `.nvmrc`, run `nvm install`, repeat the local checks, and rebuild the image.
 
 ## Slack app setup
 
@@ -61,6 +71,14 @@ Copy the **Bot User OAuth Token** from **OAuth & Permissions** and the **Signing
 ```sh
 npm start
 ```
+
+To run fuelr in Docker instead, [build the image](#production-image) first. The build excludes `.env`, so pass it in when you start the container.
+
+```sh
+docker run --rm --env-file .env -p 127.0.0.1:3000:3000 fuelr
+```
+
+If you set `PORT` in `.env`, replace both occurrences of `3000` with that port.
 
 ### Verify the integration
 
