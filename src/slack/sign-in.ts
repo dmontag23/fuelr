@@ -1,77 +1,90 @@
-import type { Button, HomeView } from "@slack/types";
-import type { SignInPrompt } from "#src/sign-in.ts";
+import type { Button, HomeView, RichTextBlock } from "@slack/types";
+import type { SignInPrompt } from "#src/accounts/sign-in.ts";
 import { formatSlackTime } from "./format.ts";
 
 export const connectFeedrAction = "connect_feedr";
-export const openSignInAction = "open_sign_in";
 export const cancelSignInAction = "cancel_sign_in";
 
-const instructionsByStatus = {
-	welcome:
-		"Plan office lunches on Feedr. You’ll review each order before it’s placed.",
+const retryMessages = {
 	cancelled: "Sign-in cancelled. No account was connected.",
-	expired: "Your sign-in expired. Try again for a new code.",
-	"too-many-attempts": "Too many incorrect codes. Try again for a new code.",
-	"awaiting-feedr":
-		"Finish signing in to the sample Feedr account in your browser. If you closed the tab, cancel and try again.",
+	expired: "Your sign-in expired.",
+	"save-failed": "Couldn’t save your Feedr connection.",
+	"already-linked":
+		"This Feedr account is already connected to fuelr. Disconnect it in the original Slack account first. If you can’t access that account, contact your workspace administrator.",
+	"too-many-attempts": "Too many incorrect codes.",
 };
 
-function signInButtons(state: SignInPrompt, publicOrigin: string): Button[] {
-	if ("linkToken" in state) {
-		const cancelButton = {
-			type: "button",
-			action_id: cancelSignInAction,
-			text: { type: "plain_text", text: "Cancel" },
-			value: state.linkToken,
-		} satisfies Button;
-		if (state.status === "awaiting-feedr") return [cancelButton];
-		return [
-			{
-				type: "button",
-				action_id: openSignInAction,
-				text: { type: "plain_text", text: "Continue in browser" },
-				style: "primary",
-				url: `${publicOrigin}/connect/${state.linkToken}`,
-			},
-			cancelButton,
-		];
-	}
-	return [
-		{
+export function signInView(
+	prompt: SignInPrompt,
+	publicOrigin: string,
+): HomeView {
+	let heading = "Connect Feedr";
+	let instructions = "Saving your Feedr connection…";
+	let context = "Sample data";
+	let button: Button | undefined;
+
+	if (prompt.status === "awaiting-code") {
+		const { retryReason } = prompt;
+		const introduction = retryReason
+			? retryMessages[retryReason]
+			: "Plan office lunches on Feedr. You’ll review each order before it’s placed.";
+		if (!retryReason) heading = "🍱 Welcome to fuelr";
+		const codeExplanation = retryReason
+			? "When you try again, your browser will ask for this new code to confirm your Slack account."
+			: "When you connect Feedr, your browser will ask for a code to confirm this Slack account is yours.";
+		instructions = `${introduction}\n\n${codeExplanation}`;
+		context += ` · Code expires at ${formatSlackTime(new Date(prompt.expiresAt))}`;
+		button = {
 			type: "button",
 			action_id: connectFeedrAction,
 			text: {
 				type: "plain_text",
-				text: state.status === "welcome" ? "Connect Feedr" : "Try again",
+				text: retryReason ? "Try again" : "Connect Feedr",
 			},
 			style: "primary",
-		},
-	];
-}
+			url: `${publicOrigin}/connect/${prompt.linkToken}`,
+			value: prompt.linkToken,
+		};
+	} else if (prompt.status === "awaiting-feedr") {
+		instructions =
+			"Finish signing in to Feedr in your browser. If you closed the tab, cancel and try again.";
+		context += ` · Sign-in expires at ${formatSlackTime(new Date(prompt.expiresAt))}`;
+		button = {
+			type: "button",
+			action_id: cancelSignInAction,
+			text: { type: "plain_text", text: "Cancel" },
+			value: prompt.linkToken,
+		};
+	}
 
-export function signInView(state: SignInPrompt, publicOrigin: string) {
-	const pending = "linkToken" in state;
-	const instructions =
-		state.status === "awaiting-code"
-			? `Enter this code in your browser to confirm your Slack account. Keep it private.\n\n*${state.code}*`
-			: instructionsByStatus[state.status];
-	const context = pending
-		? `Sample data · Sign-in expires at ${formatSlackTime(new Date(state.expiresAt))}`
-		: "Sample data · No real sign-in or orders";
-	return {
+	const view: HomeView = {
 		type: "home",
 		blocks: [
 			{
 				type: "header",
-				text: {
-					type: "plain_text",
-					text: pending ? "Connect Feedr" : "🍱 Welcome to fuelr",
-					emoji: true,
-				},
+				text: { type: "plain_text", text: heading, emoji: true },
 			},
 			{ type: "section", text: { type: "mrkdwn", text: instructions } },
-			{ type: "context", elements: [{ type: "mrkdwn", text: context }] },
-			{ type: "actions", elements: signInButtons(state, publicOrigin) },
 		],
-	} satisfies HomeView;
+	};
+	if (prompt.status === "awaiting-code") {
+		const groupedCode = `${prompt.code.slice(0, 3)} ${prompt.code.slice(3)}`;
+		view.blocks.push({
+			type: "rich_text",
+			elements: [
+				{
+					type: "rich_text_section",
+					elements: [
+						{ type: "text", text: groupedCode, style: { bold: true } },
+					],
+				},
+			],
+		} satisfies RichTextBlock);
+	}
+	if (button) view.blocks.push({ type: "actions", elements: [button] });
+	view.blocks.push({
+		type: "context",
+		elements: [{ type: "mrkdwn", text: context }],
+	});
+	return view;
 }

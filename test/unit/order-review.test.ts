@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { KnownBlock, ModalView } from "@slack/types";
 import type { DraftLunch } from "#src/lunch-plan.ts";
-import { samplePlan } from "#src/sample-plan.ts";
+import { createSampleLunchPlan } from "#src/sample-feedr/lunch-plan.ts";
 import { orderReviewView } from "#src/slack/order-review.ts";
 
 function reviewColumnText(column: KnownBlock) {
@@ -23,7 +23,11 @@ function reviewSections(review: ModalView) {
 }
 
 test("Monday’s review lists the whole dish beside a self-contained cost breakdown", () => {
-	const review = orderReviewView(samplePlan(), "2026-12-21", "sample");
+	const review = orderReviewView(
+		createSampleLunchPlan(),
+		"2026-12-21",
+		"sample",
+	);
 	assert.partialDeepStrictEqual(review, {
 		type: "modal",
 		title: { text: "Review order" },
@@ -51,7 +55,11 @@ test("Monday’s review lists the whole dish beside a self-contained cost breakd
 });
 
 test("Slack clients without layouts show the same meal, prices, and totals in reading order", () => {
-	const review = orderReviewView(samplePlan(), "2026-12-21", "sample");
+	const review = orderReviewView(
+		createSampleLunchPlan(),
+		"2026-12-21",
+		"sample",
+	);
 	const fallbackSections = review.blocks.flatMap((layout) => {
 		if (layout.type !== "layout" || !("rows" in layout)) return [];
 		assert(layout.fallback);
@@ -62,7 +70,7 @@ test("Slack clients without layouts show the same meal, prices, and totals in re
 });
 
 test("the review shows only the selected nutrients in the user’s priority order", () => {
-	const plan = samplePlan();
+	const plan = createSampleLunchPlan();
 	const monday = plan.days[0];
 	assert(monday?.status === "draft");
 	const draft = {
@@ -87,7 +95,7 @@ test("the review shows only the selected nutrients in the user’s priority orde
 });
 
 test("the review distinguishes zero fat from missing nutrition figures", () => {
-	const plan = samplePlan();
+	const plan = createSampleLunchPlan();
 	const monday = plan.days[0];
 	assert(monday?.status === "draft");
 	const draft = {
@@ -111,7 +119,7 @@ test("the review distinguishes zero fat from missing nutrition figures", () => {
 });
 
 test("the review prices the selected day’s quantities and hides nutrition without a goal", () => {
-	const plan = samplePlan();
+	const plan = createSampleLunchPlan();
 	const thursday = {
 		status: "draft",
 		date: Temporal.PlainDate.from("2026-12-24"),
@@ -144,7 +152,7 @@ test("the review prices the selected day’s quantities and hides nutrition with
 });
 
 test("the review counts each bowl’s extras before reporting a credit shortfall", () => {
-	const plan = samplePlan();
+	const plan = createSampleLunchPlan();
 	const monday = plan.days[0];
 	assert(monday?.status === "draft");
 	const bowl = monday.items[0];
@@ -171,7 +179,7 @@ test("the review counts each bowl’s extras before reporting a credit shortfall
 
 test("an old or missing delivery date cannot open a different draft", () => {
 	for (const date of ["2026-12-22", "2026-12-23", "2026-12-24", undefined]) {
-		const review = orderReviewView(samplePlan(), date, "sample");
+		const review = orderReviewView(createSampleLunchPlan(), date, "sample");
 		assert.match(JSON.stringify(review.blocks), /draft is no longer available/);
 		assert.deepEqual(reviewSections(review), []);
 		assert.equal(review.submit, undefined);

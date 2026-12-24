@@ -1,12 +1,17 @@
 import { randomBytes, randomInt } from "node:crypto";
+import type { SignInResult, SlackMember } from "./account-access.ts";
+
+export interface SlackHomeTarget {
+	member: SlackMember;
+	appId: string;
+}
 
 interface PendingSignIn {
+	target: SlackHomeTarget;
 	linkToken: string;
 	expiresAt: number;
-	slackUserId: string;
-	slackAppId: string;
 	verification:
-		| { code: string; attemptsLeft: number }
+		| { code: string; attemptsLeft: number; retryReason?: SignInFailure }
 		| { browserToken: string };
 }
 
@@ -14,15 +19,21 @@ function hasExpired(signIn: PendingSignIn) {
 	return Date.now() >= signIn.expiresAt;
 }
 
-type SignInFailure = "cancelled" | "expired" | "too-many-attempts";
+type SignInFailure =
+	| "cancelled"
+	| "expired"
+	| "too-many-attempts"
+	| "already-linked"
+	| "save-failed";
 
 export type SignInPrompt =
-	| { status: "welcome" | SignInFailure }
+	| { status: "saving" }
 	| {
 			status: "awaiting-code";
 			linkToken: string;
 			expiresAt: number;
 			code: string;
+			retryReason?: SignInFailure;
 	  }
 	| { status: "awaiting-feedr"; linkToken: string; expiresAt: number };
 
@@ -31,22 +42,29 @@ export type SignInSubmission =
 	| { action: "cancel" }
 	| { action: "sign-in" | "cancel"; browserToken: string };
 
-// Each service accepts signed events from exactly one Slack workspace.
+// Each installation serves one workspace. Only pending attempts and retry prompts live here.
 export class SignIns {
+	readonly #connect: (member: SlackMember) => Promise<SignInResult>;
 	#statesBySlackUser = new Map<
 		string,
-		PendingSignIn | { status: "connected" | SignInFailure }
+		PendingSignIn | "saving" | SignInFailure
 	>();
 	#pendingByLinkToken = new Map<string, PendingSignIn>();
 
-	getState(slackUserId: string): SignInPrompt | { status: "connected" } {
-		const state = this.#statesBySlackUser.get(slackUserId);
-		if (!state) return { status: "welcome" };
-		if ("status" in state) return state;
-		if (hasExpired(state)) {
-			this.#finish(state, "expired");
-			return { status: "expired" };
+	constructor(connect: (member: SlackMember) => Promise<SignInResult>) {
+		this.#connect = connect;
+	}
+
+	// Home needs a working link before Slack delivers the button click. Reopening
+	// Home on a second device must leave the first browser's code and deadline intact.
+	getPrompt(target: SlackHomeTarget): SignInPrompt {
+		let state = this.#statesBySlackUser.get(target.member.userId);
+		if (state === "saving") return { status: "saving" };
+		if (typeof state === "object" && hasExpired(state)) {
+			this.#pendingByLinkToken.delete(state.linkToken);
+			state = "expired";
 		}
+		if (typeof state !== "object") state = this.#issueLink(target, state);
 
 		// Slack never receives the token that completes the browser sign-in.
 		const { linkToken, expiresAt, verification } = state;
@@ -56,31 +74,30 @@ export class SignIns {
 					linkToken,
 					expiresAt,
 					code: verification.code,
+					retryReason: verification.retryReason,
 				}
 			: { status: "awaiting-feedr", linkToken, expiresAt };
 	}
 
-	start(slackUserId: string, slackAppId: string) {
-		const state = this.getState(slackUserId);
-		if (state.status === "connected" || "linkToken" in state) return;
-
+	#issueLink(target: SlackHomeTarget, retryReason?: SignInFailure) {
 		const signIn: PendingSignIn = {
+			target,
 			linkToken: randomBytes(32).toString("base64url"),
 			expiresAt: Date.now() + 10 * 60_000,
-			slackUserId,
-			slackAppId,
 			verification: {
 				code: randomInt(1_000_000).toString().padStart(6, "0"),
 				attemptsLeft: 5,
+				retryReason,
 			},
 		};
-		this.#statesBySlackUser.set(slackUserId, signIn);
+		this.#statesBySlackUser.set(target.member.userId, signIn);
 		this.#pendingByLinkToken.set(signIn.linkToken, signIn);
+		return signIn;
 	}
 
 	cancel(slackUserId: string, linkToken: string | undefined) {
 		const signIn = linkToken && this.#pendingByLinkToken.get(linkToken);
-		if (signIn && signIn.slackUserId === slackUserId) {
+		if (signIn && signIn.target.member.userId === slackUserId) {
 			this.#finish(signIn, hasExpired(signIn) ? "expired" : "cancelled");
 		}
 	}
@@ -90,7 +107,7 @@ export class SignIns {
 		return !!signIn && "code" in signIn.verification && !hasExpired(signIn);
 	}
 
-	submit(linkToken: string, submission: SignInSubmission) {
+	async submit(linkToken: string, submission: SignInSubmission) {
 		const signIn = this.#pendingByLinkToken.get(linkToken);
 		if (!signIn) return { status: "unavailable" } as const;
 		if (hasExpired(signIn)) return this.#finish(signIn, "expired");
@@ -103,10 +120,18 @@ export class SignIns {
 			) {
 				return { status: "unavailable" } as const;
 			}
-			return this.#finish(
-				signIn,
-				submission.action === "cancel" ? "cancelled" : "connected",
-			);
+			if (submission.action === "cancel")
+				return this.#finish(signIn, "cancelled");
+
+			// Consume the form synchronously, before a duplicate request can arrive.
+			this.#pendingByLinkToken.delete(linkToken);
+			this.#statesBySlackUser.set(signIn.target.member.userId, "saving");
+			try {
+				return this.#finish(signIn, await this.#connect(signIn.target.member));
+			} catch {
+				console.error("Could not save the Feedr account.");
+				return this.#finish(signIn, "save-failed");
+			}
 		}
 
 		if (!("code" in verification)) {
@@ -127,18 +152,19 @@ export class SignIns {
 		signIn.verification = { browserToken };
 		return {
 			status: "awaiting-feedr",
-			slackUserId: signIn.slackUserId,
+			target: signIn.target,
 			browserToken,
 		} as const;
 	}
 
-	#finish(signIn: PendingSignIn, status: "connected" | SignInFailure) {
+	#finish(signIn: PendingSignIn, status: SignInResult | SignInFailure) {
 		this.#pendingByLinkToken.delete(signIn.linkToken);
-		this.#statesBySlackUser.set(signIn.slackUserId, { status });
-		return {
-			status,
-			slackUserId: signIn.slackUserId,
-			slackAppId: signIn.slackAppId,
-		};
+		const slackUserId = signIn.target.member.userId;
+		if (status === "connected" || status === "superseded") {
+			this.#statesBySlackUser.delete(slackUserId);
+		} else {
+			this.#statesBySlackUser.set(slackUserId, status);
+		}
+		return { status, target: signIn.target };
 	}
 }

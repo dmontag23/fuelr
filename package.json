@@ -13,17 +13,24 @@
 		"typecheck": "tsc",
 		"pretest": "node src/check-node-version.ts",
 		"test": "node --test \"test/**/*.test.ts\"",
+		"pretest:unit": "node src/check-node-version.ts",
+		"test:unit": "node --test \"test/unit/**/*.test.ts\"",
+		"pretest:integration": "node src/check-node-version.ts",
+		"test:integration": "node --test \"test/integration/**/*.test.ts\"",
 		"check": "biome ci . && npm run typecheck && npm test"
 	},
 	"dependencies": {
 		"@slack/bolt": "5.2.1",
-		"express": "5.3.0"
+		"express": "5.3.0",
+		"kysely": "0.29.10",
+		"pg": "8.23.1"
 	},
 	"devDependencies": {
 		"@biomejs/biome": "2.6.11",
 		"@slack/types": "3.6.0",
 		"@types/express": "5.0.6",
 		"@types/node": "26.6.12",
+		"@types/pg": "8.23.1",
 		"typescript": "7.1.2"
 	}
 }

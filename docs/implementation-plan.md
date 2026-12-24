@@ -1,6 +1,6 @@
 # Implementing fuelr for Slack
 
-The [sample app](../README.md#slack-app-setup) lets a user connect a fictional account and review lunch in Slack Home. That covers A and B1. Start with **[B2 · Remember the connected account](#b2)**.
+The [sample app](../README.md#slack-app-setup) lets a user connect a fictional account and review lunch in Slack Home. That covers A and B1. Start with **[B2 · Connect once and return on any device](#b2)**.
 
 **Build towards one confirmed order first.** In [scenario 13](user-stories.md#case-13), a user with no nutrition goal gets a £13 Chicken bowl with Rice. That lunch lets a reviewer test sign-in, planning, confirmation, and recovery together before the app needs estimates, an editor, or Messages.
 
@@ -33,17 +33,18 @@ Each numbered heading is one proposed PR. Its check gives a concrete example. Th
 
 <a id="b2"></a>
 
-### B2 · Remember the connected account
+### B2 · Connect once and return on any device
 
-After a successful sample sign-in, the same Slack member can return to Home after a restart. A different member still sees **Connect Feedr**.
+**Connect Feedr** opens the browser directly from Home. After a successful sample sign-in, the same Slack member can return on any device, even after a service restart.
 
+- Show a private code beside the sign-in link in Home. Keep the code out of the URL. A browser can open before the Slack click arrives. A second visit to Home must preserve the code and its expiry. Only one browser can complete sign-in.
 - Use the verified Feedr company and user IDs to identify the [account](data-model.md#account). Save the current Slack workspace, member, fresh link ID, and encrypted session together. Keep the key outside the database. Give each sample member a stable fictional identity.
 - Introduce PostgreSQL with just the `account` migration. Enforce one active link in each direction. Check the link before using an old action or publishing a result. Reject a late sign-in if the link has changed. Report success only after the transaction commits.
 - Run the migration and tests on a fresh database in CI. Race two members for one account. Only one succeeds. Test workspace isolation and check that neither the database nor logs contain a plaintext session.
 
 **Slack check**
 
-Connect a sample account, restart the service, and open Home on a second device. Check that the first member sees the plan and another member cannot open it. [01](user-stories.md#case-01) · [05](user-stories.md#case-05)
+Choose **Connect Feedr** once. Type or paste the code from Home and sign in to the sample account. Restart the service and open Home on a second device. The same member sees the plan. Another member sees **Connect Feedr**. [01](user-stories.md#case-01) · [05](user-stories.md#case-05)
 
 ### B3 · Disconnect or switch accounts
 

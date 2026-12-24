@@ -4,11 +4,17 @@ Develop directly on `main`. Leave changes unstaged for the maintainer to review,
 
 Make placeholders unmistakable in configuration and examples. Use a descriptive token such as `<PUBLIC_HTTPS_URL>` and explain what replaces it.
 
+When adding or upgrading a dependency, check its official registry or release notes and use the latest stable version. Use an explicit version so major upgrades are deliberate.
+
+Treat fuelr’s local development data as disposable. When replacing a local setup, remove obsolete data and unused project resources. Keep backups only when explicitly requested.
+
 Use the [user stories and review scenarios](docs/user-stories.md) as the source of truth for how fuelr should work. Slack is the only user interface. The browser is for sign-in only. Find the relevant examples in the [scenario index](docs/user-stories.md#review-index). The scenarios take precedence over earlier designs, review drafts, and existing behaviour when deciding what to build.
 
 Always design fuelr from first principles. Start with the user’s goal, the required behaviour, and the real constraints. Compare viable options against the same criteria and choose the simplest design that meets all the requirements. Revisit earlier decisions when requirements change, even if the best solution requires substantial rework. Explain the trade-offs behind consequential choices.
 
 Before coding, identify the outcome to verify. For each decision, ask where it belongs and which parts of fuelr need to know about it. Keep test setup, deployment settings, and display choices out of shared data models.
+
+Group related files in `src/` by responsibility. Introduce directories when the work needs them, such as `feedr/` for the real Feedr client and `lunch/` when planning grows beyond `lunch-plan.ts`.
 
 Prefer clarity over brevity when naming variables, functions, and callbacks, including in tests. Name what a value represents (`appHomeOpenedPayload`) or what a function does (`getHomeViewForUser`). Avoid trailing prepositions such as `For`, `With`, or `By`. Name the subject and expected behaviour in each test title.
 

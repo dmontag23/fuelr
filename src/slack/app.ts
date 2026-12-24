@@ -6,13 +6,14 @@ import {
 	type Receiver,
 	webApi,
 } from "@slack/bolt";
-import type { LunchPlan } from "#src/lunch-plan.ts";
-import type { SignIns } from "#src/sign-in.ts";
+import type { AccountAccess } from "#src/accounts/account-access.ts";
+import type { SignIns, SlackHomeTarget } from "#src/accounts/sign-in.ts";
 import type { PlanMode } from "./format.ts";
 import {
 	homeHelp,
 	homeHelpAction,
 	homeView,
+	planUnavailableView,
 	refreshPlanAction,
 	reviewOrderAction,
 } from "./home.ts";
@@ -20,17 +21,14 @@ import { orderReviewView } from "./order-review.ts";
 import {
 	cancelSignInAction,
 	connectFeedrAction,
-	openSignInAction,
 	signInView,
 } from "./sign-in.ts";
-
-export type GetLunchPlanForUser = (userId: string) => Promise<LunchPlan>;
 
 interface SlackOptions {
 	receiver: Receiver;
 	botToken: string;
 	mode: PlanMode;
-	getLunchPlanForUser: GetLunchPlanForUser;
+	accounts: Pick<AccountAccess, "getMemberPlan" | "currentLinkId">;
 	signIns: SignIns;
 	publicOrigin: string;
 }
@@ -39,7 +37,7 @@ export async function createSlackApp({
 	receiver,
 	botToken,
 	mode,
-	getLunchPlanForUser,
+	accounts,
 	signIns,
 	publicOrigin,
 }: SlackOptions) {
@@ -55,22 +53,37 @@ export async function createSlackApp({
 			"Could not verify the Slack bot. Check SLACK_BOT_TOKEN and your connection.",
 		);
 	});
-	if (!bot.team_id || !bot.bot_id || !bot.user_id) {
+	if (
+		typeof bot.team_id !== "string" ||
+		!bot.team_id ||
+		!bot.bot_id ||
+		!bot.user_id
+	) {
 		throw new Error("Expected a Slack bot installed in one workspace.");
 	}
+	const workspaceId = bot.team_id;
 
 	const app = new App({
 		receiver,
 		logLevel: LogLevel.ERROR,
 		convoStore: false,
-		authorize: async ({ teamId }, body) => {
+		authorize: async ({ teamId, userId }, body) => {
 			// Bolt may derive teamId from an authorization inside the event.
 			if (
-				teamId !== bot.team_id ||
-				(body && "event" in body && body.team_id !== bot.team_id)
+				teamId !== workspaceId ||
+				(body && "event" in body && body.team_id !== workspaceId)
 			) {
 				throw new Error("Unexpected Slack workspace.");
 			}
+			if (typeof userId !== "string" || !userId)
+				throw new Error("Missing Slack member.");
+			if (
+				!body ||
+				!("api_app_id" in body) ||
+				typeof body.api_app_id !== "string" ||
+				!body.api_app_id
+			)
+				throw new Error("Missing Slack app ID.");
 			return { botToken, botId: bot.bot_id, botUserId: bot.user_id };
 		},
 	});
@@ -83,60 +96,102 @@ export async function createSlackApp({
 		return listenerWork.finally(() => activeListeners.delete(listenerWork));
 	});
 
-	async function publishHome(userId: string) {
-		const state = signIns.getState(userId);
-		const view =
-			state.status === "connected"
-				? homeView(await getLunchPlanForUser(userId), mode, new Date())
-				: signInView(state, publicOrigin);
-		await client.views.publish({ user_id: userId, view });
+	function homeTarget(userId: string, appId: string): SlackHomeTarget {
+		return { member: { workspaceId, userId }, appId };
 	}
 
-	app.event("app_home_opened", async ({ event }) => {
-		if (event.tab !== "home") return;
-		await publishHome(event.user);
-	});
+	function publishSignIn(target: SlackHomeTarget) {
+		return client.views.publish({
+			user_id: target.member.userId,
+			view: signInView(signIns.getPrompt(target), publicOrigin),
+		});
+	}
 
-	app.action<BlockButtonAction>(connectFeedrAction, async ({ ack, body }) => {
-		await ack();
-		signIns.start(body.user.id, body.api_app_id);
-		await publishHome(body.user.id);
-	});
+	// A sign-in prompt can stay open on another device after the account connects.
+	async function showSignInIfDisconnected(target: SlackHomeTarget) {
+		if (await accounts.currentLinkId(target.member)) return;
+		await publishSignIn(target);
+	}
 
-	// The user may have left Home open past the code's expiry.
-	app.action<BlockButtonAction>(openSignInAction, async ({ ack, body }) => {
-		await ack();
-		if (signIns.getState(body.user.id).status !== "awaiting-code") {
-			await publishHome(body.user.id);
+	async function loadCurrentPlan(
+		target: SlackHomeTarget,
+		expectedLinkId?: string,
+	) {
+		const result = await accounts.getMemberPlan(target.member, expectedLinkId);
+		if (result.status === "ready") return result;
+		if (result.status === "signed-out") await publishSignIn(target);
+		if (result.status === "unavailable") {
+			await client.views.publish({
+				user_id: target.member.userId,
+				view: { ...planUnavailableView, private_metadata: result.linkId },
+			});
 		}
+	}
+
+	// An old view with no metadata must never act on the current link.
+	function buttonLinkId(body: BlockButtonAction) {
+		return body.view?.private_metadata ?? "";
+	}
+
+	async function publishHome(target: SlackHomeTarget, expectedLinkId?: string) {
+		const result = await loadCurrentPlan(target, expectedLinkId);
+		if (!result) return;
+		await client.views.publish({
+			user_id: target.member.userId,
+			view: {
+				...homeView(result.plan, mode, new Date()),
+				private_metadata: result.linkId,
+			},
+		});
+	}
+
+	app.event("app_home_opened", async ({ event, body }) => {
+		if (event.tab !== "home") return;
+		await publishHome(homeTarget(event.user, body.api_app_id));
 	});
+
+	// Slack opens the URL itself. Only a stale button needs Home to change.
+	app.action<BlockButtonAction>(
+		connectFeedrAction,
+		async ({ ack, action, body }) => {
+			await ack();
+			if (!action.value || !signIns.isLinkActive(action.value)) {
+				await showSignInIfDisconnected(
+					homeTarget(body.user.id, body.api_app_id),
+				);
+			}
+		},
+	);
 
 	app.action<BlockButtonAction>(
 		cancelSignInAction,
 		async ({ ack, action, body }) => {
 			await ack();
 			signIns.cancel(body.user.id, action.value);
-			await publishHome(body.user.id);
+			await showSignInIfDisconnected(homeTarget(body.user.id, body.api_app_id));
 		},
 	);
 
 	app.action<BlockButtonAction>(refreshPlanAction, async ({ ack, body }) => {
 		await ack();
-		await publishHome(body.user.id);
+		await publishHome(
+			homeTarget(body.user.id, body.api_app_id),
+			buttonLinkId(body),
+		);
 	});
 
 	app.action<BlockButtonAction>(
 		reviewOrderAction,
 		async ({ ack, action, body, client }) => {
 			await ack();
-			const userId = body.user.id;
-			if (signIns.getState(userId).status !== "connected") {
-				return publishHome(userId);
-			}
-			const plan = await getLunchPlanForUser(userId);
+			const result = await loadCurrentPlan(
+				homeTarget(body.user.id, body.api_app_id),
+				buttonLinkId(body),
+			);
+			if (!result) return;
 			await client.views.open({
 				trigger_id: body.trigger_id,
-				view: orderReviewView(plan, action.value, mode),
+				view: orderReviewView(result.plan, action.value, mode),
 			});
 		},
 	);
@@ -145,9 +200,13 @@ export async function createSlackApp({
 		homeHelpAction,
 		async ({ ack, body, client }) => {
 			await ack();
-			if (signIns.getState(body.user.id).status !== "connected") {
-				return publishHome(body.user.id);
+			const target = homeTarget(body.user.id, body.api_app_id);
+			const linkId = await accounts.currentLinkId(target.member);
+			if (!linkId) {
+				await publishSignIn(target);
+				return;
 			}
+			if (buttonLinkId(body) !== linkId) return;
 			await client.views.open({ trigger_id: body.trigger_id, view: homeHelp });
 		},
 	);
@@ -163,8 +222,8 @@ export async function createSlackApp({
 	});
 
 	return {
-		teamId: bot.team_id,
 		publishHome,
+		showSignInIfDisconnected,
 		start: app.start.bind(app),
 		async stop() {
 			await app.stop();

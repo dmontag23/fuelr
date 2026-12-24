@@ -29,12 +29,14 @@ jobs:
         with:
           node-version-file: .nvmrc
       - run: npm ci
+      - run: docker compose up -d --wait postgres
       - run: npm run check
       - run: npm run build:image
-      - name: Check Node.js and Slack in the production image
+      - name: Check Node.js and run integration tests in the production image
         run: |
           test "$(docker run --rm fuelr node --version)" = "$(node --version)"
-          docker run --rm --network none \
+          # Share PostgreSQL's loopback address so the same tests run inside the image.
+          docker run --rm --network "container:$(docker compose ps -q postgres)" \
             --volume "$PWD/test:/app/test:ro" \
             --volume "$PWD/slack-manifest.json:/app/slack-manifest.json:ro" \
-            fuelr node --test test/slack.test.ts
+            fuelr npm run test:integration

@@ -1,12 +1,21 @@
 import "./check-node-version.ts";
 import { once } from "node:events";
 import { ExpressReceiver, LogLevel } from "@slack/bolt";
-import { sampleSignInRouter } from "#src/browser/sample-sign-in.ts";
-import { SignIns } from "#src/sign-in.ts";
-import { createSlackApp, type GetLunchPlanForUser } from "#src/slack/app.ts";
-import { samplePlan } from "./sample-plan.ts";
+import {
+	createAccountAccess,
+	type LoadLunchPlan,
+} from "#src/accounts/account-access.ts";
+import { importFeedrSessionKey } from "#src/accounts/feedr-session-encryption.ts";
+import { SignIns } from "#src/accounts/sign-in.ts";
+import { sampleFeedrSignInRouter } from "#src/browser/sample-feedr-sign-in.ts";
+import { openDatabase } from "#src/database/postgres.ts";
+import { signInToSampleFeedr } from "#src/sample-feedr-data/account.ts";
+import { createSampleLunchPlan } from "#src/sample-feedr-data/lunch-plan.ts";
+import { createSlackApp } from "#src/slack/app.ts";
 
 export interface ServerEnvironment {
+	DATABASE_URL: string;
+	FUELR_SESSION_KEY: string;
 	FUELR_MODE: "sample";
 	FUELR_PUBLIC_URL: string;
 	SLACK_BOT_TOKEN: string;
@@ -17,7 +26,7 @@ type RawServerEnvironment = { [Key in keyof ServerEnvironment]?: string };
 
 export async function createService(
 	env: RawServerEnvironment,
-	getLunchPlanForUser: GetLunchPlanForUser = async () => samplePlan(),
+	loadLunchPlan: LoadLunchPlan = async () => createSampleLunchPlan(),
 ) {
 	const mode = env.FUELR_MODE;
 	if (mode !== "sample") {
@@ -45,20 +54,41 @@ export async function createService(
 		response.json({ status: "ok" });
 	});
 
-	const signIns = new SignIns();
+	const feedrSessionKey = await importFeedrSessionKey(env.FUELR_SESSION_KEY);
+	const database = await openDatabase(env.DATABASE_URL);
+	const accounts = createAccountAccess(
+		database,
+		feedrSessionKey,
+		loadLunchPlan,
+	);
+	const signIns = new SignIns((member) =>
+		accounts.connect(member, signInToSampleFeedr(member)),
+	);
 	const slack = await createSlackApp({
 		receiver,
 		botToken,
 		mode,
-		getLunchPlanForUser,
+		accounts,
 		signIns,
 		publicOrigin: publicUrl.origin,
+	}).catch(async (error) => {
+		await database.destroy();
+		throw error;
 	});
 	receiver.router.use(
 		"/connect",
-		sampleSignInRouter(signIns, publicUrl.origin, slack),
+		sampleFeedrSignInRouter(signIns, publicUrl.origin, slack),
 	);
-	return slack;
+	return {
+		start: slack.start,
+		async stop() {
+			try {
+				await slack.stop();
+			} finally {
+				await database.destroy();
+			}
+		},
+	};
 }
 
 if (import.meta.main) {

@@ -1,6 +1,6 @@
 # Ordering lunch with fuelr
 
-**Slack edition · 23 December 2026** · Based on the stories approved 17 December 2026
+**Slack edition · 24 December 2026** · Based on the stories approved 17 December 2026
 
 These three user stories and 64 review scenarios are the source of truth for how fuelr should work. If the current app or an earlier design differs, follow the behaviour described here.
 
@@ -121,9 +121,13 @@ Figures are per serving. **~** marks a fuelr estimate. Other figures come from F
 
 ### 01 · See your lunches after signing in
 
-In Slack, open **Apps → fuelr → Home** and choose **Connect Feedr**. Choose **Continue in browser** and enter the six-digit code shown privately in Home. The code confirms which Slack account to connect. Sign in to Feedr in the browser. Never put a password in a Slack message.
+In Slack, open **Apps → fuelr → Home**. Home explains that your browser will ask for a private code to confirm this Slack account is yours. The code appears in two groups of three digits.
 
-If the link expires or sign-in fails, fuelr explains what happened and offers **Try again**. On success, check the name, company, and office, then choose **Back to Slack**. Opening fuelr on a phone with the same Slack account takes you straight to the same plan.
+Choose **Connect Feedr** to open your browser. Type the six digits without the space. If Slack allows copying, you can also paste the code as shown. If it matches, you’ll see the Feedr sign-in form. Never put a password in a Slack message.
+
+If you check the code on another device, Home shows the same code while it’s valid. A forwarded link alone can’t connect an account. If the link expires or sign-in fails, Home explains what happened and shows a new code above **Try again**.
+
+After signing in, check the name, company, and office, then choose **Back to Slack**. Opening fuelr on a phone with the same Slack account takes you straight to the same plan.
 
 - **Home** shows the current lunch plan. It checks Feedr when you visit. **Refresh** checks again. **Help** explains the statuses.
 - **Messages** contains [private updates](#case-09) and [conversations about lunch](#case-03).

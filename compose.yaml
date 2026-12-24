@@ -1,0 +1,42 @@
+name: fuelr
+services:
+  fuelr:
+    # npm run build:image builds this locally using the Node.js version in .nvmrc.
+    image: fuelr
+    pull_policy: never
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      - FUELR_MODE
+      - FUELR_PUBLIC_URL
+      - FUELR_SESSION_KEY
+      - SLACK_BOT_TOKEN
+      - SLACK_SIGNING_SECRET
+      - DATABASE_URL=postgresql://fuelr:local-only@postgres:5432/fuelr
+    ports:
+      - "127.0.0.1:${PORT:-3000}:3000"
+    healthcheck:
+      test: >-
+        node -e "if (!(await fetch('http://127.0.0.1:3000/health')).ok) process.exit(1)"
+      start_period: 15s
+      start_interval: 1s
+      timeout: 3s
+
+  postgres:
+    image: postgres:19
+    environment:
+      POSTGRES_USER: fuelr
+      POSTGRES_PASSWORD: local-only
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "fuelr"]
+      interval: 1s
+      timeout: 3s
+      retries: 30
+
+volumes:
+  postgres-data:

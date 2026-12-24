@@ -1,43 +1,64 @@
 import assert from "node:assert/strict";
-import { createHmac } from "node:crypto";
+import { createHmac, randomBytes } from "node:crypto";
 import { type TestContext, test } from "node:test";
+import { format } from "node:util";
 import {
 	type BlockButtonAction,
 	type EnvelopedEvent,
 	webApi,
 } from "@slack/bolt";
 import type { AppHomeOpenedEvent, Button, HomeView } from "@slack/types";
+import { sql } from "kysely";
+import {
+	type ConnectedAccount,
+	createAccountAccess,
+	type LoadLunchPlan,
+} from "#src/accounts/account-access.ts";
+import { importFeedrSessionKey } from "#src/accounts/feedr-session-encryption.ts";
+import type { SignInSubmission } from "#src/accounts/sign-in.ts";
+import { openDatabase } from "#src/database/postgres.ts";
 import type { LunchPlan } from "#src/lunch-plan.ts";
-import { samplePlan } from "#src/sample-plan.ts";
+import { signInToSampleFeedr } from "#src/sample-feedr/account.ts";
+import { createSampleLunchPlan } from "#src/sample-feedr/lunch-plan.ts";
 import { createService, type ServerEnvironment } from "#src/server.ts";
-import type { SignInSubmission } from "#src/sign-in.ts";
-import type { GetLunchPlanForUser } from "#src/slack/app.ts";
 import { homeView } from "#src/slack/home.ts";
 import { orderReviewView } from "#src/slack/order-review.ts";
-import manifest from "../slack-manifest.json" with { type: "json" };
+import manifest from "../../slack-manifest.json" with { type: "json" };
+import { createTestDatabase } from "./database.ts";
 
 type SlackRequestPayload =
 	| Pick<
 			EnvelopedEvent<AppHomeOpenedEvent>,
-			"type" | "team_id" | "event" | "authorizations"
+			"type" | "team_id" | "api_app_id" | "event" | "authorizations"
 	  >
-	| Pick<
+	| (Pick<
 			BlockButtonAction,
 			"type" | "team" | "user" | "trigger_id" | "actions" | "api_app_id"
-	  >
+	  > & {
+			view?: Pick<NonNullable<BlockButtonAction["view"]>, "private_metadata">;
+	  })
 	| { type: "url_verification"; challenge: string };
 
 const testEnvironment = {
+	FUELR_SESSION_KEY: randomBytes(32).toString("hex"),
 	FUELR_MODE: "sample",
 	FUELR_PUBLIC_URL: "https://fuelr.test",
 	SLACK_SIGNING_SECRET: "test-signing-secret",
 	SLACK_BOT_TOKEN: "test-bot-token",
-} satisfies ServerEnvironment;
+} satisfies Omit<ServerEnvironment, "DATABASE_URL">;
 
 const planLoadedAt = new Date("2026-12-18T09:00:00Z");
 
+function captureErrorLog(testContext: TestContext) {
+	const logError = testContext.mock.method(console, "error", () => {});
+	// Include exception messages and stacks, which JSON.stringify omits.
+	return () =>
+		logError.mock.calls.map((call) => format(...call.arguments)).join("\n");
+}
+
 const appHomeOpenedPayload = {
 	type: "event_callback",
+	api_app_id: "A1",
 	team_id: "T1",
 	event: {
 		type: "app_home_opened",
@@ -70,6 +91,17 @@ function homeButton(view: HomeView, label: string): Button {
 	return button;
 }
 
+function signInCodeOnHome(view: HomeView) {
+	const codeParagraph = view.blocks
+		.flatMap((block) =>
+			block.type === "rich_text" && "elements" in block ? block.elements : [],
+		)
+		.find((element) => element.type === "rich_text_section");
+	if (codeParagraph?.elements.length !== 1) return;
+	const code = codeParagraph.elements[0];
+	if (code?.type === "text" && code.style?.bold) return code.text;
+}
+
 function buttonClick(button: Button, userId: string, triggerId: string) {
 	assert(button.action_id);
 	return {
@@ -92,7 +124,7 @@ function buttonClick(button: Button, userId: string, triggerId: string) {
 	} satisfies SlackRequestPayload;
 }
 
-function sampleSignInFields(form: string) {
+function sampleFeedrSignInFields(form: string) {
 	const browserToken = form.match(/name="browserToken" value="([^"]+)"/)?.[1];
 	assert(
 		browserToken,
@@ -104,7 +136,7 @@ function sampleSignInFields(form: string) {
 
 async function startTestServer(
 	testContext: TestContext,
-	getLunchPlanForUser?: GetLunchPlanForUser,
+	loadLunchPlan?: LoadLunchPlan,
 ) {
 	const slackApiCalls: {
 		method: string;
@@ -134,14 +166,28 @@ async function startTestServer(
 		},
 	);
 
-	const app = await createService(testEnvironment, getLunchPlanForUser);
-	const server = await app.start({ host: "127.0.0.1", port: 0 });
-	testContext.after(async () => {
-		if (server.listening) await app.stop();
-	});
-	const address = server.address();
-	assert(address && typeof address === "object");
-	const serverUrl = `http://127.0.0.1:${address.port}`;
+	let app: Awaited<ReturnType<typeof createService>> | undefined;
+	async function stopServer() {
+		await app?.stop();
+		app = undefined;
+	}
+	testContext.after(stopServer);
+	const databaseUrl = await createTestDatabase(testContext);
+	async function startServer(
+		feedrSessionKey = testEnvironment.FUELR_SESSION_KEY,
+	) {
+		const environment = {
+			...testEnvironment,
+			DATABASE_URL: databaseUrl,
+			FUELR_SESSION_KEY: feedrSessionKey,
+		} satisfies ServerEnvironment;
+		app = await createService(environment, loadLunchPlan);
+		const server = await app.start({ host: "127.0.0.1", port: 0 });
+		const address = server.address();
+		assert(address && typeof address === "object");
+		return `http://127.0.0.1:${address.port}`;
+	}
+	let serverUrl = await startServer();
 
 	function postSignedRequest(
 		payload: SlackRequestPayload,
@@ -200,31 +246,33 @@ async function startTestServer(
 	}
 
 	async function startSignIn(userId: string, label = "Connect Feedr") {
-		const welcome = await openHome(userId);
-		const connect = homeButton(welcome, label);
-		const prompt = await nextHome(
-			userId,
-			buttonClick(connect, userId, "connect-trigger"),
-		);
-		const openBrowser = homeButton(prompt, "Continue in browser");
-		assert(openBrowser.url);
+		const prompt = await openHome(userId);
+		const openBrowser = homeButton(prompt, label);
+		assert(openBrowser.url, `${label} should open the browser directly`);
 		const link = new URL(openBrowser.url);
 		assert.equal(link.origin, testEnvironment.FUELR_PUBLIC_URL);
-		const code = prompt.blocks
-			.flatMap((block) =>
-				block.type === "section" && "text" in block ? block.text?.text : [],
-			)
-			.join("")
-			.match(/\b\d{6}\b/)?.[0];
-		assert(code, "Slack should show a six-digit code");
-		const browserUrl = serverUrl + link.pathname + link.search;
-		const click = buttonClick(openBrowser, userId, "browser-trigger");
-		assert.equal((await postSignedRequest(click)).status, 200);
+		assert.match(link.pathname, /^\/connect\/[A-Za-z0-9_-]{43}$/);
+		assert.equal(link.search, "");
+		assert.equal(link.hash, "");
+		const displayedCode = signInCodeOnHome(prompt);
+		assert(
+			displayedCode,
+			"Home should show the sign-in code in bold on its own line",
+		);
+		assert.match(
+			displayedCode,
+			/^\d{3} \d{3}$/,
+			"Home should show the code in two groups of three digits",
+		);
+		const code = displayedCode.replace(" ", "");
 
-		function submitForm(fields: Record<string, string>, origin = link.origin) {
-			return fetch(browserUrl, {
+		function submitForm(
+			fields: Record<string, string>,
+			headers?: { Origin?: string; "User-Agent"?: string },
+		) {
+			return fetch(serverUrl + link.pathname, {
 				method: "POST",
-				headers: { Origin: origin },
+				headers: { Origin: link.origin, ...headers },
 				body: new URLSearchParams(fields),
 			});
 		}
@@ -233,38 +281,67 @@ async function startTestServer(
 		async function verifyCode() {
 			const response = await submitForm(verification);
 			assert.equal(response.status, 200);
-			return sampleSignInFields(await response.text());
+			return sampleFeedrSignInFields(await response.text());
 		}
 
-		return { browserUrl, code, prompt, submitForm, verifyCode };
+		return {
+			browserUrl: serverUrl + link.pathname,
+			code,
+			displayedCode,
+			prompt,
+			submitForm,
+			verifyCode,
+		};
 	}
 
 	return {
 		slackApiCalls,
 		postSignedRequest,
-		serverUrl,
+		databaseUrl,
+		get serverUrl() {
+			return serverUrl;
+		},
 		nextHome,
 		openHome,
 		startSignIn,
-		stopServer: () => app.stop(),
+		stopServer,
+		async restartServer(feedrSessionKey?: string) {
+			await stopServer();
+			serverUrl = await startServer(feedrSessionKey);
+		},
 	};
 }
 
 async function startConnectedServer(
 	testContext: TestContext,
 	userId: string,
-	getLunchPlanForUser: GetLunchPlanForUser = async () => samplePlan(),
+	loadLunchPlan: LoadLunchPlan = async () => createSampleLunchPlan(),
 ) {
 	// Finish the sign-in before exercising refreshes or slow plan loads.
-	let signingIn = true;
-	const server = await startTestServer(testContext, async (slackUserId) =>
-		signingIn ? samplePlan() : getLunchPlanForUser(slackUserId),
-	);
+	let connectedAccount: ConnectedAccount | undefined;
+	const server = await startTestServer(testContext, async (account) => {
+		if (connectedAccount) return loadLunchPlan(account);
+		connectedAccount = account;
+		return createSampleLunchPlan();
+	});
 	const { verifyCode, submitForm } = await server.startSignIn(userId);
 	assert.equal((await submitForm(await verifyCode())).status, 200);
-	signingIn = false;
+	assert(connectedAccount);
+	const home = server.slackApiCalls.at(-1)?.args.view;
+	assert(home?.type === "home" && home.private_metadata);
+	const linkId = home.private_metadata;
+	const planButtonClick = (label: string, triggerId: string) => {
+		return {
+			...buttonClick(homeButton(home, label), userId, triggerId),
+			view: { private_metadata: linkId },
+		} satisfies SlackRequestPayload;
+	};
 	server.slackApiCalls.length = 0;
-	return server;
+	return Object.assign(server, {
+		planButtonClick,
+		linkId,
+		accountId: connectedAccount.accountId,
+	});
 }
 
 test("the server requires FUELR_MODE=sample to start", async () => {
@@ -314,28 +391,61 @@ test("the server rejects missing or blank Slack credentials", async () => {
 	}
 });
 
+test("the server rejects an invalid Feedr session key or database URL without including secrets", async () => {
+	for (const key of [
+		undefined,
+		"a".repeat(63),
+		"x".repeat(64),
+		"a".repeat(66),
+	]) {
+		await assert.rejects(
+			createService({ ...testEnvironment, FUELR_SESSION_KEY: key }),
+			/FUELR_SESSION_KEY/,
+		);
+	}
+	for (const url of [
+		undefined,
+		"https://fuelr.test",
+		"postgres://localhost/",
+		"postgres://fuelr:private-password@127.0.0.1:1/fuelr_test",
+	]) {
+		await assert.rejects(
+			createService({ ...testEnvironment, DATABASE_URL: url }),
+			(error: Error) => {
+				assert.match(error.message, /DATABASE_URL/);
+				assert.doesNotMatch(error.stack ?? "", /private-password/);
+				return true;
+			},
+		);
+	}
+});
+
 test("the server reports failed Slack bot verification without exposing the token", async (testContext) => {
 	testContext.mock.method(webApi.WebClient.prototype, "apiCall", async () => {
 		throw new Error(`Rejected ${testEnvironment.SLACK_BOT_TOKEN}`);
 	});
-	await assert.rejects(createService(testEnvironment), (error: Error) => {
-		assert.match(error.message, /SLACK_BOT_TOKEN/);
-		assert(!error.message.includes(testEnvironment.SLACK_BOT_TOKEN));
-		return true;
-	});
+	const databaseUrl = await createTestDatabase(testContext);
+	await assert.rejects(
+		createService({ ...testEnvironment, DATABASE_URL: databaseUrl }),
+		(error: Error) => {
+			assert.match(error.message, /SLACK_BOT_TOKEN/);
+			assert(!error.message.includes(testEnvironment.SLACK_BOT_TOKEN));
+			return true;
+		},
+	);
 });
 
 test("the health check reports readiness without loading a lunch or contacting Slack", async (testContext) => {
-	const getLunchPlanForUser = testContext.mock.fn(async () => samplePlan());
+	const loadPlan = testContext.mock.fn(async () => createSampleLunchPlan());
 	const { serverUrl, slackApiCalls } = await startTestServer(
 		testContext,
-		getLunchPlanForUser,
+		loadPlan,
 	);
 
 	const response = await fetch(`${serverUrl}/health`);
 	assert.equal(response.status, 200);
 	assert.deepEqual(await response.json(), { status: "ok" });
-	assert.equal(getLunchPlanForUser.mock.callCount(), 0);
+	assert.equal(loadPlan.mock.callCount(), 0);
 	assert.deepEqual(slackApiCalls, []);
 });
 
@@ -351,7 +461,7 @@ test("shutdown stops new requests and finishes a Home update already acknowledge
 	await assert.rejects(fetch(`${serverUrl}/health`), TypeError);
 	assert.equal(onServerStopped.mock.callCount(), 0);
 
-	pendingPlan.resolve(samplePlan());
+	pendingPlan.resolve(createSampleLunchPlan());
 	await shutdown;
 	assert.partialDeepStrictEqual(slackApiCalls, [
 		{ method: "views.publish", args: { user_id: "U1" } },
@@ -379,7 +489,7 @@ test("Slack can verify the event URL with a signed challenge", async (testContex
 });
 
 test("Home introduces fuelr and protects lunches from old buttons before sign-in", async (testContext) => {
-	const loadPlan = testContext.mock.fn(async () => samplePlan());
+	const loadPlan = testContext.mock.fn(async () => createSampleLunchPlan());
 	const { openHome, nextHome, postSignedRequest } = await startTestServer(
 		testContext,
 		loadPlan,
@@ -387,6 +497,7 @@ test("Home introduces fuelr and protects lunches from old buttons before sign-in
 	const welcome = await openHome("U1");
 	const welcomeText = JSON.stringify(welcome);
 	assert.match(welcomeText, /Plan office lunches on Feedr/);
+	assert.match(welcomeText, /browser.*code.*Slack account/);
 	assert.match(welcomeText, /Sample data/);
 	assert.doesNotMatch(welcomeText, /Chicken bowl/);
 	assert.deepEqual(
@@ -402,7 +513,11 @@ test("Home introduces fuelr and protects lunches from old buttons before sign-in
 	const otherWorkspace = { ...connect, team: { ...connect.team, id: "T2" } };
 	assert.equal((await postSignedRequest(otherWorkspace)).status, 401);
 
-	const previousPlan = homeView(samplePlan(), "sample", planLoadedAt);
+	const previousPlan = homeView(
+		createSampleLunchPlan(),
+		"sample",
+		planLoadedAt,
+	);
 	for (const label of ["Refresh", "Review order", "Help"]) {
 		const click = buttonClick(homeButton(previousPlan, label), "U1", "old");
 		assert.deepEqual(await nextHome("U1", click), welcome);
@@ -410,28 +525,67 @@ test("Home introduces fuelr and protects lunches from old buttons before sign-in
 	assert.equal(loadPlan.mock.callCount(), 0);
 });
 
+test("Connect Feedr opens the browser immediately and leaves the code visible when Slack delivers the click", async (testContext) => {
+	const server = await startTestServer(testContext);
+	const { browserUrl, prompt } = await server.startSignIn("U1");
+	const page = await fetch(browserUrl);
+	assert.equal(page.status, 200);
+	assert.match(await page.text(), /name="code"/);
+	const click = buttonClick(
+		homeButton(prompt, "Connect Feedr"),
+		"U1",
+		"connect",
+	);
+	assert.equal((await server.postSignedRequest(click)).status, 200);
+	await server.stopServer();
+	assert.equal(
+		server.slackApiCalls.length,
+		1,
+		"The click should not replace Home",
+	);
+});
+
+test("the browser accepts the grouped code from Home with surrounding whitespace but rejects extra text", async (testContext) => {
+	const { startSignIn } = await startTestServer(testContext);
+	const { displayedCode, submitForm } = await startSignIn("U1");
+	const invalidPaste = await submitForm({
+		action: "verify",
+		code: `Code ${displayedCode}`,
+	});
+	assert.equal(invalidPaste.status, 400);
+	const pastedCode = await submitForm({
+		action: "verify",
+		code: ` \n${displayedCode}\u00a0`,
+	});
+	assert.equal(pastedCode.status, 200);
+	sampleFeedrSignInFields(await pastedCode.text());
+});
+
 test("verifying the Slack code opens a sample sign-in without requesting credentials or loading lunches", async (testContext) => {
-	const loadPlan = testContext.mock.fn(async (_userId: string) => samplePlan());
+	const loadPlan = testContext.mock.fn(async () => createSampleLunchPlan());
 	const { startSignIn, openHome, slackApiCalls } = await startTestServer(
 		testContext,
 		loadPlan,
 	);
-	const { browserUrl, code, submitForm, prompt } = await startSignIn("U1");
+	const { browserUrl, code, displayedCode, submitForm } =
+		await startSignIn("U1");
 	const firstVisit = await fetch(browserUrl);
 	assert.equal(firstVisit.status, 200);
 	assert.equal(firstVisit.headers.get("cache-control"), "no-store");
 	const form = await firstVisit.text();
 	assert.match(form, /Sample data/);
+	assert.match(form, /fuelr.*Home.*Slack/);
 	assert.match(form, /name="code"/);
 	assert.doesNotMatch(form, /type="password"/);
 	// A six-digit code can coincidentally match a colour in the stylesheet.
-	assert(!form.slice(form.indexOf("<body>")).includes(code));
+	const pageBody = form.slice(form.indexOf("<body>"));
+	assert(!pageBody.includes(code));
+	assert(!pageBody.includes(displayedCode));
 	assert.equal((await fetch(browserUrl)).status, 200);
-	assert.deepEqual(await openHome("U1"), prompt);
 	assert.equal(loadPlan.mock.callCount(), 0);
 
 	const submissions = await Promise.all([
-		submitForm({ action: "verify", code }),
+		submitForm({ action: "verify", code: displayedCode }),
 		submitForm({ action: "verify", code }),
 	]);
 	assert.deepEqual(submissions.map(({ status }) => status).sort(), [200, 410]);
@@ -442,17 +596,48 @@ test("verifying the Slack code opens a sample sign-in without requesting credent
 	assert.match(sampleForm, /type="email"[^>]* disabled/);
 	assert.match(sampleForm, /type="password"[^>]* disabled/);
 	assert.doesNotMatch(sampleForm, /name="(?:email|password)"/);
-	const { browserToken } = sampleSignInFields(sampleForm);
+	const { browserToken } = sampleFeedrSignInFields(sampleForm);
 	assert.equal((await fetch(browserUrl)).status, 410);
 	const pendingHome = await openHome("U1");
 	assert.match(JSON.stringify(pendingHome), /Finish signing in/);
+	assert(!JSON.stringify(pendingHome).includes(displayedCode));
 	homeButton(pendingHome, "Cancel");
 	assert(!JSON.stringify(slackApiCalls).includes(browserToken));
 	assert.equal(loadPlan.mock.callCount(), 0);
 });
 
+test("Back to Slack uses the HTTPS app link on mobile after sign-in or cancellation", async (testContext) => {
+	const { startSignIn } = await startTestServer(testContext);
+	const iPhoneSignIn = await startSignIn("U1");
+	const connected = await iPhoneSignIn.submitForm(
+		await iPhoneSignIn.verifyCode(),
+		{
+			"User-Agent":
+				"Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Mobile/15E148 Safari/604.1",
+		},
+	);
+	const androidSignIn = await startSignIn("U2");
+	const cancelled = await androidSignIn.submitForm(
+		{ action: "cancel" },
+		{
+			"User-Agent":
+				"Mozilla/5.0 (Linux; Android 14) Chrome/131.0.0.0 Mobile Safari/537.36",
+		},
+	);
+	for (const response of [connected, cancelled]) {
+		assert.equal(response.status, 200);
+		const page = await response.text();
+		assert(
+			page.includes('href="https://slack.com/app/open">Back to Slack</a>'),
+		);
+		assert.doesNotMatch(page, /slack:\/\//);
+	}
+});
+
 test("a browser sign-in opens only the initiating user’s plan, exactly once", async (testContext) => {
-	const loadPlan = testContext.mock.fn(async (_userId: string) => samplePlan());
+	const loadPlan = testContext.mock.fn(async (_account: ConnectedAccount) =>
+		createSampleLunchPlan(),
+	);
 	const { startSignIn, openHome, slackApiCalls } = await startTestServer(
 		testContext,
 		loadPlan,
@@ -473,14 +658,17 @@ test("a browser sign-in opens only the initiating user’s plan, exactly once", 
 	assert.match(confirmation, /Sample account connected/);
 	assert.match(confirmation, /Alex Morgan/);
 	assert.match(confirmation, /Example Company · London office/);
-	assert.match(confirmation, /Return to Slack to see your lunch plan/);
+	assert.match(confirmation, /fuelr → Home.*lunch plan/);
 	assert.doesNotMatch(confirmation, /credit|place an order/i);
-	assert.match(confirmation, /slack:\/\/app\?team=T1&amp;id=A1&amp;tab=home/);
-	assert.equal((await fetch(browserUrl)).status, 410);
-	assert.deepEqual(
-		loadPlan.mock.calls.map((call) => call.arguments),
-		[["U1"]],
+	assert(
+		confirmation.includes(
+			'href="slack://app?team=T1&amp;id=A1&amp;tab=home">Back to Slack</a>',
+		),
 	);
+	assert.equal((await fetch(browserUrl)).status, 410);
+	assert.equal(loadPlan.mock.callCount(), 1);
+	const signedInAccount = loadPlan.mock.calls[0]?.arguments[0];
+	assert(signedInAccount);
 	const lastCall = slackApiCalls.at(-1);
 	assert.partialDeepStrictEqual(lastCall, {
 		method: "views.publish",
@@ -489,10 +677,160 @@ test("a browser sign-in opens only the initiating user’s plan, exactly once", 
 	assert.match(JSON.stringify(lastCall?.args.view), /Chicken bowl/);
 	assert.deepEqual(await openHome("U2"), otherUser.prompt);
 	assert.match(JSON.stringify(await openHome("U1")), /Chicken bowl/);
+	assert.deepEqual(loadPlan.mock.calls[1]?.arguments[0], signedInAccount);
+});
+
+test("a restart restores the member’s plan and buttons but expires unfinished sign-ins", async (testContext) => {
+	const loadPlan = testContext.mock.fn(async (_account: ConnectedAccount) =>
+		createSampleLunchPlan(),
+	);
+	const server = await startConnectedServer(testContext, "U1", loadPlan);
+	const refresh = server.planButtonClick("Refresh", "before-restart");
+	const pending = await server.startSignIn("U2");
+	const form = await pending.verifyCode();
+	await server.restartServer();
+	assert.equal((await pending.submitForm(form)).status, 410);
+	homeButton(await server.openHome("U2"), "Connect Feedr");
+	homeButton(await server.openHome("U1"), "Review order");
+	homeButton(await server.nextHome("U1", refresh), "Review order");
+	const restored = loadPlan.mock.calls.map((call) => call.arguments[0]);
+	assert.deepEqual(
+		restored.map((account) => account.accountId),
+		[server.accountId, server.accountId],
+	);
+	assert(
+		restored[0] &&
+			!JSON.stringify(server.slackApiCalls).includes(restored[0].feedrSession),
+	);
+});
+
+test("old sign-in controls and buttons missing a link cannot load or replace the connected plan", async (testContext) => {
+	const loadPlan = testContext.mock.fn(async () => createSampleLunchPlan());
+	const server = await startTestServer(testContext, loadPlan);
+	const attempt = await server.startSignIn("U1");
+	const form = await attempt.verifyCode();
+	const pending = await server.openHome("U1");
+	assert.equal((await attempt.submitForm(form)).status, 200);
+	const home = server.slackApiCalls.at(-1)?.args.view;
+	assert(home?.type === "home");
+	const publishedViews = server.slackApiCalls.length;
+	const obsoleteButtons = [
+		homeButton(attempt.prompt, "Connect Feedr"),
+		homeButton(pending, "Cancel"),
+		homeButton(home, "Refresh"),
+		homeButton(home, "Review order"),
+		homeButton(home, "Help"),
+	];
+	for (const button of obsoleteButtons) {
+		const response = await server.postSignedRequest(
+			buttonClick(button, "U1", "old"),
+		);
+		assert.equal(response.status, 200);
+	}
+	await server.stopServer();
+	assert.equal(loadPlan.mock.callCount(), 1);
+	assert.equal(server.slackApiCalls.length, publishedViews);
+});
+
+test("a late sign-in or a second member’s claim leaves the existing connection private and unchanged", async (testContext) => {
+	const server = await startTestServer(testContext);
+	const pending = await server.startSignIn("U1");
+	const form = await pending.verifyCode();
+	await using database = await openDatabase(server.databaseUrl);
+	const accounts = createAccountAccess(
+		database,
+		await importFeedrSessionKey(testEnvironment.FUELR_SESSION_KEY),
+		async () => createSampleLunchPlan(),
+	);
+	const owner = { workspaceId: "T1", userId: "U1" };
+	// While the first tab is open, the owner connects the account U2 will try to claim.
+	await accounts.connect(
+		owner,
+		signInToSampleFeedr({ workspaceId: "T1", userId: "U2" }),
+	);
+	const originalLink = await accounts.currentLinkId(owner);
+	assert(originalLink);
+	const late = await pending.submitForm(form);
+	assert.equal(late.status, 410);
+	assert.match(await late.text(), /out of date/);
+
+	const other = await server.startSignIn("U2");
+	const refused = await other.submitForm(await other.verifyCode());
+	assert.equal(refused.status, 409);
+	const home = await server.openHome("U2");
+	for (const message of [await refused.text(), JSON.stringify(home)]) {
+		assert.match(message, /already connected to fuelr/);
+		assert.match(message, /workspace administrator/);
+		assert.doesNotMatch(message, /U1|Chicken bowl/);
+		assert(!message.includes(originalLink));
+	}
+	homeButton(home, "Try again");
+	assert.equal(await accounts.currentLinkId(owner), originalLink);
+});
+
+test("a failed commit never reports success or grants access, and the user can retry", async (testContext) => {
+	const readLog = captureErrorLog(testContext);
+	const loadPlan = testContext.mock.fn(async () => createSampleLunchPlan());
+	const server = await startTestServer(testContext, loadPlan);
+	const pending = await server.startSignIn("U1");
+	const form = await pending.verifyCode();
+	await using database = await openDatabase(server.databaseUrl);
+	// A deferred constraint lets INSERT finish and rejects the transaction at commit.
+	await sql`alter table account add constraint reject_test_commit
+		foreign key (slack_link_id) references account (id) deferrable initially deferred`.execute(
+		database,
+	);
+	const failure = await pending.submitForm(form);
+	assert.equal(failure.status, 503);
+	assert.match(await failure.text(), /Couldn’t confirm your connection/);
+	assert.equal((await pending.submitForm(form)).status, 410);
+	homeButton(await server.openHome("U1"), "Try again");
+	assert.equal(loadPlan.mock.callCount(), 0);
+	assert.doesNotMatch(readLog(), /reject_test_commit|U1/);
+	for (const secret of [
+		form.browserToken,
+		pending.code,
+		testEnvironment.FUELR_SESSION_KEY,
+	]) {
+		assert(!readLog().includes(secret));
+	}
+	await database.schema
+		.alterTable("account")
+		.dropConstraint("reject_test_commit")
+		.execute();
+	const retry = await server.startSignIn("U1", "Try again");
+	assert.equal((await retry.submitForm(await retry.verifyCode())).status, 200);
+	assert.equal(loadPlan.mock.callCount(), 1);
+});
+
+test("an unreadable Feedr session stays private and can be recovered with the original key", async (testContext) => {
+	const readLog = captureErrorLog(testContext);
+	const loadPlan = testContext.mock.fn(async () => createSampleLunchPlan());
+	const server = await startConnectedServer(testContext, "U1", loadPlan);
+	const wrongKey = randomBytes(32).toString("hex");
+	await server.restartServer(wrongKey);
+	const unavailable = await server.openHome("U1");
+	assert.match(JSON.stringify(unavailable), /Couldn’t load your lunch plan/);
+	assert.equal(unavailable.private_metadata, server.linkId);
+	assert.doesNotMatch(
+		JSON.stringify(unavailable),
+		/Chicken bowl|Connect Feedr/,
+	);
+	assert.equal(loadPlan.mock.callCount(), 0);
+	assert(!readLog().includes(wrongKey));
+	assert(!readLog().includes(testEnvironment.FUELR_SESSION_KEY));
+	await server.restartServer();
+	const retry = {
+		...buttonClick(homeButton(unavailable, "Try again"), "U1", "retry"),
+		view: { private_metadata: unavailable.private_metadata },
+	} satisfies SlackRequestPayload;
+	const restored = await server.nextHome("U1", retry);
+	assert.equal(restored.private_metadata, server.linkId);
+	homeButton(restored, "Review order");
 });
 
 test("only the verified browser form for this attempt can finish or cancel sign-in", async (testContext) => {
-	const loadPlan = testContext.mock.fn(async () => samplePlan());
+	const loadPlan = testContext.mock.fn(async () => createSampleLunchPlan());
 	const { startSignIn } = await startTestServer(testContext, loadPlan);
 	const first = await startSignIn("U1");
 	const second = await startSignIn("U2");
@@ -506,7 +844,8 @@ test("only the verified browser form for this attempt can finish or cancel sign-
 		410,
 	);
 	assert.equal(
-		(await second.submitForm(secondForm, "https://other.test")).status,
+		(await second.submitForm(secondForm, { Origin: "https://other.test" }))
+			.status,
 		403,
 	);
 	assert.equal((await second.submitForm({ action: "sign-in" })).status, 400);
@@ -516,11 +855,14 @@ test("only the verified browser form for this attempt can finish or cancel sign-
 });
 
 test("a forwarded link, incomplete form, or cross-site submission cannot connect an account", async (testContext) => {
-	const loadPlan = testContext.mock.fn(async () => samplePlan());
+	const loadPlan = testContext.mock.fn(async () => createSampleLunchPlan());
 	const { startSignIn } = await startTestServer(testContext, loadPlan);
 	const { submitForm, code } = await startSignIn("U1");
 	const correct = { action: "verify", code };
-	assert.equal((await submitForm(correct, "https://other.test")).status, 403);
+	assert.equal(
+		(await submitForm(correct, { Origin: "https://other.test" })).status,
+		403,
+	);
 	assert.equal((await submitForm({ action: "verify" })).status, 400);
 	assert.equal((await submitForm({ action: "approve", code })).status, 400);
 	const oversized = await submitForm({
@@ -538,10 +880,12 @@ test("a forwarded link, incomplete form, or cross-site submission cannot connect
 });
 
 test("a failed Home update leaves sign-in complete and keeps private details out of logs", async (testContext) => {
-	const logError = testContext.mock.method(console, "error", () => {});
-	const loadPlan = testContext.mock.fn(async () => samplePlan());
-	loadPlan.mock.mockImplementationOnce(async () => {
-		throw new Error("private account details");
+	const readLog = captureErrorLog(testContext);
+	const loadPlan = testContext.mock.fn(async (_account: ConnectedAccount) =>
+		createSampleLunchPlan(),
+	);
+	loadPlan.mock.mockImplementationOnce(async (account) => {
+		throw new Error(`private account details ${account.feedrSession}`);
 	});
 	const { startSignIn, openHome } = await startTestServer(
 		testContext,
@@ -552,21 +896,22 @@ test("a failed Home update leaves sign-in complete and keeps private details out
 	assert.equal((await submitForm(submission)).status, 200);
 	assert.equal((await submitForm(submission)).status, 410);
 	assert.match(JSON.stringify(await openHome("U1")), /Chicken bowl/);
-	const logs = JSON.stringify(
-		logError.mock.calls.map((call) => call.arguments),
-	);
+	const logs = readLog();
 	assert.doesNotMatch(logs, /private account details/);
+	const feedrSession = loadPlan.mock.calls[0]?.arguments[0].feedrSession;
+	assert(feedrSession && !logs.includes(feedrSession));
 	assert(!logs.includes(code));
 	assert(!logs.includes(submission.browserToken));
 });
 
-test("too many incorrect codes invalidate the link and offer a fresh sign-in in Slack", async (testContext) => {
-	const { startSignIn } = await startTestServer(testContext);
+test("five incorrect codes invalidate the link even when the member revisits Home", async (testContext) => {
+	const { startSignIn, openHome } = await startTestServer(testContext);
 	const { code, browserUrl, submitForm } = await startSignIn("U1");
 	const wrongCode = code === "000000" ? "111111" : "000000";
 	for (let attempt = 1; attempt <= 5; attempt++) {
 		const response = await submitForm({ action: "verify", code: wrongCode });
 		assert.equal(response.status, attempt === 5 ? 429 : 422);
+		if (attempt === 4) await openHome("U1");
 	}
 	assert.equal((await submitForm({ action: "verify", code })).status, 410);
 	assert.notEqual(
@@ -576,11 +921,13 @@ test("too many incorrect codes invalidate the link and offer a fresh sign-in in 
 });
 
 test("cancelling in Slack only affects the matching user and sign-in attempt", async (testContext) => {
-	const { startSignIn, nextHome } = await startTestServer(testContext);
+	const { startSignIn, openHome, nextHome } =
+		await startTestServer(testContext);
 	const first = await startSignIn("U1");
-	const cancel = homeButton(first.prompt, "Cancel");
+	const firstForm = await first.verifyCode();
+	const cancel = homeButton(await openHome("U1"), "Cancel");
 	await nextHome("U2", buttonClick(cancel, "U2", "other"));
-	assert.equal((await fetch(first.browserUrl)).status, 200);
+	homeButton(await openHome("U1"), "Cancel");
 	const cancelled = await nextHome("U1", buttonClick(cancel, "U1", "cancel"));
 	assert.match(JSON.stringify(cancelled), /Sign-in cancelled/);
 	assert.deepEqual(
@@ -588,10 +935,7 @@ test("cancelling in Slack only affects the matching user and sign-in attempt", a
 		["Try again"],
 	);
 	const second = await startSignIn("U1", "Try again");
-	assert.equal(
-		(await first.submitForm({ action: "verify", code: first.code })).status,
-		410,
-	);
+	assert.equal((await first.submitForm(firstForm)).status, 410);
 	await nextHome("U1", buttonClick(cancel, "U1", "stale"));
 	const sampleForm = await second.verifyCode();
 	assert.equal((await second.submitForm(sampleForm)).status, 200);
@@ -618,30 +962,22 @@ test("cancelling in the browser or letting the code expire allows a fresh attemp
 	assert.equal((await third.submitForm(await third.verifyCode())).status, 200);
 });
 
-test("cancelling from Slack or the browser invalidates an open Feedr form", async (testContext) => {
-	const { startSignIn, openHome, nextHome } =
-		await startTestServer(testContext);
-	const first = await startSignIn("U1");
-	const firstForm = await first.verifyCode();
-	const cancel = homeButton(await openHome("U1"), "Cancel");
-	await nextHome("U1", buttonClick(cancel, "U1", "cancel"));
-	assert.equal((await first.submitForm(firstForm)).status, 410);
-	const second = await startSignIn("U1", "Try again");
-	const secondForm = await second.verifyCode();
-	const cancelled = await second.submitForm({
-		...secondForm,
-		action: "cancel",
-	});
+test("cancelling the Feedr form in the browser invalidates it and offers a retry in Home", async (testContext) => {
+	const { startSignIn, openHome } = await startTestServer(testContext);
+	const { submitForm, verifyCode } = await startSignIn("U1");
+	const form = await verifyCode();
+	const cancelled = await submitForm({ ...form, action: "cancel" });
 	assert.match(await cancelled.text(), /Sign-in cancelled/);
-	assert.equal((await second.submitForm(secondForm)).status, 410);
+	assert.equal((await submitForm(form)).status, 410);
 	homeButton(await openHome("U1"), "Try again");
 });
 
-test("verifying the code does not extend the sign-in deadline", async (testContext) => {
+test("opening Home on another device preserves the code and verification keeps the original deadline", async (testContext) => {
 	testContext.mock.timers.enable({ apis: ["Date"], now: planLoadedAt });
 	const { startSignIn, openHome } = await startTestServer(testContext);
-	const { submitForm, verifyCode } = await startSignIn("U1");
+	const { prompt, submitForm, verifyCode } = await startSignIn("U1");
 	testContext.mock.timers.tick(9 * 60_000);
+	assert.deepEqual(await openHome("U1"), prompt);
 	const sampleForm = await verifyCode();
 	testContext.mock.timers.tick(60_000);
 	const expired = await submitForm(sampleForm);
@@ -655,22 +991,25 @@ test("opening an expired link from a stale Home view immediately offers Try agai
 	const { startSignIn, nextHome } = await startTestServer(testContext);
 	const { prompt, browserUrl } = await startSignIn("U1");
 	testContext.mock.timers.tick(10 * 60_000);
-	const openBrowser = homeButton(prompt, "Continue in browser");
+	const openBrowser = homeButton(prompt, "Connect Feedr");
 	const updated = await nextHome("U1", buttonClick(openBrowser, "U1", "stale"));
 	assert.match(JSON.stringify(updated), /expired/);
-	homeButton(updated, "Try again");
+	const retry = homeButton(updated, "Try again");
+	assert(retry.url);
+	assert.notEqual(retry.url, openBrowser.url);
 	assert.equal((await fetch(browserUrl)).status, 410);
 });
 
 test("Home publishes the sample plan to the visitor and Help opens a dialog", async (testContext) => {
 	testContext.mock.timers.enable({ apis: ["Date"], now: planLoadedAt });
-	const { postSignedRequest, slackApiCalls } = await startConnectedServer(
-		testContext,
-		"U1",
-	);
+	const { postSignedRequest, slackApiCalls, planButtonClick, linkId } =
+		await startConnectedServer(testContext, "U1");
 	const homeResponse = await postSignedRequest(appHomeOpenedPayload);
 	assert.equal(homeResponse.status, 200);
-	const expectedHomeView = homeView(samplePlan(), "sample", planLoadedAt);
+	const expectedHomeView = {
+		...homeView(createSampleLunchPlan(), "sample", planLoadedAt),
+		private_metadata: linkId,
+	};
 	await testContext.waitFor(() =>
 		assert.deepEqual(slackApiCalls, [
 			{
@@ -680,8 +1019,7 @@ test("Home publishes the sample plan to the visitor and Help opens a dialog", as
 		]),
 	);
 
-	const helpButton = homeButton(expectedHomeView, "Help");
-	const helpClick = buttonClick(helpButton, "U1", "help-trigger");
+	const helpClick = planButtonClick("Help", "help-trigger");
 	const otherWorkspaceClick = {
 		...helpClick,
 		team: { ...helpClick.team, id: "T2" },
@@ -701,29 +1039,33 @@ test("Home publishes the sample plan to the visitor and Help opens a dialog", as
 
 test("Refresh loads the visitor’s latest plan in place, and the next Home visit checks again", async (testContext) => {
 	testContext.mock.timers.enable({ apis: ["Date"], now: planLoadedAt });
-	const plan = samplePlan();
+	const plan = createSampleLunchPlan();
 	let latestPlan: LunchPlan = {
 		...plan,
 		days: plan.days.filter((day) => day.status === "ordered"),
 	};
-	const getLunchPlanForUser = testContext.mock.fn(
-		async (_userId: string) => latestPlan,
+	const loadPlan = testContext.mock.fn(
+		async (_account: ConnectedAccount) => latestPlan,
 	);
-	const { postSignedRequest, slackApiCalls } = await startConnectedServer(
-		testContext,
-		"U1",
-		getLunchPlanForUser,
-	);
-	const refreshButton = homeButton(
-		homeView(plan, "sample", planLoadedAt),
-		"Refresh",
-	);
-	const click = buttonClick(refreshButton, "U1", "refresh-trigger");
+	const {
+		postSignedRequest,
+		slackApiCalls,
+		planButtonClick,
+		linkId,
+		accountId,
+	} = await startConnectedServer(testContext, "U1", loadPlan);
+	const click = planButtonClick("Refresh", "refresh-trigger");
 	assert.equal((await postSignedRequest(click)).status, 200);
 	await testContext.waitFor(() => assert.equal(slackApiCalls.length, 1));
 	assert.deepEqual(slackApiCalls[0], {
 		method: "views.publish",
-		args: { user_id: "U1", view: homeView(latestPlan, "sample", planLoadedAt) },
+		args: {
+			user_id: "U1",
+			view: {
+				...homeView(latestPlan, "sample", planLoadedAt),
+				private_metadata: linkId,
+			},
+		},
 	});
 
 	latestPlan = plan;
@@ -733,32 +1075,33 @@ test("Refresh loads the visitor’s latest plan in place, and the next Home visi
 	await testContext.waitFor(() => assert.equal(slackApiCalls.length, 2));
 	assert.deepEqual(slackApiCalls[1], {
 		method: "views.publish",
-		args: { user_id: "U1", view: homeView(plan, "sample", nextVisit) },
+		args: {
+			user_id: "U1",
+			view: {
+				...homeView(plan, "sample", nextVisit),
+				private_metadata: linkId,
+			},
+		},
 	});
 	assert.deepEqual(
-		getLunchPlanForUser.mock.calls.map((call) => call.arguments),
-		[["U1"], ["U1"]],
+		loadPlan.mock.calls.map((call) => call.arguments[0].accountId),
+		[accountId, accountId],
 	);
 });
 
 test("Review order acknowledges the click and opens the visitor’s latest draft for the selected date", async (testContext) => {
-	const plan = samplePlan();
-	const reviewButton = homeButton(
-		homeView(plan, "sample", planLoadedAt),
-		"Review order",
-	);
+	const plan = createSampleLunchPlan();
 	const pendingPlan = Promise.withResolvers<LunchPlan>();
-	const getLunchPlanForUser = testContext.mock.fn(
-		(_userId: string) => pendingPlan.promise,
+	const loadPlan = testContext.mock.fn(
+		(_account: ConnectedAccount) => pendingPlan.promise,
 	);
-	const { postSignedRequest, slackApiCalls } = await startConnectedServer(
-		testContext,
-		"U2",
-		getLunchPlanForUser,
-	);
-	const click = buttonClick(reviewButton, "U2", "review-trigger");
+	const { postSignedRequest, slackApiCalls, planButtonClick, accountId } =
+		await startConnectedServer(testContext, "U2", loadPlan);
+	const click = planButtonClick("Review order", "review-trigger");
 	assert.equal((await postSignedRequest(click)).status, 200);
-	assert.deepEqual(getLunchPlanForUser.mock.calls[0]?.arguments, ["U2"]);
+	await testContext.waitFor(() =>
+		assert.equal(loadPlan.mock.calls[0]?.arguments[0].accountId, accountId),
+	);
 	assert.deepEqual(slackApiCalls, []);
 
 	const monday = plan.days[0];
@@ -787,25 +1130,64 @@ test("Review order acknowledges the click and opens the visitor’s latest draft
 	});
 });
 
+test("an old Home cannot load a lunch or open a dialog after the member’s link changes", async (testContext) => {
+	const loadPlan = testContext.mock.fn(async () => createSampleLunchPlan());
+	const server = await startConnectedServer(testContext, "U1", loadPlan);
+	await using database = await openDatabase(server.databaseUrl);
+	await database
+		.updateTable("account")
+		.set({ slack_link_id: crypto.randomUUID() })
+		.where("id", "=", server.accountId)
+		.execute();
+	for (const label of ["Refresh", "Review order", "Help"]) {
+		const click = server.planButtonClick(label, "stale");
+		assert.equal((await server.postSignedRequest(click)).status, 200);
+	}
+	await server.stopServer();
+	assert.equal(loadPlan.mock.callCount(), 0);
+	assert.deepEqual(server.slackApiCalls, []);
+});
+
+test("a plan that finishes after the link disappears never reaches Slack", async (testContext) => {
+	const pending = Promise.withResolvers<LunchPlan>();
+	const loadPlan = testContext.mock.fn(() => pending.promise);
+	const server = await startConnectedServer(testContext, "U1", loadPlan);
+	await using database = await openDatabase(server.databaseUrl);
+	try {
+		assert.equal(
+			(await server.postSignedRequest(appHomeOpenedPayload)).status,
+			200,
+		);
+		await testContext.waitFor(() => assert.equal(loadPlan.mock.callCount(), 1));
+		await database
+			.deleteFrom("account")
+			.where("id", "=", server.accountId)
+			.execute();
+	} finally {
+		pending.resolve(createSampleLunchPlan());
+	}
+	await server.stopServer();
+	assert.deepEqual(server.slackApiCalls, []);
+});
+
 test("Slack gets an acknowledgement while the visitor’s plan is still loading", async (testContext) => {
 	const pendingPlan = Promise.withResolvers<LunchPlan>();
-	const getLunchPlanForUser = testContext.mock.fn(
-		(_userId: string) => pendingPlan.promise,
+	const loadPlan = testContext.mock.fn(
+		(_account: ConnectedAccount) => pendingPlan.promise,
 	);
-	const { postSignedRequest, slackApiCalls } = await startConnectedServer(
-		testContext,
-		"U2",
-		getLunchPlanForUser,
-	);
+	const { postSignedRequest, slackApiCalls, accountId } =
+		await startConnectedServer(testContext, "U2", loadPlan);
 	const homeResponse = await postSignedRequest({
 		...appHomeOpenedPayload,
 		event: { ...appHomeOpenedPayload.event, user: "U2" },
 	});
 	assert.equal(homeResponse.status, 200);
-	assert.deepEqual(getLunchPlanForUser.mock.calls[0]?.arguments, ["U2"]);
+	await testContext.waitFor(() =>
+		assert.equal(loadPlan.mock.calls[0]?.arguments[0].accountId, accountId),
+	);
 	assert.equal(slackApiCalls.length, 0);
 
-	pendingPlan.resolve(samplePlan());
+	pendingPlan.resolve(createSampleLunchPlan());
 	await testContext.waitFor(() =>
 		assert.partialDeepStrictEqual(slackApiCalls[0], {
 			method: "views.publish",
@@ -814,17 +1196,19 @@ test("Slack gets an acknowledgement while the visitor’s plan is still loading"
 	);
 });
 
-test("invalid signatures and other workspaces cannot load a plan", async (testContext) => {
-	const getLunchPlanForUser = testContext.mock.fn(async () => samplePlan());
+test("invalid signatures, missing app IDs, and other workspaces cannot open Home", async (testContext) => {
+	const loadPlan = testContext.mock.fn(async () => createSampleLunchPlan());
 	const { postSignedRequest, slackApiCalls } = await startTestServer(
 		testContext,
-		getLunchPlanForUser,
+		loadPlan,
 	);
 	const invalidSignatureResponse = await postSignedRequest(
 		appHomeOpenedPayload,
 		"wrong-secret",
 	);
 	assert.equal(invalidSignatureResponse.status, 401);
+	const missingAppId = { ...appHomeOpenedPayload, api_app_id: "" };
+	assert.equal((await postSignedRequest(missingAppId)).status, 401);
 	const otherWorkspacePayload = { ...appHomeOpenedPayload, team_id: "T2" };
 	assert.equal((await postSignedRequest(otherWorkspacePayload)).status, 401);
 	const mismatchedWorkspaceResponse = await postSignedRequest({
@@ -834,7 +1218,7 @@ test("invalid signatures and other workspaces cannot load a plan", async (testCo
 		],
 	});
 	assert.equal(mismatchedWorkspaceResponse.status, 401);
-	assert.equal(getLunchPlanForUser.mock.callCount(), 0);
+	assert.equal(loadPlan.mock.callCount(), 0);
 	assert.deepEqual(slackApiCalls, []);
 });
 

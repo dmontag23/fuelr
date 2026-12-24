@@ -1,15 +1,19 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { LunchDay } from "#src/lunch-plan.ts";
-import { samplePlan } from "#src/sample-plan.ts";
+import { createSampleLunchPlan } from "#src/sample-feedr/lunch-plan.ts";
 import { homeHelp, homeView } from "#src/slack/home.ts";
 
 const planLoadedAt = new Date("2026-12-18T09:00:00Z");
 
 test("Home groups each delivery date with its lunch and offers review only for drafts", () => {
-	const view = homeView(samplePlan(), "live", planLoadedAt);
+	const view = homeView(createSampleLunchPlan(), "live", planLoadedAt);
 	assert.partialDeepStrictEqual(view.blocks, [
-		{ type: "header", level: 1, text: { text: "🍱 Lunch plan · 1 to review" } },
+		{
+			type: "header",
+			level: 1,
+			text: { text: "🍱 Lunch plan · 1 day to review" },
+		},
 	]);
 	const layout = view.blocks.find((block) => block.type === "layout");
 	assert(layout);
@@ -57,7 +61,7 @@ test("Home groups each delivery date with its lunch and offers review only for d
 });
 
 test("Home updates the time below Help without moving the buttons or divider", () => {
-	const plan = samplePlan();
+	const plan = createSampleLunchPlan();
 	const initial = homeView(plan, "sample", planLoadedAt).blocks;
 	const refreshed = homeView(
 		plan,
@@ -84,7 +88,7 @@ test("Home updates the time below Help without moving the buttons or divider", (
 });
 
 test("Help explains the same status names and emojis people see on Home", () => {
-	const home = homeView(samplePlan(), "sample", planLoadedAt);
+	const home = homeView(createSampleLunchPlan(), "sample", planLoadedAt);
 	const helpText = homeHelp.blocks.map((block) => block.text.text).join("\n");
 	const layout = home.blocks.find((block) => block.type === "layout");
 	assert(layout);
@@ -95,7 +99,7 @@ test("Help explains the same status names and emojis people see on Home", () => 
 });
 
 test("Sample mode labels the plan and leaves the lunches unchanged", () => {
-	const plan = samplePlan();
+	const plan = createSampleLunchPlan();
 	const sample = homeView(plan, "sample", planLoadedAt);
 	const live = homeView(plan, "live", planLoadedAt);
 
@@ -112,7 +116,7 @@ test("Sample mode labels the plan and leaves the lunches unchanged", () => {
 });
 
 test("Home keeps later dates visible when the first row is full", () => {
-	const plan = samplePlan();
+	const plan = createSampleLunchPlan();
 	const thursday = {
 		date: Temporal.PlainDate.from("2026-12-24"),
 		status: "ordered",
@@ -144,7 +148,7 @@ test("Home keeps later dates visible when the first row is full", () => {
 });
 
 test("Home counts drafts and celebrates only when every lunch is ordered", () => {
-	const plan = samplePlan();
+	const plan = createSampleLunchPlan();
 	const [monday, tuesday, wednesday] = plan.days;
 	assert(monday?.status === "draft" && tuesday && wednesday);
 	const thursday = { ...monday, date: Temporal.PlainDate.from("2026-12-24") };
@@ -154,7 +158,7 @@ test("Home counts drafts and celebrates only when every lunch is ordered", () =>
 	}
 	assert.equal(
 		heading([monday, tuesday, wednesday, thursday]),
-		"🍱 Lunch plan · 2 to review",
+		"🍱 Lunch plan · 2 days to review",
 	);
 	assert.equal(heading([tuesday]), "🎉 Lunch plan · All ordered");
 	assert.equal(heading([tuesday, wednesday]), "🍱 Lunch plan");

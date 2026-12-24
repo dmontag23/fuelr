@@ -6,14 +6,28 @@ fuelr is a Slack app for planning and ordering office lunches on Feedr. It prepa
 
 Use npm with the exact Node.js version in [`.nvmrc`](.nvmrc). With nvm, run `nvm install` from the repository root on first setup and whenever the version changes. Run `nvm use` in each new terminal.
 
-From the repository root, install dependencies and run the checks. These commands require no Slack or Feedr credentials.
+Use [Docker Compose](https://docs.docker.com/compose/install/) to run PostgreSQL locally.
+
+- **Docker Desktop** includes Compose. Open the app and wait for Docker to start.
+- If you use **Docker Engine on Linux** directly, make sure the engine is running and the Compose plugin is installed.
+
+From the repository root, install dependencies, start PostgreSQL, and run the checks. These commands require no Slack or Feedr credentials.
 
 ```sh
 npm ci
+docker compose up -d --wait postgres
 npm run check
 ```
 
-This runs Biome, the TypeScript compiler, and the test suite. Use `npm test` to run just the tests or `npm run fix` to apply Biome’s automatic fixes.
+`npm run check` runs Biome, the TypeScript compiler, and all tests. Use `npm run fix` to apply Biome’s automatic fixes.
+
+| Command                    | Test files                      | Requires PostgreSQL |
+| -------------------------- | ------------------------------- | ------------------- |
+| `npm run test:unit`        | `test/unit/**/*.test.ts`        | No                  |
+| `npm run test:integration` | `test/integration/**/*.test.ts` | Yes                 |
+| `npm test`                 | `test/**/*.test.ts`             | Yes                 |
+
+Compose runs PostgreSQL on `127.0.0.1:5432`. The integration tests create and drop their own databases on that instance and ignore the app’s `DATABASE_URL`. Stop PostgreSQL with `docker compose stop postgres` to keep local data between sessions.
 
 ### Production image
 
@@ -23,7 +37,7 @@ With Docker running, build the image from the repository root.
 npm run build:image
 ```
 
-CI builds the same image, compares its Node.js version with the runner’s, and runs the Slack integration tests inside the container. To upgrade Node.js, change the full version in `.nvmrc`, run `nvm install`, repeat the local checks, and rebuild the image.
+CI builds the same image, compares its Node.js version with the runner’s, and runs `npm run test:integration` inside the container. To upgrade Node.js, change the full version in `.nvmrc`, run `nvm install`, repeat the local checks, and rebuild the image.
 
 Point the host’s health check at `GET /health` on `PORT` (default `3000`). Once startup succeeds, it returns HTTP 200 and `{"status":"ok"}`. The check makes no external requests.
 
@@ -31,7 +45,7 @@ On `SIGTERM` or `SIGINT`, fuelr stops accepting new requests and waits for activ
 
 ## Slack app setup
 
-To test fuelr in a real Slack workspace without a Feedr account, set `FUELR_MODE=sample` in `.env`. In **sample mode**, each Slack user connects to a fictional account through their browser and sees the same [example lunch plan](src/sample-plan.ts), labelled **Sample data**. fuelr never contacts Feedr or places an order in this mode.
+To test fuelr in a real Slack workspace without a Feedr account, set `FUELR_MODE=sample` in `.env`. In **sample mode**, each Slack user connects to a [fictional Feedr account](src/sample-feedr/account.ts) through their browser and sees the same [example lunch plan](src/sample-feedr/lunch-plan.ts), labelled **Sample data**. fuelr never contacts Feedr or places an order in this mode.
 
 Use a Slack workspace where you can install apps, or [create a test workspace](https://slack.com/help/articles/206845317-Create-a-Slack-workspace).
 
@@ -62,33 +76,43 @@ Under **Basic Information → Display Information**, upload [`assets/slack-icon.
 
 ### Configure and start fuelr
 
-Create `.env` in the repository root. Git ignores this file. Keep both credentials private.
+Create `.env` in the repository root. Git ignores this file. The database credentials below are for local development only.
 
 ```dotenv
 FUELR_MODE=sample
 FUELR_PUBLIC_URL=<PUBLIC_HTTPS_URL>
+DATABASE_URL=postgresql://fuelr:local-only@127.0.0.1:5432/fuelr
+FUELR_SESSION_KEY=<SESSION_KEY_HEX>
 SLACK_BOT_TOKEN=<BOT_USER_OAUTH_TOKEN>
 SLACK_SIGNING_SECRET=<SIGNING_SECRET>
 ```
 
-Set `FUELR_PUBLIC_URL` to the same HTTPS address you used in the manifest, without `/slack/events`. Copy the **Bot User OAuth Token** from **OAuth & Permissions** and the **Signing Secret** from **Basic Information → App Credentials**. Replace the placeholders in `.env`, then start the service.
+Set `FUELR_PUBLIC_URL` to the same HTTPS address you used in the manifest, without `/slack/events`. Copy the **Bot User OAuth Token** from **OAuth & Permissions** and the **Signing Secret** from **Basic Information → App Credentials**.
+
+fuelr uses `FUELR_SESSION_KEY` to encrypt Feedr sessions before storing them in PostgreSQL. Run `openssl rand -hex 32` once and replace `<SESSION_KEY_HEX>` with its output. Keep the key private and separate from the database. Changing or losing it makes saved sessions unreadable.
+
+Choose one way to run fuelr. Both use the same `.env` file and local PostgreSQL data. fuelr applies pending migrations before accepting requests.
+
+**Run Node.js directly** for development. After [installing dependencies](#local-development), start PostgreSQL and fuelr.
 
 ```sh
+docker compose up -d --wait postgres
 npm start
 ```
 
-To run fuelr in Docker instead, [build the image](#production-image) first. The build excludes `.env`, so pass it in when you start the container.
+**Run both services in Docker** to try the [production image](#production-image). Build it on first use and after code changes. Compose waits for PostgreSQL to accept connections before starting fuelr.
 
 ```sh
-docker run --rm --env-file .env -p 127.0.0.1:3000:3000 fuelr
+npm run build:image
+docker compose up
 ```
 
-If you set `PORT` in `.env`, replace both occurrences of `3000` with that port.
+Compose sets the database host to `postgres` inside Docker and forwards the local port (`PORT`, default `3000`) to fuelr. To run in the background and wait for `/health` to succeed, use `docker compose up -d --wait`. Stop both services with `docker compose stop`.
 
 ### Verify the integration
 
 Once fuelr is listening, return to **App Manifest** in the Slack app settings and [verify the event request URL](https://docs.slack.dev/reference/app-manifest/#settings). Retry if Slack attempted verification before the server started.
 
-Open **Apps → fuelr → Home** in Slack and choose **Connect Feedr → Continue in browser**. Enter the private code from Home to confirm your Slack account. Select **Sign in** with the prefilled sample details, then **Back to Slack**. Check that Home shows the sample lunch plan.
+Open **Apps → fuelr → Home** in Slack. On first use, choose **Connect Feedr** to open the browser. Type or paste the private code from Home, select **Sign in** with the prefilled sample details, then choose **Back to Slack**. The same Slack member can open Home on any device after a restart without signing in again.
 
 Stop the tunnel before stopping fuelr. If the public address changes, update `FUELR_PUBLIC_URL` and restart fuelr. Update the request URLs under **Event Subscriptions** and **Interactivity & Shortcuts**, then verify the event URL again. The app and credentials can be reused.

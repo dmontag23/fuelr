@@ -23,6 +23,29 @@ export const homeHelpAction = "home_help";
 export const refreshPlanAction = "refresh_plan";
 export const reviewOrderAction = "review_order";
 
+export const planUnavailableView = {
+	type: "home",
+	blocks: [
+		{
+			type: "section",
+			text: {
+				type: "plain_text",
+				text: "Couldn’t load your lunch plan. Your account is still connected.",
+			},
+		},
+		{
+			type: "actions",
+			elements: [
+				{
+					type: "button",
+					action_id: refreshPlanAction,
+					text: { type: "plain_text", text: "Try again" },
+				},
+			],
+		},
+	],
+} satisfies HomeView;
+
 const statusLabels = {
 	draft: "📝 Draft order",
 	ordered: "✅ Ordered on Feedr",
@@ -57,7 +80,8 @@ export const homeHelp = {
 
 function planHeading(days: readonly LunchDay[]) {
 	const drafts = days.filter((day) => day.status === "draft").length;
-	if (drafts) return `🍱 Lunch plan · ${drafts} to review`;
+	if (drafts)
+		return `🍱 Lunch plan · ${drafts} day${drafts > 1 ? "s" : ""} to review`;
 	if (days.length && days.every((day) => day.status === "ordered")) {
 		return "🎉 Lunch plan · All ordered";
 	}

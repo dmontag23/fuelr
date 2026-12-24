@@ -1,15 +1,9 @@
 import type { LunchPlan } from "#src/lunch-plan.ts";
+import { sampleFeedrAccount } from "./account.ts";
 
-export const sampleAccount = {
-	name: "Alex Morgan",
-	email: "alex.morgan@example.com",
-	company: "Example Company",
-	office: "London office",
-};
-
-export function samplePlan(): LunchPlan {
+export function createSampleLunchPlan(): LunchPlan {
 	return {
-		office: sampleAccount.office,
+		office: sampleFeedrAccount.office,
 		days: [
 			{
 				date: Temporal.PlainDate.from("2026-12-21"),

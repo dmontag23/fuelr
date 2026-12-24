@@ -1,6 +1,11 @@
+import { hash } from "node:crypto";
 import { type ErrorRequestHandler, Router, urlencoded } from "express";
-import { sampleAccount } from "#src/sample-plan.ts";
-import type { SignInSubmission, SignIns } from "#src/sign-in.ts";
+import type {
+	SignInSubmission,
+	SignIns,
+	SlackHomeTarget,
+} from "#src/accounts/sign-in.ts";
+import { sampleFeedrAccount } from "#src/sample-feedr-data/account.ts";
 
 function page(heading: string, content: string) {
 	return `<!doctype html>
@@ -26,6 +31,7 @@ input:disabled { text-align: left; color: #465852; background: #f4f7f4; border-c
 button, a { border: 0; background: #10654d; color: white; cursor: pointer; text-decoration: none; font-weight: 600 }
 button:hover, a:hover { background: #0c513e }
 button[value=cancel] { margin-top: .35rem; color: #10654d; background: white }
+button[hidden] { display: none }
 [role=alert] { color: #a1281b; margin: 0 0 .75rem }
 @media (max-width: 28rem) { main { margin: 1rem; padding: 1.25rem } }
 </style>
@@ -37,31 +43,52 @@ ${content}
 </main></body></html>`;
 }
 
+// A selection can include whitespace around the code or a space between groups of three.
+const slackCodePattern = /^\s*[0-9]{3} ?[0-9]{3}\s*$/;
+
+// Keep a regular submit button when the browser can't advance automatically.
+const checkCodeOnEntry = `
+const code = document.getElementById("code");
+const verifyButton = document.getElementById("verify");
+const instructions = document.getElementById("instructions");
+if (code.form.requestSubmit) {
+	verifyButton.hidden = true;
+	code.addEventListener("input", () => {
+		if (code.validity.valid) code.form.requestSubmit(verifyButton);
+	});
+	code.form.addEventListener("submit", (event) => {
+		if (event.submitter === verifyButton) instructions.textContent = "Checking your code…";
+	});
+}
+`;
+const codeScriptHash = hash("sha256", checkCodeOnEntry, "base64");
+
 function slackCodeForm(wrongCode = false) {
 	return page(
 		"Confirm your Slack account",
 		`
-<p>Enter the code from fuelr’s Home tab in Slack. Next, you’ll sign in with a sample Feedr account.</p>
+<p id="instructions" role="status">Enter the code from fuelr's Home screen in Slack.</p>
 <form method="post">
 <label for="code">6-digit code</label>
-<input id="code" name="code" type="text" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required${wrongCode ? ' aria-invalid="true" aria-describedby="error"' : ""}>
+<input id="code" name="code" type="text" inputmode="numeric" autocomplete="one-time-code" pattern="${slackCodePattern.source}" aria-describedby="instructions${wrongCode ? " error" : ""}" required autofocus${wrongCode ? ' aria-invalid="true"' : ""}>
 ${wrongCode ? '<p id="error" role="alert">That code didn’t match. Check the code in Slack and try again.</p>' : ""}
-<button name="action" value="verify">${wrongCode ? "Try again" : "Continue"}</button>
+<button id="verify" name="action" value="verify">${wrongCode ? "Try again" : "Continue"}</button>
 <button name="action" value="cancel" formnovalidate>Cancel</button>
-</form>`,
+</form>
+<script>${checkCodeOnEntry}</script>`,
 	);
 }
 
-function sampleAccountForm(browserToken: string) {
+function sampleFeedrAccountForm(browserToken: string) {
 	// Sample fields have no names and can't be edited or submitted.
 	return page(
 		"Sign in to Feedr",
 		`
-<p>${sampleAccount.name}’s sample details are already filled in. Nothing will be sent to Feedr.</p>
+<p>${sampleFeedrAccount.name}’s sample details are already filled in. Nothing will be sent to Feedr.</p>
 <form method="post" autocomplete="off">
 <input type="hidden" name="browserToken" value="${browserToken}">
 <label for="email">Email</label>
-<input id="email" type="email" value="${sampleAccount.email}" disabled>
+<input id="email" type="email" value="${sampleFeedrAccount.email}" disabled>
 <label for="password">Password</label>
 <input id="password" type="password" placeholder="••••••••" disabled>
 <button name="action" value="sign-in">Sign in</button>
@@ -79,11 +106,16 @@ const signInFailures = {
 	cancelled: { status: 200, heading: "Sign-in cancelled" },
 	expired: { status: 410, heading: "Your sign-in expired" },
 	"too-many-attempts": { status: 429, heading: "Too many incorrect codes" },
+	"save-failed": { status: 503, heading: "Couldn’t confirm your connection" },
+	"already-linked": {
+		status: 409,
+		heading: "This Feedr account is already connected to fuelr",
+	},
 };
 
 interface SlackHome {
-	teamId: string;
-	publishHome: (userId: string) => Promise<void>;
+	publishHome: (target: SlackHomeTarget) => Promise<void>;
+	showSignInIfDisconnected: (target: SlackHomeTarget) => Promise<void>;
 }
 
 function parseSubmission(body: unknown): SignInSubmission | undefined {
@@ -103,13 +135,13 @@ function parseSubmission(body: unknown): SignInSubmission | undefined {
 		body.action === "verify" &&
 		"code" in body &&
 		typeof body.code === "string" &&
-		/^\d{6}$/.test(body.code)
+		slackCodePattern.test(body.code)
 	) {
-		return { action: "verify", code: body.code };
+		return { action: "verify", code: body.code.trim().replace(" ", "") };
 	}
 }
 
-export function sampleSignInRouter(
+export function sampleFeedrSignInRouter(
 	signIns: SignIns,
 	publicOrigin: string,
 	slack: SlackHome,
@@ -119,8 +151,7 @@ export function sampleSignInRouter(
 		response.set({
 			"Cache-Control": "no-store",
 			"Referrer-Policy": "strict-origin",
-			"Content-Security-Policy":
-				"default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+			"Content-Security-Policy": `default-src 'none'; script-src 'sha256-${codeScriptHash}'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'`,
 		});
 		next();
 	});
@@ -146,7 +177,7 @@ export function sampleSignInRouter(
 				return;
 			}
 
-			const result = signIns.submit(request.params.linkToken, submission);
+			const result = await signIns.submit(request.params.linkToken, submission);
 			if (result.status === "unavailable") {
 				response.status(410).send(unavailable);
 				return;
@@ -155,38 +186,59 @@ export function sampleSignInRouter(
 				response.status(422).send(slackCodeForm(true));
 				return;
 			}
+			if (result.status === "superseded") {
+				response
+					.status(410)
+					.send(
+						page(
+							"Your Slack account is already connected",
+							"<p>This sign-in is out of date. Open fuelr’s Home tab in Slack to see your current plan.</p>",
+						),
+					);
+				return;
+			}
 
 			// A failed Home update must not undo the result or make the link reusable.
-			await slack.publishHome(result.slackUserId).catch(() => {
+			const updateHome =
+				result.status === "connected"
+					? slack.publishHome
+					: slack.showSignInIfDisconnected;
+			await updateHome(result.target).catch(() => {
 				console.error("Could not update Slack Home during sign-in.");
 			});
 			if (result.status === "awaiting-feedr") {
-				response.send(sampleAccountForm(result.browserToken));
+				response.send(sampleFeedrAccountForm(result.browserToken));
 				return;
 			}
-			const slackUrl = `slack://app?team=${encodeURIComponent(slack.teamId)}&amp;id=${encodeURIComponent(result.slackAppId)}&amp;tab=home`;
+			// Mobile browsers can ignore slack:// links. Desktop can go straight
+			// to fuelr's Home tab in the workspace that started this sign-in.
+			const mobileBrowser = /\b(?:Mobile|Android|iPhone|iPad)\b/i.test(
+				request.get("User-Agent") ?? "",
+			);
+			const slackUrl = mobileBrowser
+				? "https://slack.com/app/open"
+				: `slack://app?team=${encodeURIComponent(result.target.member.workspaceId)}&amp;id=${encodeURIComponent(result.target.appId)}&amp;tab=home`;
 			const returnLink = `<a href="${slackUrl}">Back to Slack</a>`;
 			if (result.status === "connected") {
 				response.send(
 					page(
 						"Sample account connected ✓",
 						`
-<p><b>${sampleAccount.name}</b><br>${sampleAccount.company} · ${sampleAccount.office}</p>
-<p>You’re all set. Return to Slack to see your lunch plan.</p>
+<p><b>${sampleFeedrAccount.name}</b><br>${sampleFeedrAccount.company} · ${sampleFeedrAccount.office}</p>
+<p>You’re all set. Open <b>fuelr → Home</b> in Slack to see your lunch plan.</p>
 ${returnLink}`,
 					),
 				);
 				return;
 			}
 			const failure = signInFailures[result.status];
+			const nextStep =
+				result.status === "already-linked"
+					? "Disconnect it in the original Slack account first. If you can’t access that account, contact your workspace administrator."
+					: "Return to fuelr’s Home tab in Slack for a new code, then choose <b>Try again</b>.";
 			response
 				.status(failure.status)
-				.send(
-					page(
-						failure.heading,
-						`<p>No account was connected. Choose <b>Try again</b> in fuelr’s Home tab in Slack for a new code.</p>${returnLink}`,
-					),
-				);
+				.send(page(failure.heading, `<p>${nextStep}</p>${returnLink}`));
 		},
 	);
 	// Keep malformed form data out of Express error responses and logs.
