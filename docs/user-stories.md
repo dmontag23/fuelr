@@ -127,7 +127,7 @@ Choose **Connect Feedr** to open your browser. Type the six digits without the s
 
 If you check the code on another device, Home shows the same code while it’s valid. A forwarded link alone can’t connect an account. If the link expires or sign-in fails, Home explains what happened and shows a new code above **Try again**.
 
-After signing in, check the name, company, and office, then choose **Back to Slack**. Opening fuelr on a phone with the same Slack account takes you straight to the same plan.
+After you sign in to Feedr, your browser tries to open fuelr’s **Home** tab in Slack. If Slack doesn’t open, choose **Back to Slack**. In **Home**, check the name, company, and office above your lunches. Opening fuelr on a phone with the same Slack account takes you straight to the same plan.
 
 - **Home** shows the current lunch plan. It checks Feedr when you visit. **Refresh** checks again. **Help** explains the statuses.
 - **Messages** contains [private updates](#case-09) and [conversations about lunch](#case-03).
@@ -228,7 +228,7 @@ With a 50 g protein goal, the user sees Example Kitchen’s £15 bowl with Rice 
 
 **Your sign-in expires.** fuelr pauses preparation and asks you to **Reconnect Feedr**. Sign back into the same account. fuelr checks Feedr and opens **Lunch plan**. Your preferences, daily preparation time, and notification settings stay as you left them.
 
-**You switch Feedr accounts.** Leave Monday’s £15 review open on a laptop. On a phone, choose **Home → Settings → Switch account**. fuelr explains that switching will disconnect the current account and stop its scheduled checks and updates. If sign-in fails or you cancel, the current account stays connected. On success, Home shows the new account’s lunches and settings.
+**You switch Feedr accounts.** Leave Monday’s £15 review open on a laptop. On a phone, choose **Home → Settings → Switch account**. fuelr explains that completing the switch will disconnect the Feedr account you’re leaving and turn off its daily meal drafts and notifications. If sign-in fails or you cancel, the current account stays connected. After a successful switch, your browser [takes you back to Slack](#case-01). Home shows the new account’s details and lunches. Settings now apply to the new account.
 
 An old **Place order** button can’t place an order or fetch the first account’s details, even if you later switch back. Reply “Add Water” in the old thread. fuelr asks which date you mean. Neither lunch changes. Messages already delivered may still be visible in Slack.
 
@@ -236,9 +236,9 @@ An old **Place order** button can’t place an order or fetch the first account�
 
 **You choose Disconnect Feedr.** Suppose you picked Water for Monday and skipped Wednesday. Before you disconnect, fuelr explains what will happen.
 
-> This disconnects Feedr on all your Slack devices. Daily preparation and notifications stop. Your preferences, upcoming drafts, and skipped days are saved. Orders already on Feedr stay as they are.
+> This disconnects Feedr from fuelr on Slack. Once you confirm, daily meal drafts and notifications will stop for your current Feedr account. Your preferences, upcoming drafts, and skipped days are saved. Orders already on Feedr stay as they are.
 
-When you disconnect, fuelr removes its access to Feedr, disables old actions, and discards unsent alerts. Reconnect the same account before Monday. fuelr checks Feedr again, keeps Water if it still fits, and leaves Wednesday skipped. You can review Monday’s lunch right away. Daily preparation and notifications stay off until you turn them back on.
+When you disconnect, fuelr removes its access to Feedr, disables old actions, and discards unsent alerts. Reconnect the same account before Monday. fuelr checks Feedr again, keeps Water if it still fits, and leaves Wednesday skipped. You can review Monday’s lunch right away. Daily meal drafts and notifications stay off until you turn them back on.
 
 If you disconnected while an [order was uncertain](#case-46), fuelr checks what happened before letting you order again for that date.
 

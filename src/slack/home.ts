@@ -22,6 +22,13 @@ import {
 export const homeHelpAction = "home_help";
 export const refreshPlanAction = "refresh_plan";
 export const reviewOrderAction = "review_order";
+export const settingsAction = "settings";
+
+const settingsButton = {
+	type: "button",
+	action_id: settingsAction,
+	text: { type: "plain_text", text: "Settings" },
+} satisfies Button;
 
 export const planUnavailableView = {
 	type: "home",
@@ -41,6 +48,7 @@ export const planUnavailableView = {
 					action_id: refreshPlanAction,
 					text: { type: "plain_text", text: "Try again" },
 				},
+				settingsButton,
 			],
 		},
 	],
@@ -171,7 +179,11 @@ export function homeView(plan: LunchPlan, mode: PlanMode, refreshedAt: Date) {
 		level: 1,
 		text: { type: "plain_text", text: planHeading(plan.days), emoji: true },
 	} satisfies HeaderBlock & { level: 1 };
-	const blocks: KnownBlock[] = [heading, planContext(plan.office, mode)];
+	const { name, company, office } = plan.account;
+	const blocks: KnownBlock[] = [
+		heading,
+		planContext(`✅ Connected as ${name} · ${company} · ${office}`, mode),
+	];
 
 	// Slack fits up to three items per row and stacks them on mobile.
 	for (let index = 0; index < plan.days.length; index += 3) {
@@ -187,6 +199,7 @@ export function homeView(plan: LunchPlan, mode: PlanMode, refreshedAt: Date) {
 				action_id: refreshPlanAction,
 				text: { type: "plain_text", text: "Refresh" },
 			},
+			{ ...settingsButton, value: office },
 			{
 				type: "button",
 				action_id: homeHelpAction,

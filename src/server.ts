@@ -9,7 +9,6 @@ import { importFeedrSessionKey } from "#src/accounts/feedr-session-encryption.ts
 import { SignIns } from "#src/accounts/sign-in.ts";
 import { sampleFeedrSignInRouter } from "#src/browser/sample-feedr-sign-in.ts";
 import { openDatabase } from "#src/database/postgres.ts";
-import { signInToSampleFeedr } from "#src/sample-feedr-data/account.ts";
 import { createSampleLunchPlan } from "#src/sample-feedr-data/lunch-plan.ts";
 import { createSlackApp } from "#src/slack/app.ts";
 
@@ -26,7 +25,8 @@ type RawServerEnvironment = { [Key in keyof ServerEnvironment]?: string };
 
 export async function createService(
 	env: RawServerEnvironment,
-	loadLunchPlan: LoadLunchPlan = async () => createSampleLunchPlan(),
+	loadLunchPlan: LoadLunchPlan = async (account) =>
+		createSampleLunchPlan(account.userId),
 ) {
 	const mode = env.FUELR_MODE;
 	if (mode !== "sample") {
@@ -61,9 +61,7 @@ export async function createService(
 		feedrSessionKey,
 		loadLunchPlan,
 	);
-	const signIns = new SignIns((member) =>
-		accounts.connect(member, signInToSampleFeedr(member)),
-	);
+	const signIns = new SignIns(accounts.connect);
 	const slack = await createSlackApp({
 		receiver,
 		botToken,
@@ -77,7 +75,7 @@ export async function createService(
 	});
 	receiver.router.use(
 		"/connect",
-		sampleFeedrSignInRouter(signIns, publicUrl.origin, slack),
+		sampleFeedrSignInRouter(signIns, publicUrl.origin, slack.updateSignInHome),
 	);
 	return {
 		start: slack.start,

@@ -8,13 +8,19 @@ export async function up(database: Kysely<unknown>) {
 		)
 		.addColumn("feedr_company_id", "text", (column) => column.notNull())
 		.addColumn("feedr_user_id", "text", (column) => column.notNull())
-		.addColumn("slack_workspace_id", "text", (column) => column.notNull())
-		.addColumn("slack_user_id", "text", (column) => column.notNull())
-		.addColumn("slack_link_id", "uuid", (column) => column.notNull())
-		.addColumn("slack_linked_at", "timestamptz", (column) =>
-			column.notNull().defaultTo(sql`current_timestamp`),
+		.addColumn("slack_workspace_id", "text")
+		.addColumn("slack_user_id", "text")
+		.addColumn("slack_link_id", "uuid")
+		.addColumn("slack_linked_at", "timestamptz")
+		.addColumn("encrypted_feedr_session", "bytea")
+		.addCheckConstraint(
+			"complete_slack_link",
+			sql`num_nonnulls(slack_workspace_id, slack_user_id, slack_link_id, slack_linked_at) in (0, 4)`,
 		)
-		.addColumn("encrypted_feedr_session", "bytea", (column) => column.notNull())
+		.addCheckConstraint(
+			"feedr_session_requires_link",
+			sql`encrypted_feedr_session is null or slack_link_id is not null`,
+		)
 		.addUniqueConstraint("one_link_per_feedr_account", [
 			"feedr_company_id",
 			"feedr_user_id",

@@ -1,5 +1,10 @@
 import { randomBytes, randomInt } from "node:crypto";
-import type { SignInResult, SlackMember } from "./account-access.ts";
+import type {
+	AccountAccess,
+	SignInResult,
+	SlackMember,
+	VerifiedFeedrAccount,
+} from "./account-access.ts";
 
 export interface SlackHomeTarget {
 	member: SlackMember;
@@ -8,11 +13,13 @@ export interface SlackHomeTarget {
 
 interface PendingSignIn {
 	target: SlackHomeTarget;
+	expectedLinkId?: string;
 	linkToken: string;
 	expiresAt: number;
-	verification:
+	step:
 		| { code: string; attemptsLeft: number; retryReason?: SignInFailure }
-		| { browserToken: string };
+		| { browserToken: string }
+		| { savingFeedrConnection: true };
 }
 
 function hasExpired(signIn: PendingSignIn) {
@@ -26,8 +33,14 @@ type SignInFailure =
 	| "already-linked"
 	| "save-failed";
 
+export interface SignInUpdate {
+	target: SlackHomeTarget;
+	expectedLinkId?: string;
+	status: SignInResult | SignInFailure | "awaiting-feedr";
+}
+
 export type SignInPrompt =
-	| { status: "saving" }
+	| { status: "saving-feedr-connection" }
 	| {
 			status: "awaiting-code";
 			linkToken: string;
@@ -39,52 +52,66 @@ export type SignInPrompt =
 
 export type SignInSubmission =
 	| { action: "verify"; code: string }
-	| { action: "cancel" }
-	| { action: "sign-in" | "cancel"; browserToken: string };
+	| { action: "cancel"; browserToken?: string }
+	| {
+			action: "sign-in";
+			browserToken: string;
+			verifyAccount: (member: SlackMember) => VerifiedFeedrAccount;
+	  };
 
 // Each installation serves one workspace. Only pending attempts and retry prompts live here.
 export class SignIns {
-	readonly #connect: (member: SlackMember) => Promise<SignInResult>;
-	#statesBySlackUser = new Map<
-		string,
-		PendingSignIn | "saving" | SignInFailure
-	>();
+	readonly #connect: AccountAccess["connect"];
+	#statesBySlackUser = new Map<string, PendingSignIn>();
 	#pendingByLinkToken = new Map<string, PendingSignIn>();
 
-	constructor(connect: (member: SlackMember) => Promise<SignInResult>) {
+	constructor(connect: AccountAccess["connect"]) {
 		this.#connect = connect;
+	}
+
+	pendingFeedrAccountSwitchLinkId(slackUserId: string) {
+		return this.#statesBySlackUser.get(slackUserId)?.expectedLinkId;
 	}
 
 	// Home needs a working link before Slack delivers the button click. Reopening
 	// Home on a second device must leave the first browser's code and deadline intact.
-	getPrompt(target: SlackHomeTarget): SignInPrompt {
+	getPrompt(target: SlackHomeTarget, expectedLinkId?: string): SignInPrompt {
 		let state = this.#statesBySlackUser.get(target.member.userId);
-		if (state === "saving") return { status: "saving" };
-		if (typeof state === "object" && hasExpired(state)) {
-			this.#pendingByLinkToken.delete(state.linkToken);
-			state = "expired";
+		if (!state || state.expectedLinkId !== expectedLinkId) {
+			if (state) this.#pendingByLinkToken.delete(state.linkToken);
+			state = this.#issueLink(target, expectedLinkId);
 		}
-		if (typeof state !== "object") state = this.#issueLink(target, state);
+		if ("savingFeedrConnection" in state.step)
+			return { status: "saving-feedr-connection" };
+		if (hasExpired(state)) {
+			this.#pendingByLinkToken.delete(state.linkToken);
+			state = this.#issueLink(target, expectedLinkId, "expired");
+		}
 
 		// Slack never receives the token that completes the browser sign-in.
-		const { linkToken, expiresAt, verification } = state;
-		return "code" in verification
+		const { linkToken, expiresAt, step } = state;
+		return "code" in step
 			? {
 					status: "awaiting-code",
 					linkToken,
 					expiresAt,
-					code: verification.code,
-					retryReason: verification.retryReason,
+					code: step.code,
+					retryReason: step.retryReason,
 				}
 			: { status: "awaiting-feedr", linkToken, expiresAt };
 	}
 
-	#issueLink(target: SlackHomeTarget, retryReason?: SignInFailure) {
+	#issueLink(
+		target: SlackHomeTarget,
+		expectedLinkId?: string,
+		retryReason?: SignInFailure,
+	) {
 		const signIn: PendingSignIn = {
 			target,
+			expectedLinkId,
 			linkToken: randomBytes(32).toString("base64url"),
 			expiresAt: Date.now() + 10 * 60_000,
-			verification: {
+			step: {
 				code: randomInt(1_000_000).toString().padStart(6, "0"),
 				attemptsLeft: 5,
 				retryReason,
@@ -98,13 +125,13 @@ export class SignIns {
 	cancel(slackUserId: string, linkToken: string | undefined) {
 		const signIn = linkToken && this.#pendingByLinkToken.get(linkToken);
 		if (signIn && signIn.target.member.userId === slackUserId) {
-			this.#finish(signIn, hasExpired(signIn) ? "expired" : "cancelled");
+			return this.#finish(signIn, "cancelled");
 		}
 	}
 
 	isLinkActive(linkToken: string) {
 		const signIn = this.#pendingByLinkToken.get(linkToken);
-		return !!signIn && "code" in signIn.verification && !hasExpired(signIn);
+		return !!signIn && "code" in signIn.step && !hasExpired(signIn);
 	}
 
 	async submit(linkToken: string, submission: SignInSubmission) {
@@ -112,47 +139,53 @@ export class SignIns {
 		if (!signIn) return { status: "unavailable" } as const;
 		if (hasExpired(signIn)) return this.#finish(signIn, "expired");
 
-		const { verification } = signIn;
+		const { step } = signIn;
 		if ("browserToken" in submission) {
 			if (
-				!("browserToken" in verification) ||
-				submission.browserToken !== verification.browserToken
+				!("browserToken" in step) ||
+				submission.browserToken !== step.browserToken
 			) {
 				return { status: "unavailable" } as const;
 			}
 			if (submission.action === "cancel")
 				return this.#finish(signIn, "cancelled");
 
-			// Consume the form synchronously, before a duplicate request can arrive.
+			// Invalidate the link before saving so a double click can't connect twice.
 			this.#pendingByLinkToken.delete(linkToken);
-			this.#statesBySlackUser.set(signIn.target.member.userId, "saving");
+			signIn.step = { savingFeedrConnection: true };
 			try {
-				return this.#finish(signIn, await this.#connect(signIn.target.member));
+				const { member } = signIn.target;
+				const account = submission.verifyAccount(member);
+				return this.#finish(
+					signIn,
+					await this.#connect(member, account, signIn.expectedLinkId),
+				);
 			} catch {
 				console.error("Could not save the Feedr account.");
 				return this.#finish(signIn, "save-failed");
 			}
 		}
 
-		if (!("code" in verification)) {
+		if (!("code" in step)) {
 			return { status: "unavailable" } as const;
 		}
 		if (submission.action === "cancel")
 			return this.#finish(signIn, "cancelled");
-		if (submission.code !== verification.code) {
-			verification.attemptsLeft -= 1;
-			if (!verification.attemptsLeft) {
+		if (submission.code !== step.code) {
+			step.attemptsLeft -= 1;
+			if (!step.attemptsLeft) {
 				return this.#finish(signIn, "too-many-attempts");
 			}
 			return { status: "wrong-code" } as const;
 		}
 
-		// Replace the code before awaiting Slack, so only one form can win.
+		// Retire the code immediately so only the first browser can finish signing in.
 		const browserToken = randomBytes(32).toString("base64url");
-		signIn.verification = { browserToken };
+		signIn.step = { browserToken };
 		return {
 			status: "awaiting-feedr",
 			target: signIn.target,
+			expectedLinkId: signIn.expectedLinkId,
 			browserToken,
 		} as const;
 	}
@@ -160,11 +193,19 @@ export class SignIns {
 	#finish(signIn: PendingSignIn, status: SignInResult | SignInFailure) {
 		this.#pendingByLinkToken.delete(signIn.linkToken);
 		const slackUserId = signIn.target.member.userId;
-		if (status === "connected" || status === "superseded") {
+		const { target, expectedLinkId } = signIn;
+		if (this.#statesBySlackUser.get(slackUserId) !== signIn) {
+			return { status: "superseded", target, expectedLinkId } as const;
+		}
+		if (
+			status === "connected" ||
+			status === "superseded" ||
+			(status === "cancelled" && expectedLinkId)
+		) {
 			this.#statesBySlackUser.delete(slackUserId);
 		} else {
-			this.#statesBySlackUser.set(slackUserId, status);
+			this.#issueLink(target, expectedLinkId, status);
 		}
-		return { status, target: signIn.target };
+		return { status, target, expectedLinkId };
 	}
 }

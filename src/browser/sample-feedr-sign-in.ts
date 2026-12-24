@@ -3,9 +3,13 @@ import { type ErrorRequestHandler, Router, urlencoded } from "express";
 import type {
 	SignInSubmission,
 	SignIns,
-	SlackHomeTarget,
+	SignInUpdate,
 } from "#src/accounts/sign-in.ts";
-import { sampleFeedrAccount } from "#src/sample-feedr-data/account.ts";
+import {
+	type SampleAccountName,
+	sampleFeedrAccounts,
+	signInToSampleFeedr,
+} from "#src/sample-feedr-data/account.ts";
 
 function page(heading: string, content: string) {
 	return `<!doctype html>
@@ -24,8 +28,9 @@ small { background: #edf6ef; padding: .2rem .6rem; border-radius: .5rem }
 h1 { margin: 1.6rem 0 .4rem; font-size: 1.55rem; letter-spacing: -.03em; text-wrap: balance }
 p { margin: 0 0 1.25rem; color: #465852 }
 label { font-weight: 600 }
-input, button, a { display: block; width: 100%; padding: .75rem; border-radius: .55rem; font: inherit; text-align: center }
-input { border: 1px solid #647d73; margin: .45rem 0 1.2rem }
+input, select, button, a { display: block; width: 100%; padding: .75rem; border-radius: .55rem; font: inherit; text-align: center }
+input, select { border: 1px solid #647d73; margin: .45rem 0 1.2rem }
+select { text-align: left; background: white; color: inherit }
 input[name=code] { font-size: 1.4rem; letter-spacing: .3em }
 input:disabled { text-align: left; color: #465852; background: #f4f7f4; border-color: #dce5df; opacity: 1 }
 button, a { border: 0; background: #10654d; color: white; cursor: pointer; text-decoration: none; font-weight: 600 }
@@ -61,11 +66,17 @@ if (code.form.requestSubmit) {
 	});
 }
 `;
-const codeScriptHash = hash("sha256", checkCodeOnEntry, "base64");
+
+const openSlackHomeScript =
+	"window.location.assign(document.currentScript.dataset.slackHome);";
+
+const allowedScripts = [checkCodeOnEntry, openSlackHomeScript]
+	.map((script) => `'sha256-${hash("sha256", script, "base64")}'`)
+	.join(" ");
 
 function slackCodeForm(wrongCode = false) {
 	return page(
-		"Confirm your Slack account",
+		"Confirm it’s you",
 		`
 <p id="instructions" role="status">Enter the code from fuelr's Home screen in Slack.</p>
 <form method="post">
@@ -79,20 +90,29 @@ ${wrongCode ? '<p id="error" role="alert">That code didn’t match. Check the co
 	);
 }
 
-function sampleFeedrAccountForm(browserToken: string) {
-	// Sample fields have no names and can't be edited or submitted.
+function sampleFeedrAccountForm(
+	browserToken: string,
+	isSwitchingFeedrAccounts: boolean,
+) {
+	const sampleAccountOptions = Object.entries(sampleFeedrAccounts).map(
+		([accountName, account]) =>
+			`<option value="${accountName}">${account.email}</option>`,
+	);
 	return page(
-		"Sign in to Feedr",
+		isSwitchingFeedrAccounts ? "Switch Feedr accounts" : "Sign in to Feedr",
 		`
-<p>${sampleFeedrAccount.name}’s sample details are already filled in. Nothing will be sent to Feedr.</p>
+<p>Choose a sample account. Nothing will be sent to Feedr.</p>
 <form method="post" autocomplete="off">
 <input type="hidden" name="browserToken" value="${browserToken}">
-<label for="email">Email</label>
-<input id="email" type="email" value="${sampleFeedrAccount.email}" disabled>
+<label for="sampleAccount">Email</label>
+<select id="sampleAccount" name="sampleAccount" required>
+${isSwitchingFeedrAccounts ? '<option value="" disabled selected>Choose an account</option>' : ""}
+${sampleAccountOptions.join("\n")}
+</select>
 <label for="password">Password</label>
 <input id="password" type="password" placeholder="••••••••" disabled>
-<button name="action" value="sign-in">Sign in</button>
-<button name="action" value="cancel">Cancel</button>
+<button name="action" value="sign-in">${isSwitchingFeedrAccounts ? "Switch account" : "Sign in"}</button>
+<button name="action" value="cancel" formnovalidate>${isSwitchingFeedrAccounts ? "Cancel switch" : "Cancel"}</button>
 </form>`,
 	);
 }
@@ -104,7 +124,7 @@ const unavailable = page(
 
 const signInFailures = {
 	cancelled: { status: 200, heading: "Sign-in cancelled" },
-	expired: { status: 410, heading: "Your sign-in expired" },
+	expired: { status: 410, heading: "This link expired" },
 	"too-many-attempts": { status: 429, heading: "Too many incorrect codes" },
 	"save-failed": { status: 503, heading: "Couldn’t confirm your connection" },
 	"already-linked": {
@@ -113,20 +133,35 @@ const signInFailures = {
 	},
 };
 
-interface SlackHome {
-	publishHome: (target: SlackHomeTarget) => Promise<void>;
-	showSignInIfDisconnected: (target: SlackHomeTarget) => Promise<void>;
-}
+export type SampleSignInSubmission =
+	| Exclude<SignInSubmission, { action: "sign-in" }>
+	| {
+			action: "sign-in";
+			browserToken: string;
+			sampleAccount: SampleAccountName;
+	  };
 
-function parseSubmission(body: unknown): SignInSubmission | undefined {
+function parseSubmission(body: unknown): SampleSignInSubmission | undefined {
 	if (!body || typeof body !== "object" || !("action" in body)) return;
 	if ("browserToken" in body) {
 		if (
-			(body.action === "sign-in" || body.action === "cancel") &&
-			typeof body.browserToken === "string" &&
-			/^[A-Za-z0-9_-]{43}$/.test(body.browserToken)
-		) {
+			typeof body.browserToken !== "string" ||
+			!/^[A-Za-z0-9_-]{43}$/.test(body.browserToken)
+		)
+			return;
+		if (body.action === "cancel") {
 			return { action: body.action, browserToken: body.browserToken };
+		}
+		if (
+			body.action === "sign-in" &&
+			"sampleAccount" in body &&
+			(body.sampleAccount === "alex" || body.sampleAccount === "sam")
+		) {
+			return {
+				action: body.action,
+				browserToken: body.browserToken,
+				sampleAccount: body.sampleAccount,
+			};
 		}
 		return;
 	}
@@ -144,14 +179,14 @@ function parseSubmission(body: unknown): SignInSubmission | undefined {
 export function sampleFeedrSignInRouter(
 	signIns: SignIns,
 	publicOrigin: string,
-	slack: SlackHome,
+	updateSignInHome: (update: SignInUpdate) => Promise<void>,
 ) {
 	const router = Router();
 	router.use((_request, response, next) => {
 		response.set({
 			"Cache-Control": "no-store",
 			"Referrer-Policy": "strict-origin",
-			"Content-Security-Policy": `default-src 'none'; script-src 'sha256-${codeScriptHash}'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'`,
+			"Content-Security-Policy": `default-src 'none'; script-src ${allowedScripts}; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'`,
 		});
 		next();
 	});
@@ -165,7 +200,7 @@ export function sampleFeedrSignInRouter(
 	});
 	router.post(
 		"/:linkToken",
-		urlencoded({ extended: false, limit: "1kb", parameterLimit: 2 }),
+		urlencoded({ extended: false, limit: "1kb", parameterLimit: 3 }),
 		async (request, response) => {
 			if (request.get("origin") !== publicOrigin) {
 				response.sendStatus(403);
@@ -177,7 +212,16 @@ export function sampleFeedrSignInRouter(
 				return;
 			}
 
-			const result = await signIns.submit(request.params.linkToken, submission);
+			const result = await signIns.submit(
+				request.params.linkToken,
+				submission.action === "sign-in"
+					? {
+							...submission,
+							verifyAccount: (member) =>
+								signInToSampleFeedr(member, submission.sampleAccount),
+						}
+					: submission,
+			);
 			if (result.status === "unavailable") {
 				response.status(410).send(unavailable);
 				return;
@@ -191,42 +235,51 @@ export function sampleFeedrSignInRouter(
 					.status(410)
 					.send(
 						page(
-							"Your Slack account is already connected",
-							"<p>This sign-in is out of date. Open fuelr’s Home tab in Slack to see your current plan.</p>",
+							"This link is out of date",
+							"<p>Open fuelr’s Home tab in Slack to check your connection.</p>",
 						),
 					);
 				return;
 			}
 
 			// A failed Home update must not undo the result or make the link reusable.
-			const updateHome =
-				result.status === "connected"
-					? slack.publishHome
-					: slack.showSignInIfDisconnected;
-			await updateHome(result.target).catch(() => {
+			await updateSignInHome(result).catch(() => {
 				console.error("Could not update Slack Home during sign-in.");
 			});
+			const isSwitchingFeedrAccounts = result.expectedLinkId !== undefined;
 			if (result.status === "awaiting-feedr") {
-				response.send(sampleFeedrAccountForm(result.browserToken));
+				response.send(
+					sampleFeedrAccountForm(result.browserToken, isSwitchingFeedrAccounts),
+				);
 				return;
 			}
-			// Mobile browsers can ignore slack:// links. Desktop can go straight
-			// to fuelr's Home tab in the workspace that started this sign-in.
-			const mobileBrowser = /\b(?:Mobile|Android|iPhone|iPad)\b/i.test(
+			const slackHomeUrl = `slack://app?team=${encodeURIComponent(result.target.member.workspaceId)}&amp;id=${encodeURIComponent(result.target.appId)}&amp;tab=home`;
+			// Safari can ignore the automatic return. A tap on Slack’s HTTPS
+			// link can still open the app, so show the next step immediately.
+			const isMobileBrowser = /\b(?:Mobile|Android|iPhone|iPad)\b/i.test(
 				request.get("User-Agent") ?? "",
 			);
-			const slackUrl = mobileBrowser
+			const backToSlackUrl = isMobileBrowser
 				? "https://slack.com/app/open"
-				: `slack://app?team=${encodeURIComponent(result.target.member.workspaceId)}&amp;id=${encodeURIComponent(result.target.appId)}&amp;tab=home`;
-			const returnLink = `<a href="${slackUrl}">Back to Slack</a>`;
+				: slackHomeUrl;
+			const returnLink = `<a href="${backToSlackUrl}">Back to Slack</a>`;
 			if (result.status === "connected") {
 				response.send(
 					page(
-						"Sample account connected ✓",
+						"Feedr connected ✓",
 						`
-<p><b>${sampleFeedrAccount.name}</b><br>${sampleFeedrAccount.company} · ${sampleFeedrAccount.office}</p>
-<p>You’re all set. Open <b>fuelr → Home</b> in Slack to see your lunch plan.</p>
-${returnLink}`,
+<p>Open fuelr’s Home tab in Slack to see your lunch plan.</p>
+${returnLink}
+<script data-slack-home="${slackHomeUrl}">${openSlackHomeScript}</script>`,
+					),
+				);
+				return;
+			}
+			if (isSwitchingFeedrAccounts && result.status === "cancelled") {
+				response.send(
+					page(
+						"Switch cancelled",
+						`<p>Your original Feedr account is still connected.</p>${returnLink}`,
 					),
 				);
 				return;

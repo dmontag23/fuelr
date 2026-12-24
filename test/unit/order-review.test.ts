@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { KnownBlock, ModalView } from "@slack/types";
 import type { DraftLunch } from "#src/lunch-plan.ts";
-import { createSampleLunchPlan } from "#src/sample-feedr/lunch-plan.ts";
+import { createSampleLunchPlan } from "#src/sample-feedr-data/lunch-plan.ts";
 import { orderReviewView } from "#src/slack/order-review.ts";
 
 function reviewColumnText(column: KnownBlock) {

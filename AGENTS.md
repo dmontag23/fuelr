@@ -6,7 +6,7 @@ Make placeholders unmistakable in configuration and examples. Use a descriptive 
 
 When adding or upgrading a dependency, check its official registry or release notes and use the latest stable version. Use an explicit version so major upgrades are deliberate.
 
-Treat fuelr’s local development data as disposable. When replacing a local setup, remove obsolete data and unused project resources. Keep backups only when explicitly requested.
+Treat fuelr’s local development data as disposable. Edit existing tables in their original migrations and recreate the local development database. New tables can have their own migrations. When replacing a local setup, remove obsolete data and unused project resources. Keep backups only when explicitly requested.
 
 Use the [user stories and review scenarios](docs/user-stories.md) as the source of truth for how fuelr should work. Slack is the only user interface. The browser is for sign-in only. Find the relevant examples in the [scenario index](docs/user-stories.md#review-index). The scenarios take precedence over earlier designs, review drafts, and existing behaviour when deciding what to build.
 
@@ -17,6 +17,8 @@ Before coding, identify the outcome to verify. For each decision, ask where it b
 Group related files in `src/` by responsibility. Introduce directories when the work needs them, such as `feedr/` for the real Feedr client and `lunch/` when planning grows beyond `lunch-plan.ts`.
 
 Prefer clarity over brevity when naming variables, functions, and callbacks, including in tests. Name what a value represents (`appHomeOpenedPayload`) or what a function does (`getHomeViewForUser`). Avoid trailing prepositions such as `For`, `With`, or `By`. Name the subject and expected behaviour in each test title.
+
+Read each changed name, comment, and test title in isolation. If a reader could ask “switching what?” or “saving what?”, name the object explicitly (`isSwitchingFeedrAccounts`, `savingFeedrConnection`). Read test titles as they appear in a failure report, without the file name or setup. When explaining a safeguard, describe the situation that triggers it and the problem it prevents.
 
 Check configuration, API payloads, and test fixtures against the types owned by the code or SDK that consumes them. Use `satisfies` for object literals when inference alone would let a mistake through. Validate external input at runtime. During review, ask whether a missing field, a misspelled key, or an invalid value would be caught, and avoid casts that hide these errors.
 

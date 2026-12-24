@@ -7,7 +7,11 @@ import {
 	webApi,
 } from "@slack/bolt";
 import type { AccountAccess } from "#src/accounts/account-access.ts";
-import type { SignIns, SlackHomeTarget } from "#src/accounts/sign-in.ts";
+import type {
+	SignIns,
+	SignInUpdate,
+	SlackHomeTarget,
+} from "#src/accounts/sign-in.ts";
 import type { PlanMode } from "./format.ts";
 import {
 	homeHelp,
@@ -16,8 +20,14 @@ import {
 	planUnavailableView,
 	refreshPlanAction,
 	reviewOrderAction,
+	settingsAction,
 } from "./home.ts";
 import { orderReviewView } from "./order-review.ts";
+import {
+	disconnectFeedrAction,
+	settingsView,
+	switchFeedrAccountAction,
+} from "./settings.ts";
 import {
 	cancelSignInAction,
 	connectFeedrAction,
@@ -28,7 +38,10 @@ interface SlackOptions {
 	receiver: Receiver;
 	botToken: string;
 	mode: PlanMode;
-	accounts: Pick<AccountAccess, "getMemberPlan" | "currentLinkId">;
+	accounts: Pick<
+		AccountAccess,
+		"getMemberPlan" | "currentLinkId" | "disconnect"
+	>;
 	signIns: SignIns;
 	publicOrigin: string;
 }
@@ -100,17 +113,29 @@ export async function createSlackApp({
 		return { member: { workspaceId, userId }, appId };
 	}
 
-	function publishSignIn(target: SlackHomeTarget) {
+	function publishSignIn(target: SlackHomeTarget, expectedLinkId?: string) {
+		const prompt = signIns.getPrompt(target, expectedLinkId);
+		const isSwitchingFeedrAccounts = expectedLinkId !== undefined;
 		return client.views.publish({
 			user_id: target.member.userId,
-			view: signInView(signIns.getPrompt(target), publicOrigin),
+			view: {
+				...signInView(prompt, publicOrigin, isSwitchingFeedrAccounts),
+				private_metadata: expectedLinkId,
+			},
 		});
 	}
 
-	// A sign-in prompt can stay open on another device after the account connects.
-	async function showSignInIfDisconnected(target: SlackHomeTarget) {
-		if (await accounts.currentLinkId(target.member)) return;
-		await publishSignIn(target);
+	// A delayed click or browser response must not restart a cancelled Feedr account switch.
+	async function refreshSignIn(target: SlackHomeTarget) {
+		const linkId = await accounts.currentLinkId(target.member);
+		if (
+			linkId &&
+			linkId !== signIns.pendingFeedrAccountSwitchLinkId(target.member.userId)
+		) {
+			return false;
+		}
+		await publishSignIn(target, linkId);
+		return true;
 	}
 
 	async function loadCurrentPlan(
@@ -133,6 +158,16 @@ export async function createSlackApp({
 		return body.view?.private_metadata ?? "";
 	}
 
+	async function getConnectionForButton(body: BlockButtonAction) {
+		const target = homeTarget(body.user.id, body.api_app_id);
+		const linkId = await accounts.currentLinkId(target.member);
+		if (!linkId) {
+			await publishSignIn(target);
+			return;
+		}
+		if (buttonLinkId(body) === linkId) return { target, linkId };
+	}
+
 	async function publishHome(target: SlackHomeTarget, expectedLinkId?: string) {
 		const result = await loadCurrentPlan(target, expectedLinkId);
 		if (!result) return;
@@ -145,9 +180,29 @@ export async function createSlackApp({
 		});
 	}
 
+	async function updateSignInHome({
+		target,
+		status,
+		expectedLinkId,
+	}: SignInUpdate) {
+		if (status === "connected") {
+			await publishHome(target);
+		} else if (status === "cancelled" && expectedLinkId) {
+			await publishHome(target, expectedLinkId);
+		} else {
+			await refreshSignIn(target);
+		}
+	}
+
 	app.event("app_home_opened", async ({ event, body }) => {
 		if (event.tab !== "home") return;
-		await publishHome(homeTarget(event.user, body.api_app_id));
+		const target = homeTarget(event.user, body.api_app_id);
+		if (
+			signIns.pendingFeedrAccountSwitchLinkId(event.user) &&
+			(await refreshSignIn(target))
+		)
+			return;
+		await publishHome(target);
 	});
 
 	// Slack opens the URL itself. Only a stale button needs Home to change.
@@ -156,9 +211,7 @@ export async function createSlackApp({
 		async ({ ack, action, body }) => {
 			await ack();
 			if (!action.value || !signIns.isLinkActive(action.value)) {
-				await showSignInIfDisconnected(
-					homeTarget(body.user.id, body.api_app_id),
-				);
+				await refreshSignIn(homeTarget(body.user.id, body.api_app_id));
 			}
 		},
 	);
@@ -167,8 +220,48 @@ export async function createSlackApp({
 		cancelSignInAction,
 		async ({ ack, action, body }) => {
 			await ack();
-			signIns.cancel(body.user.id, action.value);
-			await showSignInIfDisconnected(homeTarget(body.user.id, body.api_app_id));
+			const cancelledSignIn = signIns.cancel(body.user.id, action.value);
+			if (cancelledSignIn) await updateSignInHome(cancelledSignIn);
+			else await refreshSignIn(homeTarget(body.user.id, body.api_app_id));
+		},
+	);
+
+	app.action<BlockButtonAction>(
+		settingsAction,
+		async ({ ack, action, body }) => {
+			await ack();
+			const connection = await getConnectionForButton(body);
+			if (!connection) return;
+			await client.views.publish({
+				user_id: body.user.id,
+				view: {
+					...settingsView(mode, action.value),
+					private_metadata: connection.linkId,
+				},
+			});
+		},
+	);
+
+	app.action<BlockButtonAction>(
+		switchFeedrAccountAction,
+		async ({ ack, body }) => {
+			await ack();
+			const connection = await getConnectionForButton(body);
+			if (connection) await publishSignIn(connection.target, connection.linkId);
+		},
+	);
+
+	app.action<BlockButtonAction>(
+		disconnectFeedrAction,
+		async ({ ack, body }) => {
+			await ack();
+			const connection = await getConnectionForButton(body);
+			if (
+				connection &&
+				(await accounts.disconnect(connection.target.member, connection.linkId))
+			) {
+				await refreshSignIn(connection.target);
+			}
 		},
 	);
 
@@ -200,13 +293,7 @@ export async function createSlackApp({
 		homeHelpAction,
 		async ({ ack, body, client }) => {
 			await ack();
-			const target = homeTarget(body.user.id, body.api_app_id);
-			const linkId = await accounts.currentLinkId(target.member);
-			if (!linkId) {
-				await publishSignIn(target);
-				return;
-			}
-			if (buttonLinkId(body) !== linkId) return;
+			if (!(await getConnectionForButton(body))) return;
 			await client.views.open({ trigger_id: body.trigger_id, view: homeHelp });
 		},
 	);
@@ -222,8 +309,7 @@ export async function createSlackApp({
 	});
 
 	return {
-		publishHome,
-		showSignInIfDisconnected,
+		updateSignInHome,
 		start: app.start.bind(app),
 		async stop() {
 			await app.stop();

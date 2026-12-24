@@ -9,11 +9,11 @@ export interface Database {
 		id: Generated<string>;
 		feedr_company_id: string;
 		feedr_user_id: string;
-		slack_workspace_id: string;
-		slack_user_id: string;
-		slack_link_id: string;
-		slack_linked_at: Generated<Date>;
-		encrypted_feedr_session: Buffer;
+		slack_workspace_id: string | null;
+		slack_user_id: string | null;
+		slack_link_id: string | null;
+		slack_linked_at: Date | null;
+		encrypted_feedr_session: Buffer | null;
 	};
 }
 

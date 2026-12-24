@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { LunchDay } from "#src/lunch-plan.ts";
-import { createSampleLunchPlan } from "#src/sample-feedr/lunch-plan.ts";
+import { createSampleLunchPlan } from "#src/sample-feedr-data/lunch-plan.ts";
 import { homeHelp, homeView } from "#src/slack/home.ts";
 
 const planLoadedAt = new Date("2026-12-18T09:00:00Z");
@@ -73,7 +73,11 @@ test("Home updates the time below Help without moving the buttons or divider", (
 		{ type: "divider" },
 		{
 			type: "actions",
-			elements: [{ text: { text: "Refresh" } }, { text: { text: "Help" } }],
+			elements: [
+				{ text: { text: "Refresh" } },
+				{ text: { text: "Settings" } },
+				{ text: { text: "Help" } },
+			],
 		},
 		{ type: "context" },
 	]);
@@ -98,17 +102,22 @@ test("Help explains the same status names and emojis people see on Home", () => 
 	}
 });
 
-test("Sample mode labels the plan and leaves the lunches unchanged", () => {
+test("Home identifies the connected Feedr account and labels only sample plans as sample data", () => {
 	const plan = createSampleLunchPlan();
 	const sample = homeView(plan, "sample", planLoadedAt);
 	const live = homeView(plan, "live", planLoadedAt);
 
-	assert.partialDeepStrictEqual(sample.blocks, [
-		{ type: "context", elements: [{ text: "London office · Sample data" }] },
-	]);
-	assert.partialDeepStrictEqual(live.blocks, [
-		{ type: "context", elements: [{ text: "London office" }] },
-	]);
+	const accountDetails =
+		"✅ Connected as Alex Morgan · Example Company · London office";
+	for (const [view, label] of [
+		[sample, `${accountDetails} · Sample data`],
+		[live, accountDetails],
+	] as const) {
+		assert.partialDeepStrictEqual(view.blocks, [
+			{ type: "context", elements: [{ type: "plain_text", text: label }] },
+			{ type: "layout" },
+		]);
+	}
 	assert.deepStrictEqual(
 		sample.blocks.filter((block) => block.type === "layout"),
 		live.blocks.filter((block) => block.type === "layout"),

@@ -1,14 +1,12 @@
 import { randomBytes, type webcrypto } from "node:crypto";
-import type { Database } from "#src/database/postgres.ts";
 
-type AccountLink = Pick<
-	Database["account"],
-	| "feedr_company_id"
-	| "feedr_user_id"
-	| "slack_workspace_id"
-	| "slack_user_id"
-	| "slack_link_id"
->;
+interface AccountLink {
+	feedr_company_id: string;
+	feedr_user_id: string;
+	slack_workspace_id: string;
+	slack_user_id: string;
+	slack_link_id: string;
+}
 
 export function importFeedrSessionKey(hexKey: string | undefined) {
 	if (!hexKey || !/^[0-9a-f]{64}$/i.test(hexKey)) {

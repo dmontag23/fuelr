@@ -1,9 +1,32 @@
 import type { LunchPlan } from "#src/lunch-plan.ts";
-import { sampleFeedrAccount } from "./account.ts";
+import { sampleFeedrAccounts } from "./account.ts";
 
-export function createSampleLunchPlan(): LunchPlan {
+export function createSampleLunchPlan(feedrUserId?: string): LunchPlan {
+	if (feedrUserId?.startsWith(sampleFeedrAccounts.sam.userIdPrefix)) {
+		return {
+			account: sampleFeedrAccounts.sam.details,
+			days: [
+				{
+					date: Temporal.PlainDate.from("2026-12-21"),
+					status: "draft",
+					vendor: "Park Deli",
+					deliveryStart: Temporal.PlainTime.from("12:30"),
+					deliveryEnd: Temporal.PlainTime.from("13:00"),
+					items: [{ name: "Chicken wrap", quantity: 1, unitPricePence: 1400 }],
+					creditPence: 1800,
+					nutritionGoals: [],
+					nutritionTotals: {
+						calories: { amount: 600, estimated: false },
+						protein: { amount: 45, estimated: false },
+						carbs: { amount: 60, estimated: false },
+						fat: { amount: 20, estimated: false },
+					},
+				},
+			],
+		};
+	}
 	return {
-		office: sampleFeedrAccount.office,
+		account: sampleFeedrAccounts.alex.details,
 		days: [
 			{
 				date: Temporal.PlainDate.from("2026-12-21"),

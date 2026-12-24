@@ -45,7 +45,7 @@ On `SIGTERM` or `SIGINT`, fuelr stops accepting new requests and waits for activ
 
 ## Slack app setup
 
-To test fuelr in a real Slack workspace without a Feedr account, set `FUELR_MODE=sample` in `.env`. In **sample mode**, each Slack user connects to a [fictional Feedr account](src/sample-feedr/account.ts) through their browser and sees the same [example lunch plan](src/sample-feedr/lunch-plan.ts), labelled **Sample data**. fuelr never contacts Feedr or places an order in this mode.
+To test fuelr in a real Slack workspace without a Feedr account, set `FUELR_MODE=sample` in `.env`. In **sample mode**, each Slack member has a private copy of two [fictional Feedr accounts](src/sample-feedr-data/account.ts) with different [lunch plans](src/sample-feedr-data/lunch-plan.ts). fuelr labels these plans **Sample data** and never contacts Feedr or places an order.
 
 Use a Slack workspace where you can install apps, or [create a test workspace](https://slack.com/help/articles/206845317-Create-a-Slack-workspace).
 
@@ -113,6 +113,8 @@ Compose sets the database host to `postgres` inside Docker and forwards the loca
 
 Once fuelr is listening, return to **App Manifest** in the Slack app settings and [verify the event request URL](https://docs.slack.dev/reference/app-manifest/#settings). Retry if Slack attempted verification before the server started.
 
-Open **Apps → fuelr → Home** in Slack. On first use, choose **Connect Feedr** to open the browser. Type or paste the private code from Home, select **Sign in** with the prefilled sample details, then choose **Back to Slack**. The same Slack member can open Home on any device after a restart without signing in again.
+Open **Apps → fuelr → Home** in Slack. Choose **Connect Feedr**, type or paste the private code from Home into the browser, and sign in with a sample account. If Slack doesn’t open automatically, choose **Back to Slack**. Check the account details above the lunches in **Home**.
+
+The connection applies to all devices signed in to the same Slack account and survives a restart. Use **Home → Settings** to switch accounts or disconnect.
 
 Stop the tunnel before stopping fuelr. If the public address changes, update `FUELR_PUBLIC_URL` and restart fuelr. Update the request URLs under **Event Subscriptions** and **Interactivity & Shortcuts**, then verify the event URL again. The app and credentials can be reused.

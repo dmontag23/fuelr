@@ -7,7 +7,7 @@ export const cancelSignInAction = "cancel_sign_in";
 
 const retryMessages = {
 	cancelled: "Sign-in cancelled. No account was connected.",
-	expired: "Your sign-in expired.",
+	expired: "The previous code expired.",
 	"save-failed": "Couldn’t save your Feedr connection.",
 	"already-linked":
 		"This Feedr account is already connected to fuelr. Disconnect it in the original Slack account first. If you can’t access that account, contact your workspace administrator.",
@@ -17,44 +17,69 @@ const retryMessages = {
 export function signInView(
 	prompt: SignInPrompt,
 	publicOrigin: string,
+	isSwitchingFeedrAccounts: boolean,
 ): HomeView {
-	let heading = "Connect Feedr";
-	let instructions = "Saving your Feedr connection…";
+	let heading = isSwitchingFeedrAccounts
+		? "Switch Feedr accounts"
+		: "Connect Feedr";
+	let instructions = isSwitchingFeedrAccounts
+		? "Switching Feedr accounts…"
+		: "Saving your Feedr connection…";
 	let context = "Sample data";
-	let button: Button | undefined;
+	const buttons: Button[] = [];
 
 	if (prompt.status === "awaiting-code") {
 		const { retryReason } = prompt;
-		const introduction = retryReason
-			? retryMessages[retryReason]
-			: "Plan office lunches on Feedr. You’ll review each order before it’s placed.";
-		if (!retryReason) heading = "🍱 Welcome to fuelr";
-		const codeExplanation = retryReason
-			? "When you try again, your browser will ask for this new code to confirm your Slack account."
-			: "When you connect Feedr, your browser will ask for a code to confirm this Slack account is yours.";
-		instructions = `${introduction}\n\n${codeExplanation}`;
+		if (isSwitchingFeedrAccounts) {
+			instructions = [
+				retryReason && retryMessages[retryReason],
+				"When you complete the switch, fuelr will disconnect the Feedr account you’re leaving and turn off its daily meal drafts and notifications.",
+				"Enter this code in your browser to confirm it’s you, then choose another Feedr account.",
+			]
+				.filter(Boolean)
+				.join("\n\n");
+		} else if (retryReason) {
+			instructions = `${retryMessages[retryReason]}\n\nWhen you try again, your browser will ask for this new code to confirm your Slack account.`;
+		} else {
+			heading = "🍱 Welcome to fuelr";
+			instructions =
+				"Plan office lunches on Feedr. You’ll review each order before it’s placed.\n\nWhen you connect Feedr, your browser will ask for a code to confirm this Slack account is yours.";
+		}
 		context += ` · Code expires at ${formatSlackTime(new Date(prompt.expiresAt))}`;
-		button = {
+		const buttonLabel = isSwitchingFeedrAccounts
+			? "Switch in browser"
+			: "Connect Feedr";
+		buttons.push({
 			type: "button",
 			action_id: connectFeedrAction,
 			text: {
 				type: "plain_text",
-				text: retryReason ? "Try again" : "Connect Feedr",
+				text: retryReason ? "Try again" : buttonLabel,
 			},
 			style: "primary",
 			url: `${publicOrigin}/connect/${prompt.linkToken}`,
 			value: prompt.linkToken,
-		};
+		});
 	} else if (prompt.status === "awaiting-feedr") {
-		instructions =
-			"Finish signing in to Feedr in your browser. If you closed the tab, cancel and try again.";
-		context += ` · Sign-in expires at ${formatSlackTime(new Date(prompt.expiresAt))}`;
-		button = {
+		instructions = isSwitchingFeedrAccounts
+			? "Choose another Feedr account in your browser."
+			: "Finish signing in to Feedr in your browser.";
+		instructions += " If you closed the tab, cancel and try again.";
+		context += ` · Finish by ${formatSlackTime(new Date(prompt.expiresAt))}`;
+	}
+	if (
+		prompt.status !== "saving-feedr-connection" &&
+		(isSwitchingFeedrAccounts || prompt.status === "awaiting-feedr")
+	) {
+		buttons.push({
 			type: "button",
 			action_id: cancelSignInAction,
-			text: { type: "plain_text", text: "Cancel" },
+			text: {
+				type: "plain_text",
+				text: isSwitchingFeedrAccounts ? "Cancel switch" : "Cancel",
+			},
 			value: prompt.linkToken,
-		};
+		});
 	}
 
 	const view: HomeView = {
@@ -81,7 +106,7 @@ export function signInView(
 			],
 		} satisfies RichTextBlock);
 	}
-	if (button) view.blocks.push({ type: "actions", elements: [button] });
+	if (buttons.length) view.blocks.push({ type: "actions", elements: buttons });
 	view.blocks.push({
 		type: "context",
 		elements: [{ type: "mrkdwn", text: context }],

@@ -165,7 +165,7 @@ export function orderReviewView(
 		close: { type: "plain_text", text: "Close" },
 		blocks:
 			day?.status === "draft"
-				? reviewBlocks(day, plan.office, mode)
+				? reviewBlocks(day, plan.account.office, mode)
 				: [draftUnavailable],
 	};
 }

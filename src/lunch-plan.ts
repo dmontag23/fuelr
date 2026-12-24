@@ -44,7 +44,11 @@ export type LunchDay =
 	| { date: Temporal.PlainDate; status: "waiting-for-menu" };
 
 export interface LunchPlan {
-	office: string;
+	account: {
+		name: string;
+		company: string;
+		office: string;
+	};
 	days: readonly LunchDay[];
 }
 
