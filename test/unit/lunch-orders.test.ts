@@ -39,6 +39,7 @@ async function checkFeedrOrders(
 	assert(typeof result === "object");
 	return {
 		calendar: result.verifiedUser.lunchCalendar,
+		profile: result.verifiedUser.profile,
 		orders: result.verifiedUser.lunchOrders,
 		requests: requests.slice(1),
 	};
@@ -81,8 +82,20 @@ test("fuelr checks every page of orders and counts each group’s price once, in
 		],
 	);
 	assert.deepEqual(items[0]?.options, [
-		{ id: 301, name: "Rice", quantity: 1 },
-		{ id: 302, name: "Extra chicken", quantity: 1 },
+		{
+			id: 301,
+			name: "Rice",
+			quantity: 1,
+			allergens: ["sesame"],
+			dietaries: [],
+		},
+		{
+			id: 302,
+			name: "Extra chicken",
+			quantity: 1,
+			allergens: [],
+			dietaries: [],
+		},
 	]);
 	assert.equal(orderTotalPence(items), 1700);
 });
@@ -221,7 +234,7 @@ test("fuelr ignores stock and ordering availability for a different vendor or de
 			vendorMenus: [soldOutVendor],
 		},
 	];
-	const { calendar, orders } = await checkFeedrOrders(
+	const { calendar, orders, profile } = await checkFeedrOrders(
 		testContext,
 		feedrAccountResponse({
 			...alexFeedrUser,
@@ -237,6 +250,7 @@ test("fuelr ignores stock and ordering availability for a different vendor or de
 		orders,
 		new Map(),
 		"2026-12-21",
+		profile,
 	);
 	const [day] = days;
 	assert(day?.status === "ordered");
@@ -283,8 +297,86 @@ test("when Feedr confirms an order but reports an error reading the price, fuelr
 	assert.equal(orderTotalPence(items), undefined);
 });
 
+test("if Feedr omits dietary labels for Rice, View order still warns about sesame and checks the rest of the order", async (testContext) => {
+	const me = {
+		...alexFeedrUser,
+		allergens: { ...alexFeedrUser.allergens, sesame: true },
+		dietaryPreferences: { ...alexFeedrUser.dietaryPreferences, halal: true },
+		ccOrders: wednesdayOrders(orderedChickenBowl, orderedWater),
+	} satisfies FeedrAccountData;
+	const { orders, profile } = await checkFeedrOrders(
+		testContext,
+		Response.json({
+			data: { me },
+			errors: [
+				{
+					path: [
+						"me",
+						"ccOrders",
+						"orders",
+						0,
+						"items",
+						0,
+						"options",
+						"items",
+						0,
+						"liveMenuItem",
+						"dietaries",
+					],
+				},
+			],
+		}),
+	);
+	const { days } = reconcileLunchOrders(
+		undefined,
+		orders,
+		new Map(),
+		"2026-12-21",
+		profile,
+	);
+	const [day] = days;
+	assert(day?.status === "ordered");
+	const dialog = JSON.stringify(lunchOrderView(day, "London office"));
+	assert.match(dialog, /lists sesame in the Rice/);
+	assert.match(dialog, /couldn’t check Rice against your dietary preferences/);
+	assert.match(dialog, /hasn’t labelled Chicken bowl as Halal/);
+	assert.match(dialog, /hasn’t labelled Extra chicken as Halal/);
+	assert.doesNotMatch(dialog, /hasn’t labelled Water|couldn’t check Water/);
+	assert.match(dialog, /£16 total/);
+});
+
+test("View order warns when the vendor gives no allergen information for the selected Rice", async (testContext) => {
+	const bowl = structuredClone(orderedChickenBowl);
+	const [rice] = bowl.options.items;
+	assert(rice);
+	rice.liveMenuItem.allergens = [];
+	const { orders, profile } = await checkFeedrOrders(
+		testContext,
+		feedrAccountResponse({
+			...alexFeedrUser,
+			allergens: { ...alexFeedrUser.allergens, milk: true },
+			ccOrders: wednesdayOrders(bowl),
+		}),
+	);
+	const [day] = reconcileLunchOrders(
+		[],
+		orders,
+		new Map(),
+		"2026-12-21",
+		profile,
+	).days;
+	assert(day?.status === "ordered");
+	assert.deepEqual(day.foodWarnings, [
+		{ foodName: "Rice", conflict: { reason: "unknown-allergens" } },
+	]);
+	assert.match(
+		JSON.stringify(lunchOrderView(day, "London office")),
+		/couldn’t check Rice against your allergies/,
+	);
+});
+
 test("View order keeps two separately purchased Waters distinct and leaves a missing price, vendor, or delivery time unknown", async (testContext) => {
-	const { orders } = await checkFeedrOrders(
+	const { orders, profile } = await checkFeedrOrders(
 		testContext,
 		feedrAccountResponse({
 			...alexFeedrUser,
@@ -297,7 +389,13 @@ test("View order keeps two separately purchased Waters distinct and leaves a mis
 			}),
 		}),
 	);
-	const { days } = reconcileLunchOrders([], orders, new Map(), "2026-12-21");
+	const { days } = reconcileLunchOrders(
+		[],
+		orders,
+		new Map(),
+		"2026-12-21",
+		profile,
+	);
 	const [day] = days;
 	assert(day?.status === "ordered");
 	assert.deepEqual(
@@ -315,7 +413,7 @@ test("View order keeps two separately purchased Waters distinct and leaves a mis
 });
 
 test("if Feedr omits the office for Wednesday’s order, fuelr leaves that order unverified and still shows Thursday’s lunch", async (testContext) => {
-	const { orders } = await checkFeedrOrders(
+	const { orders, profile } = await checkFeedrOrders(
 		testContext,
 		feedrAccountResponse({
 			...alexFeedrUser,
@@ -331,6 +429,7 @@ test("if Feedr omits the office for Wednesday’s order, fuelr leaves that order
 		orders,
 		new Map(),
 		"2026-12-21",
+		profile,
 	);
 	const [wednesday, nextDay] = days;
 	assert(wednesday?.status === "order-unknown");

@@ -102,9 +102,14 @@ export const homeHelp = {
 } satisfies ModalView;
 
 function planHeading(days: readonly LunchDay[]) {
-	const drafts = days.filter((day) => day.status === "draft").length;
-	if (drafts)
-		return `🍱 Lunch plan · ${drafts} day${drafts > 1 ? "s" : ""} to review`;
+	const daysToReview = days.filter(
+		(day) =>
+			day.status === "draft" ||
+			((day.status === "ordered" || day.status === "order-unknown") &&
+				day.foodWarnings.length > 0),
+	).length;
+	if (daysToReview)
+		return `🍱 Lunch plan · ${daysToReview} day${daysToReview > 1 ? "s" : ""} to review`;
 	if (days.length && days.every((day) => day.status === "ordered")) {
 		return "🎉 Lunch plan · All ordered";
 	}

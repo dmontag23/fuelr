@@ -28,6 +28,8 @@ Before asking for review, reread the whole change, including new files. What wou
 
 Consult `CLAUDE.md` for local workflow and engineering conventions when present. Use the [implementation plan](docs/implementation-plan.md) for the PR sequence and verification steps. Keep each PR focused on one outcome a reviewer can verify independently.
 
+When handing off a change, include a short live check the maintainer can run on Feedr whenever possible. Give the steps, the expected result, and any changes the check will make to the account or orders.
+
 Use the Oxford comma in replies, documentation, and other user-facing text.
 
 Describe a generic user in the third person. Write “the user sees” when describing an outcome. Use “you” when speaking directly to the reader, including in fuelr’s messages. Avoid “I” and “we” in fuelr’s own voice.

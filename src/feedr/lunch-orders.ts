@@ -4,6 +4,7 @@ import type {
 	OrderCheckProblem,
 	OrderedItem,
 } from "#src/lunch/orders.ts";
+import { vendorFoodLabels } from "./food-labels.ts";
 import {
 	feedrDateTime,
 	type feedrLunchCalendar,
@@ -31,7 +32,7 @@ const orderedItem = z.object({
 		.catch(undefined),
 	liveMenuItem: z
 		.object({
-			coreLiveItem: z.object({ _id: requiredText }).nullish(),
+			coreLiveItem: vendorFoodLabels.extend({ _id: requiredText }).nullish(),
 		})
 		.nullish()
 		.catch(undefined),
@@ -41,6 +42,7 @@ const orderedItem = z.object({
 				id: feedrItemId,
 				name: requiredText,
 				qty: z.int().positive(),
+				liveMenuItem: vendorFoodLabels.nullish().catch(undefined),
 			}),
 		),
 	}),
@@ -150,16 +152,20 @@ export function readLunchOrders(
 			const delivery = orderedDelivery(item.ccSupplierOrder, date, timeZone);
 			if (delivery && isSoldOutForDelivery(item, menuByDate.get(dateKey)))
 				soldOutOrderItemIds.add(item.id);
+			const orderedFood = item.liveMenuItem?.coreLiveItem;
 			items.push({
 				feedrOrderItemId: item.id,
-				menuItemId: item.liveMenuItem?.coreLiveItem?._id,
+				menuItemId: orderedFood?._id,
+				allergens: orderedFood?.allergens,
+				dietaries: orderedFood?.dietaries,
 				name: item.name,
 				quantity: item.qty,
 				costPence: poundsToPence(item.price),
-				options: item.options.items.map(({ id, name, qty }) => ({
+				options: item.options.items.map(({ id, name, qty, liveMenuItem }) => ({
 					id,
 					name,
 					quantity: qty,
+					...liveMenuItem,
 				})),
 				vendor: item.vendor
 					? { id: item.vendor.id, name: item.vendor.companyName }

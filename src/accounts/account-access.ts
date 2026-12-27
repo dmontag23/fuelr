@@ -3,10 +3,12 @@ import { type Kysely, type Selectable, sql, type Updateable } from "kysely";
 import { DatabaseError } from "pg";
 import type { Database } from "#src/database/postgres.ts";
 import { readConnectedMenu } from "#src/feedr/lunch-menu.ts";
+import { readConnectedProfile } from "#src/feedr/profile.ts";
 import type { LunchAvailability } from "#src/lunch/availability.ts";
 import type { MenuRequest } from "#src/lunch/menu.ts";
 import type { LunchOrderHistory } from "#src/lunch/orders.ts";
 import type { LunchPlan } from "#src/lunch/plan.ts";
+import type { FeedrProfile } from "#src/lunch/restrictions.ts";
 import {
 	decryptFeedrSession,
 	encryptFeedrSession,
@@ -34,6 +36,7 @@ export type VerifiedFeedrUser = LunchPlan["account"] & {
 	timeZone: string;
 	lunchCalendar: readonly LunchAvailability[] | undefined;
 	lunchOrders: LunchOrderHistory | undefined;
+	profile: FeedrProfile;
 };
 
 export interface ConnectedAccount extends VerifiedFeedrAccount {
@@ -352,5 +355,16 @@ export function createAccountAccess(
 		);
 	}
 
-	return { connect, disconnect, currentLink, getMemberPlan, getMemberMenu };
+	function getMemberProfile(member: SlackMember, expectedLinkId: string) {
+		return readMemberLunchData(member, expectedLinkId, readConnectedProfile);
+	}
+
+	return {
+		connect,
+		disconnect,
+		currentLink,
+		getMemberPlan,
+		getMemberMenu,
+		getMemberProfile,
+	};
 }

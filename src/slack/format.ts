@@ -1,4 +1,9 @@
-import type { ContextBlock, RichTextBlock, RichTextText } from "@slack/types";
+import type {
+	ContextBlock,
+	RichTextBlock,
+	RichTextText,
+	SectionBlock,
+} from "@slack/types";
 
 export const optionList = new Intl.ListFormat("en");
 
@@ -13,6 +18,14 @@ export function formatItemDescription(
 
 export function planContext(text: string): ContextBlock {
 	return { type: "context", elements: [{ type: "plain_text", text }] };
+}
+
+export function plainTextSections(text: string): SectionBlock[] {
+	// Long ingredient lists and warnings for several foods can exceed Slack’s limit.
+	return (text.match(/[\s\S]{1,3000}/gu) ?? []).map((part) => ({
+		type: "section",
+		text: { type: "plain_text", text: part },
+	}));
 }
 
 export function boldText(text: string): RichTextText {

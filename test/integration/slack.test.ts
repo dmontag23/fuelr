@@ -1626,6 +1626,158 @@ test("Home checks Feedr at sign-in and on Refresh, and View details checks the s
 	assert.equal(server.feedrRequests.length, 4);
 });
 
+test("Settings shows the latest allergies and dietary preferences even when Feedr can’t load the lunch plan", async (testContext) => {
+	const readLog = captureErrorLog(testContext);
+	const server = await startTestServer(testContext, {
+		feedrResponses: [
+			cognitoTokenResponse(),
+			feedrAccountResponse({
+				...alexFeedrUser,
+				upcomingCcMenus: undefined,
+				ccOrders: undefined,
+			}),
+			feedrAccountResponse({
+				...alexFeedrUser,
+				allergens: { ...alexFeedrUser.allergens, nuts: true, peanuts: true },
+				dietaryPreferences: {
+					...alexFeedrUser.dietaryPreferences,
+					halal: true,
+					noRefinedSugar: true,
+				},
+			}),
+			feedrAccountResponse(),
+			feedrAccountResponse({
+				...samFeedrUser,
+				allergens: { ...samFeedrUser.allergens, milk: true },
+			}),
+		],
+	});
+	const home = await server.connectMember("U1");
+	assert.match(JSON.stringify(home), /Couldn’t load your lunch plan/);
+	const settings = await server.nextHome(
+		"U1",
+		homeButtonClick(home, "Settings"),
+	);
+	async function openProfile() {
+		const nextCall = server.slackApiCalls.length;
+		assert.equal(
+			(
+				await server.postSignedRequest(
+					homeButtonClick(settings, "Feedr profile"),
+				)
+			).status,
+			200,
+		);
+		await testContext.waitFor(() => assert(server.slackApiCalls[nextCall + 1]));
+		assert.equal(server.slackApiCalls[nextCall]?.method, "views.open");
+		const response = server.slackApiCalls[nextCall + 1];
+		assert(
+			response?.method === "views.update" &&
+				response.args.view.type === "modal",
+		);
+		assert.equal(response.args.view.submit, undefined);
+		assert.equal(response.args.view.private_metadata, undefined);
+		return JSON.stringify(response.args.view);
+	}
+	assert.match(
+		await openProfile(),
+		/Allergies.*Tree nuts and Peanuts.*Dietary preferences.*Halal and No added refined sugar/,
+	);
+	assert.match(
+		await openProfile(),
+		/Allergies.*None.*Dietary preferences.*None/,
+	);
+	const anotherAccount = await openProfile();
+	assert.match(anotherAccount, /Couldn’t load your Feedr profile/);
+	assert.doesNotMatch(anotherAccount, /Milk|Peanuts/);
+	assert.doesNotMatch(readLog(), /Peanuts|Tree nuts|Milk|Halal|Sam Patel/);
+	assert.equal(server.feedrRequests.length, 5);
+	for (const request of server.feedrRequests.slice(2)) {
+		const requestBody = await request.text();
+		assert.match(
+			requestBody,
+			/"query":"query .*allergens.*dietaryPreferences.*noRefinedSugar: refinedSugar/,
+		);
+		assert.doesNotMatch(requestBody, /ccMenu|CcMenus|ccOrders|mutation/);
+	}
+});
+
+test("after the deadline, Home flags the ordered Rice until the user removes the Sesame allergy or changes the order on Feedr", async (testContext) => {
+	testContext.mock.timers.enable({
+		apis: ["Date"],
+		now: new Date("2026-12-23T10:05:00Z"),
+	});
+	const originalOrder = {
+		...alexFeedrUser,
+		upcomingCcMenus: [wednesdayMenu],
+		ccOrders: wednesdayOrders(orderedChickenBowl),
+	} satisfies FeedrAccountData;
+	const sesameAllergy = {
+		...originalOrder,
+		allergens: { ...alexFeedrUser.allergens, sesame: true },
+	} satisfies FeedrAccountData;
+	const server = await startTestServer(testContext, {
+		feedrResponses: [
+			cognitoTokenResponse(),
+			feedrAccountResponse(originalOrder),
+			feedrAccountResponse({
+				...sesameAllergy,
+				allergens: { ...sesameAllergy.allergens, milk: true },
+			}),
+			feedrAccountResponse(sesameAllergy),
+			feedrAccountResponse({ ...sesameAllergy, ccOrders: undefined }),
+			feedrAccountResponse(originalOrder),
+			feedrAccountResponse(sesameAllergy),
+			feedrAccountResponse({
+				...sesameAllergy,
+				ccOrders: wednesdayOrders(orderedWater),
+			}),
+		],
+	});
+	const home = await server.connectMember("U1");
+	assert.match(JSON.stringify(home), /All ordered/);
+	const warning = await server.nextHome("U1", homeButtonClick(home, "Refresh"));
+	assert.match(
+		JSON.stringify(warning),
+		/1 day to review.*Ordered on Feedr.*⚠️ Check your order/,
+	);
+	assert.doesNotMatch(JSON.stringify(warning), /sesame|milk|All ordered/i);
+	const { dialog, home: afterReview } = await server.openLunchDialog(
+		warning,
+		"View order",
+	);
+	assert.match(
+		JSON.stringify(dialog),
+		/The vendor lists sesame in the Rice you ordered for Wednesday.*hasn’t changed your order.*£15 total/,
+	);
+	assert.match(JSON.stringify(afterReview), /⚠️ Check your order/);
+	await using database = await openDatabase(server.databaseUrl);
+	const savedOrder = await database
+		.selectFrom("lunch")
+		.select("last_verified_feedr_order")
+		.executeTakeFirstOrThrow();
+	assert.doesNotMatch(
+		JSON.stringify(savedOrder),
+		/profile|foodWarnings|allergies|dietaryPreferences/i,
+	);
+	await server.restartServer();
+	const lastKnown = await server.openLunchDialog(afterReview, "View order");
+	assert.match(
+		JSON.stringify(lastKnown.dialog),
+		/last known order.*lists sesame in the Rice.*Last checked/,
+	);
+	assert.doesNotMatch(JSON.stringify(await server.openHome("U1")), /⚠️/);
+	assert.match(
+		JSON.stringify(await server.openHome("U1")),
+		/⚠️ Check your order/,
+	);
+	const changedOrder = await server.openHome("U1");
+	assert.match(JSON.stringify(changedOrder), /Water/);
+	assert.doesNotMatch(JSON.stringify(changedOrder), /⚠️/);
+	for (const request of server.feedrRequests.slice(1))
+		assert.match(await request.text(), /"query":"query /);
+});
+
 test("a Slack member can compare both vendors’ £1 Waters and the bowl’s options without changing the order or rereading the menu", async (testContext) => {
 	testContext.mock.timers.enable({ apis: ["Date"], now: planLoadedAt });
 	const user = {

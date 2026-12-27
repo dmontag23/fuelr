@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { type TestContext, test } from "node:test";
 import type { FeedrSession } from "#src/feedr/authentication.ts";
 import { readConnectedMenu } from "#src/feedr/lunch-menu.ts";
+import { foodConflicts, menuItemConflicts } from "#src/lunch/restrictions.ts";
 import { fullMenuView, menuItemView } from "#src/slack/lunch-menu.ts";
 import {
 	alexFeedrUser,
@@ -40,6 +41,226 @@ function loadMenu(testContext: TestContext, ...pages: Response[]) {
 	);
 	return { requests, result };
 }
+
+test("a Sesame allergy excludes Rice, and a Milk allergy excludes Cheese, but the bowl still fits with Greens", async (testContext) => {
+	const me = feedrMenuData(menuDelivery);
+	me.allergens = { ...alexFeedrUser.allergens, sesame: true, milk: true };
+	const { requests, result } = loadMenu(
+		testContext,
+		Response.json({ data: { me } }),
+	);
+	const menu = await result;
+	assert(menu !== "session-expired");
+	assert.equal(requests.length, 1);
+	const bowl = menu.vendors[0]?.items.main[0];
+	assert(bowl);
+	assert.deepEqual(menuItemConflicts(bowl, menu.profile), []);
+	assert.doesNotMatch(JSON.stringify(fullMenuView(menu)), /Excluded/);
+	const details = JSON.stringify(
+		menuItemView(menu, {
+			vendorIndex: 0,
+			category: "main",
+			itemIndex: 0,
+			page: 0,
+		}),
+	);
+	assert.match(
+		details,
+		/Rice.*Excluded from drafts · Contains sesame.*Greens.*Extra chicken.*Cheese.*Excluded from drafts · Contains milk/,
+	);
+	assert.equal(details.match(/Excluded/g)?.length, 2);
+});
+
+test("when none of the 13 mains are labelled Kosher, Full menu explains the exclusion once on each page", async (testContext) => {
+	const [bowl, salad] = exampleKitchen.main.items;
+	assert(bowl && salad);
+	const mains = Array.from({ length: 13 }, (_, index) => ({
+		...(index % 2 === 0 ? bowl : salad),
+		id: String(index),
+	}));
+	const me = feedrMenuData({
+		...menuDelivery,
+		vendorMenus: [{ ...exampleKitchen, main: categoryPage(mains) }],
+	});
+	me.dietaryPreferences = { ...alexFeedrUser.dietaryPreferences, kosher: true };
+	const menu = await loadMenu(testContext, Response.json({ data: { me } }))
+		.result;
+	assert(menu !== "session-expired");
+	for (const page of [0, 1]) {
+		const view = fullMenuView(menu, { vendorIndex: 0, category: "main", page });
+		const notice = view.blocks.find((block) => block.type === "alert");
+		assert.partialDeepStrictEqual(notice, {
+			level: "info",
+			text: {
+				text: "All 13 mains excluded from draft orders\nNot labelled Kosher",
+			},
+		});
+		const text = JSON.stringify(view);
+		assert.match(text, /of 13 · All excluded from drafts/);
+		assert.equal(text.match(/Not labelled Kosher/g)?.length, 1);
+		assert.match(text, /Chicken bowl · £13.*Lentil salad · £11 · Sold out/);
+		assert.doesNotMatch(text, /No suitable choice for Base/);
+	}
+});
+
+test("when a main on page two fits the profile, Full menu explains each exclusion on page one", async (testContext) => {
+	const [bowl, salad] = exampleKitchen.main.items;
+	assert(bowl && salad);
+	const mains = Array.from({ length: 10 }, (_, index) => ({
+		...bowl,
+		id: String(index),
+	}));
+	const me = feedrMenuData({
+		...menuDelivery,
+		vendorMenus: [
+			{
+				...exampleKitchen,
+				main: categoryPage([...mains, { ...salad, quantityRemaining: 1 }]),
+			},
+		],
+	});
+	me.dietaryPreferences = { ...alexFeedrUser.dietaryPreferences, halal: true };
+	const menu = await loadMenu(testContext, Response.json({ data: { me } }))
+		.result;
+	assert(menu !== "session-expired");
+	const firstPage = fullMenuView(menu);
+	assert(!firstPage.blocks.some((block) => block.type === "alert"));
+	const firstDish = firstPage.blocks.find((block) => block.type === "section");
+	assert.partialDeepStrictEqual(firstDish, {
+		text: {
+			text: "Chicken bowl · £13\n🚫 Excluded from drafts · Not labelled Halal",
+		},
+	});
+	const secondPage = fullMenuView(menu, {
+		vendorIndex: 0,
+		category: "main",
+		page: 1,
+	});
+	assert.match(JSON.stringify(secondPage), /Lentil salad · £11/);
+	assert.doesNotMatch(JSON.stringify(secondPage), /excluded/i);
+});
+
+test("when every main is excluded, Full menu distinguishes a declared allergen from missing information", async (testContext) => {
+	const vendor = structuredClone(exampleKitchen);
+	const salad = vendor.main.items[1];
+	assert(salad);
+	salad.liveMenuItem.allergens = [];
+	const me = feedrMenuData({ ...menuDelivery, vendorMenus: [vendor] });
+	me.allergens = { ...alexFeedrUser.allergens, soybeans: true };
+	const menu = await loadMenu(testContext, Response.json({ data: { me } }))
+		.result;
+	assert(menu !== "session-expired");
+	const view = fullMenuView(menu);
+	const dishes = view.blocks.flatMap((block) =>
+		block.type === "section" && "text" in block ? [block.text?.text] : [],
+	);
+	assert.deepEqual(dishes, [
+		"Chicken bowl · £13\n🚫 Excluded from drafts · Contains soybeans",
+		"Lentil salad · £11 · Sold out\n🚫 Excluded from drafts · Allergen information missing",
+	]);
+});
+
+test("if Rice contains sesame and Greens has no allergen information, Full menu explains why neither base qualifies", async (testContext) => {
+	const me = structuredClone(feedrMenuData(menuDelivery));
+	me.allergens = { ...alexFeedrUser.allergens, sesame: true };
+	const greens =
+		me.ccMenu.mealServiceData.timeslots?.[0]?.vendorMenus[0]?.main.items[0]
+			?.liveMenuItem.options?.[0]?.items[1]?.item;
+	assert(greens?.name === "Greens");
+	greens.allergens = [];
+	const menu = await loadMenu(testContext, Response.json({ data: { me } }))
+		.result;
+	assert(menu !== "session-expired");
+	assert.match(
+		JSON.stringify(fullMenuView(menu)),
+		/Chicken bowl · £13\\n🚫 Excluded from drafts · No suitable choice for Base/,
+	);
+	assert.match(
+		JSON.stringify(
+			menuItemView(menu, {
+				vendorIndex: 0,
+				category: "main",
+				page: 0,
+				itemIndex: 0,
+			}),
+		),
+		/No suitable choice for Base.*Rice.*Contains sesame.*Greens.*Excluded from drafts · Allergen information missing/,
+	);
+});
+
+test("Water at Park Deli meets the Halal and Vegetarian preferences but lacks a Kosher label", async (testContext) => {
+	const me = feedrMenuData(menuDelivery);
+	me.dietaryPreferences = {
+		...alexFeedrUser.dietaryPreferences,
+		halal: true,
+		vegetarian: true,
+	};
+	const menu = await loadMenu(testContext, Response.json({ data: { me } }))
+		.result;
+	assert(menu !== "session-expired");
+	const deli = menu.vendors[1];
+	assert(deli);
+	const eligibleFoods = [...deli.items.main, ...deli.items.drink].filter(
+		(item) => menuItemConflicts(item, menu.profile).length === 0,
+	);
+	assert.deepEqual(
+		eligibleFoods.map((item) => item.name),
+		["Water"],
+	);
+	const [water] = eligibleFoods;
+	assert(water);
+	assert.deepEqual(
+		foodConflicts(water, {
+			...menu.profile,
+			dietaryPreferences: ["halal", "kosher"],
+		}),
+		[{ reason: "diet", missingLabels: ["kosher"] }],
+	);
+});
+
+test("when the vendor requires two extras, one suitable extra isn’t enough to order the bowl", async (testContext) => {
+	const vendor = structuredClone(exampleKitchen);
+	const extras = vendor.main.items[0]?.liveMenuItem.options?.[1];
+	assert(extras?.name === "Extras");
+	extras.minQty = 2;
+	const me = feedrMenuData({ ...menuDelivery, vendorMenus: [vendor] });
+	me.allergens = { ...alexFeedrUser.allergens, milk: true };
+	const menu = await loadMenu(testContext, Response.json({ data: { me } }))
+		.result;
+	assert(menu !== "session-expired");
+	const details = menuItemView(menu, {
+		vendorIndex: 0,
+		category: "main",
+		itemIndex: 0,
+		page: 0,
+	});
+	assert.match(
+		JSON.stringify(details),
+		/Excluded from drafts · Extras · 2 required, only 1 suitable.*Cheese.*Contains milk/,
+	);
+});
+
+test("when Feedr can’t confirm a dietary preference, Full menu still flags allergens and warns that the profile check is incomplete", async (testContext) => {
+	const me = feedrMenuData(menuDelivery);
+	me.allergens = { ...alexFeedrUser.allergens, soybeans: true };
+	const menu = await loadMenu(
+		testContext,
+		Response.json({
+			data: { me },
+			errors: [{ path: ["me", "dietaryPreferences", "halal"] }],
+		}),
+	).result;
+	assert(menu !== "session-expired");
+	assert.match(
+		JSON.stringify(fullMenuView(menu)),
+		/couldn’t check all your Feedr settings.*Chicken bowl · £13\\n🚫 Excluded from drafts · Contains soybeans/,
+	);
+	const salad = menu.vendors[0]?.items.main[1];
+	assert(salad);
+	assert.deepEqual(menuItemConflicts(salad, menu.profile), [
+		{ reason: "incomplete-profile" },
+	]);
+});
 
 test("Full menu keeps the vendor, category, and item order from Feedr, including sold-out food and the same Water in two deliveries", async (testContext) => {
 	const { requests, result } = loadMenu(

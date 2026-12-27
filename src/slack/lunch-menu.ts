@@ -1,5 +1,6 @@
 import type {
 	ActionsBlock,
+	AlertBlock,
 	Button,
 	HeaderBlock,
 	LayoutBlock,
@@ -18,10 +19,21 @@ import {
 	type VendorMenu,
 } from "#src/lunch/menu.ts";
 import {
+	type FeedrProfile,
+	foodConflicts,
+	menuItemConflicts,
+} from "#src/lunch/restrictions.ts";
+import {
+	foodLabelName,
+	menuExclusion,
+	menuItemExclusionReason,
+} from "./food-labels.ts";
+import {
 	boldText,
 	formatDeliveryDate,
 	formatDeliveryWindow,
 	formatPrice,
+	plainTextSections,
 	planContext,
 	richTextBlock,
 } from "./format.ts";
@@ -41,6 +53,8 @@ const categoryLabels = {
 	drink: "Drinks",
 } satisfies Record<MenuCategory, string>;
 const itemsPerPage = 10;
+const profileNotice =
+	"fuelr couldn’t check all your Feedr settings. Reopen Full menu to try again.";
 
 function menuButton(
 	actionId: string,
@@ -191,6 +205,24 @@ const stockLabel = {
 	unknown: "Stock unknown",
 } satisfies Record<MenuItem["stock"], string>;
 
+function categoryExclusionNotice(
+	category: MenuCategory,
+	exclusionReasons: readonly (string | undefined)[],
+): AlertBlock | undefined {
+	const [sharedReason] = exclusionReasons;
+	if (
+		!sharedReason ||
+		exclusionReasons.length < 2 ||
+		!exclusionReasons.every((reason) => reason === sharedReason)
+	)
+		return;
+	const categoryName = categoryLabels[category].toLowerCase();
+	const text = `All ${exclusionReasons.length} ${categoryName} excluded from draft orders\n${sharedReason}`;
+	// Slack limits alerts to 200 characters. Keep longer explanations on the dishes.
+	if (text.length <= 200)
+		return { type: "alert", level: "info", text: { type: "plain_text", text } };
+}
+
 export function fullMenuView(
 	menu: LunchMenu,
 	selection: MenuLocation = { vendorIndex: 0, category: "main", page: 0 },
@@ -241,13 +273,27 @@ export function fullMenuView(
 		return menuMessage(
 			"This page is no longer available. Go back and open Full menu again.",
 		);
-	view.blocks.push({ type: "divider" });
+	if (!menu.profile.allergies || !menu.profile.dietaryPreferences)
+		view.blocks.push(planContext(profileNotice));
+	const exclusionReasons = items.map((item) =>
+		menuItemExclusionReason(menuItemConflicts(item, menu.profile)),
+	);
+	const sharedExclusion = categoryExclusionNotice(category, exclusionReasons);
+	view.blocks.push(sharedExclusion ?? { type: "divider" });
 	for (const [index, item] of items.slice(start, end).entries()) {
 		const summary = [item.name, itemPrice(item)];
 		if (item.stock !== "in-stock") summary.push(stockLabel[item.stock]);
+		const exclusion = exclusionReasons[start + index];
+		const itemSummary = summary.join(" · ");
 		view.blocks.push({
 			type: "section",
-			text: { type: "plain_text", text: summary.join(" · ") },
+			text: {
+				type: "plain_text",
+				text:
+					exclusion && !sharedExclusion
+						? `${itemSummary}\n🚫 Excluded from drafts · ${exclusion}`
+						: itemSummary,
+			},
 			accessory: {
 				...menuButton("menu_item", "Details", {
 					...location,
@@ -274,39 +320,27 @@ export function fullMenuView(
 		);
 	if (pageButtons.length) {
 		const range = start + 1 === end ? String(end) : `${start + 1}–${end}`;
+		const pageLabel = `${categoryLabels[category]} · ${range} of ${items.length}`;
 		view.blocks.push(
 			{ type: "divider" },
-			planContext(`${categoryLabels[category]} · ${range} of ${items.length}`),
+			planContext(
+				sharedExclusion ? `${pageLabel} · All excluded from drafts` : pageLabel,
+			),
 			{ type: "actions", elements: pageButtons },
 		);
 	}
 	return view;
 }
 
-const labelNames = new Map([
-	["cereals", "Cereals containing gluten"],
-	["nuts", "Tree nuts"],
-	["sulphur", "Sulphites"],
-	["noRefinedSugar", "No added refined sugar"],
-]);
-function labelName(code: string) {
-	return (
-		labelNames.get(code) ??
-		code.charAt(0).toUpperCase() +
-			code.slice(1).replaceAll(/[A-Z]/g, (letter) => ` ${letter.toLowerCase()}`)
-	);
-}
-
 function foodLabels({ allergens, dietaries }: MenuChoice) {
-	const declaredAllergens = allergens?.filter((label) => label !== "none");
-	const allergenList = declaredAllergens?.length
-		? declaredAllergens.map(labelName).join(", ")
-		: allergens?.includes("none")
+	const allergenList = allergens?.length
+		? allergens.map(foodLabelName).join(", ")
+		: allergens
 			? "None declared"
 			: "Unknown";
 	const labels = [`Allergens · ${allergenList}`];
 	if (dietaries?.length)
-		labels.push(`Dietary labels · ${dietaries.map(labelName).join(", ")}`);
+		labels.push(`Dietary labels · ${dietaries.map(foodLabelName).join(", ")}`);
 	if (!dietaries) labels.push("Dietary labels unknown");
 	return labels.join("\n");
 }
@@ -316,13 +350,21 @@ function choiceCost({ pricePence }: MenuChoice) {
 	return pricePence === 0 ? "Included" : `+${formatPrice(pricePence)}`;
 }
 
-function choiceDetails(choices: readonly MenuChoice[]) {
+function choiceDetails(choices: readonly MenuChoice[], profile: FeedrProfile) {
 	if (!choices.length) return planContext("No choices listed.");
 	return richTextBlock(
-		choices.flatMap((choice, index) => [
-			boldText(`${index ? "\n\n" : ""}${choice.name}`),
-			{ type: "text", text: ` · ${choiceCost(choice)}\n${foodLabels(choice)}` },
-		]),
+		choices.flatMap((choice, index) => {
+			const exclusion = menuExclusion(foodConflicts(choice, profile));
+			return [
+				boldText(`${index ? "\n\n" : ""}${choice.name}`),
+				{
+					type: "text",
+					text: [` · ${choiceCost(choice)}`, exclusion, foodLabels(choice)]
+						.filter(Boolean)
+						.join("\n"),
+				},
+			];
+		}),
 	);
 }
 
@@ -335,16 +377,8 @@ function choiceRule(minimum: number, maximum?: number) {
 		: `Choose ${minimum}–${maximum}`;
 }
 
-function textSections(text: string): SectionBlock[] {
-	// A vendor's ingredient list or set of options can outgrow one Slack section.
-	return (text.match(/[\s\S]{1,3000}/gu) ?? []).map((part) => ({
-		type: "section",
-		text: { type: "plain_text", text: part },
-	}));
-}
-
 function menuHeading(text: string): (HeaderBlock | SectionBlock)[] {
-	if (text.length > 150) return textSections(text);
+	if (text.length > 150) return plainTextSections(text);
 	return [{ type: "header", text: { type: "plain_text", text } }];
 }
 
@@ -370,25 +404,26 @@ export function menuItemView(
 	const summary = [item.name, itemPrice(item), stockLabel[item.stock]];
 	if (item.orderLimit) summary.push(`Limit ${item.orderLimit}`);
 	view.blocks.push(...menuHeading(summary.join(" · ")));
-	if (item.description) view.blocks.push(...textSections(item.description));
-	view.blocks.push(...textSections(foodLabels(item)));
-	if (!item.options)
-		view.blocks.push(
-			planContext("Feedr didn’t provide the options for this item."),
-		);
+	if (!menu.profile.allergies || !menu.profile.dietaryPreferences)
+		view.blocks.push(planContext(profileNotice));
+	const exclusion = menuExclusion(menuItemConflicts(item, menu.profile));
+	if (exclusion) view.blocks.push(...plainTextSections(exclusion));
+	if (item.description)
+		view.blocks.push(...plainTextSections(item.description));
+	view.blocks.push(...plainTextSections(foodLabels(item)));
 	for (const group of item.options ?? []) {
 		view.blocks.push(
 			{ type: "divider" },
 			...menuHeading(
 				`${group.name} · ${choiceRule(group.minimum, group.maximum)}`,
 			),
-			choiceDetails(group.choices),
+			choiceDetails(group.choices, menu.profile),
 		);
 	}
 	view.blocks.push(
 		{ type: "divider" },
 		...menuHeading("Ingredients"),
-		...textSections(item.ingredients ?? "Not provided by the vendor."),
+		...plainTextSections(item.ingredients ?? "Not provided by the vendor."),
 	);
 	return view;
 }

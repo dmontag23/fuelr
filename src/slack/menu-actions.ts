@@ -1,14 +1,13 @@
-import {
-	type App,
-	type BlockButtonAction,
-	type BlockStaticSelectAction,
-	type ViewClosedAction,
-	webApi,
+import type {
+	App,
+	BlockButtonAction,
+	BlockStaticSelectAction,
+	ViewClosedAction,
 } from "@slack/bolt";
-import type { ModalView } from "@slack/types";
 import { z } from "zod";
 import type { AccountAccess } from "#src/accounts/account-access.ts";
 import type { LunchMenu, MenuRequest } from "#src/lunch/menu.ts";
+import { updateDialog } from "./dialog.ts";
 import {
 	fullMenuAction,
 	fullMenuView,
@@ -36,24 +35,6 @@ function parseActionValue(value: string | undefined): unknown {
 		return value && JSON.parse(value);
 	} catch {
 		return undefined;
-	}
-}
-
-async function updateMenu(
-	client: webApi.WebClient,
-	viewId: string,
-	hash: string | undefined,
-	view: ModalView,
-) {
-	try {
-		await client.views.update({ view_id: viewId, hash, view });
-	} catch (error) {
-		// The user can close the menu or change pages before Slack applies this update.
-		if (
-			!(error instanceof webApi.WebAPIPlatformError) ||
-			(error.data.error !== "not_found" && error.data.error !== "hash_conflict")
-		)
-			throw error;
 	}
 }
 
@@ -90,14 +71,14 @@ export function registerMenuActions(
 								"Couldn’t load the menu from Feedr. Go back and open Full menu again.",
 							)
 						: connectionProblem(result.status === "session-expired");
-				await updateMenu(client, viewId, view.hash, message);
+				await updateDialog(client, viewId, view.hash, message);
 				return;
 			}
 			const menu = result.data;
 			openMenus.set(viewId, { linkId, menu });
 			// Slack may never send a close event if the user loses their connection.
 			setTimeout(() => openMenus.delete(viewId), 15 * 60_000).unref();
-			await updateMenu(client, viewId, view.hash, fullMenuView(menu));
+			await updateDialog(client, viewId, view.hash, fullMenuView(menu));
 		},
 	);
 
@@ -122,7 +103,7 @@ export function registerMenuActions(
 			const location = menuNavigation.safeParse(parseActionValue(value));
 			const openMenu = openMenus.get(view.id);
 			if (!openMenu || !location.success) {
-				await updateMenu(
+				await updateDialog(
 					client,
 					view.id,
 					view.hash,
@@ -137,7 +118,7 @@ export function registerMenuActions(
 				userId: body.user.id,
 			});
 			if (!link || link.sessionExpired || link.linkId !== openMenu.linkId) {
-				await updateMenu(
+				await updateDialog(
 					client,
 					view.id,
 					view.hash,
@@ -151,7 +132,7 @@ export function registerMenuActions(
 					view: menuItemView(openMenu.menu, location.data),
 				});
 			} else {
-				await updateMenu(
+				await updateDialog(
 					client,
 					view.id,
 					view.hash,

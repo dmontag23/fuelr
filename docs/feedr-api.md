@@ -308,6 +308,12 @@ On 27 December 2026, one `me.ccMenu(input: {date: $date, meal: $meal})` query pe
 - **Item details.** Ask for ingredients, descriptions, labels, and options directly on `liveMenuItem`. The options and item details for one dish matched a separate vendor lookup. A blank ingredient list gives no information. Optional groups sometimes have a null `maxQty`. The menus included the `kosher` label.
 - **Prices.** Both `liveVariation.priceCustomerFacing` and the option’s `price` are whole pence. Zero means the choice is included. [Accepted order prices](#accepted-orders-and-quantities) use pounds.
 
+### Checking a Feedr profile against ordered food
+
+On 27 December 2026, a standalone read of `me.allergens` and `me.dietaryPreferences` matched the same fields in the lunch plan and menu requests. Feedr returned 14 allergy flags and five dietary preference flags. Ask for `noRefinedSugar: refinedSugar` to match the menu label.
+
+Two ordered items returned the same `allergens` and `dietaries` under `liveMenuItem.coreLiveItem` as their menu entries. For a selected option in a past order, `options.items.liveMenuItem` returned the matching option name and both label lists. The order query can read these labels without loading the menu.
+
 ### Earlier checks
 
 Step 1, on 12 December 2026: the maintainer ran `fuelr login` on his Mac and reported that it works. `login` prints its success line only after all three of its requests succeed, so the check confirms these points:

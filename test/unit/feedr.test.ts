@@ -7,6 +7,8 @@ import {
 	signInToFeedr,
 } from "#src/feedr/account.ts";
 import type { FeedrSession } from "#src/feedr/authentication.ts";
+import { readConnectedProfile } from "#src/feedr/profile.ts";
+import { feedrProfileView } from "#src/slack/settings.ts";
 import {
 	alexFeedrUser,
 	cognitoTokenResponse,
@@ -188,6 +190,38 @@ function connectedAccount(expiresAt: number): VerifiedFeedrAccount {
 		} satisfies FeedrSession),
 	};
 }
+
+test("Feedr profile distinguishes an incomplete allergy list from no allergies and still shows verified dietary preferences", async (testContext) => {
+	const { sesame, ...otherAllergies } = alexFeedrUser.allergens;
+	const me = {
+		...alexFeedrUser,
+		dietaryPreferences: {
+			...alexFeedrUser.dietaryPreferences,
+			vegetarian: true,
+		},
+	} satisfies FeedrAccountData;
+	simulateFeedrApiResponses(
+		testContext,
+		Response.json({ data: { me: { ...me, allergens: otherAllergies } } }),
+		Response.json({
+			data: {
+				me: { ...me, allergens: { ...otherAllergies, sesame: String(sesame) } },
+			},
+		}),
+	);
+	const account = connectedAccount(Date.now() + 60000);
+	for (const problem of ["missing setting", "text instead of a Boolean"]) {
+		const profile = await readConnectedProfile(account, async () =>
+			assert.fail("The Feedr session is still valid."),
+		);
+		assert(profile !== "session-expired");
+		assert.match(
+			JSON.stringify(feedrProfileView(profile)),
+			/Allergies.*Unavailable.*Dietary preferences.*Vegetarian/,
+			problem,
+		);
+	}
+});
 
 test("when Feedr can’t confirm Monday’s lunch or Wednesday’s credit, fuelr still shows Wednesday’s delivery", async (testContext) => {
 	testContext.mock.timers.enable({

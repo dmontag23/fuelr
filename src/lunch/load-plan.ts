@@ -71,6 +71,7 @@ export function createLunchPlanLoader(
 				lunchOrders,
 				previousChecks,
 				today,
+				user.profile,
 			);
 			if (!days.length && (!lunchCalendar || !lunchOrders))
 				throw new Error("Feedr did not return the lunch plan.");

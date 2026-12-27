@@ -1,13 +1,23 @@
 import type { LunchAvailability, LunchDelivery } from "./availability.ts";
+import {
+	type FeedrProfile,
+	type FoodConflict,
+	type FoodLabels,
+	foodConflicts,
+} from "./restrictions.ts";
 
 // Feedr cancels all portions with the same order item ID together.
-export interface OrderedItem {
+export interface OrderedItem extends FoodLabels {
 	feedrOrderItemId: number;
 	menuItemId?: string;
 	name: string;
 	quantity: number;
 	costPence?: number;
-	options: readonly { id: number; name: string; quantity: number }[];
+	options: readonly (FoodLabels & {
+		id: number;
+		name: string;
+		quantity: number;
+	})[];
 	vendor?: { id: string; name: string };
 	// Local times at the delivery office, stored as ISO times in PostgreSQL.
 	delivery?: { start: string; end: string };
@@ -34,12 +44,32 @@ interface OrderCheck {
 	order: LunchOrder;
 }
 
+export interface OrderedFoodWarning {
+	foodName: string;
+	conflict: FoodConflict;
+}
+
+function checkOrderedFood(
+	items: readonly OrderedItem[],
+	profile: FeedrProfile,
+): OrderedFoodWarning[] {
+	return items.flatMap((item) =>
+		[item, ...item.options].flatMap((food) =>
+			foodConflicts(food, profile).map((conflict) => ({
+				foodName: food.name,
+				conflict,
+			})),
+		),
+	);
+}
+
 export type LunchOrderDay = {
 	date: Temporal.PlainDate;
 	feedrMenuDate?: Temporal.Instant;
 	creditPence?: number;
 } & (
 	| (AcceptedOrder & {
+			foodWarnings: readonly OrderedFoodWarning[];
 			orderingStatus: LunchDelivery["status"];
 			previousItems?: readonly OrderedItem[];
 			soldOutOrderItemIds: ReadonlySet<number>;
@@ -47,6 +77,7 @@ export type LunchOrderDay = {
 	| { status: "cancelled" }
 	| {
 			status: "order-unknown";
+			foodWarnings: readonly OrderedFoodWarning[];
 			problem: OrderCheckProblem;
 			lastCheck?: OrderCheck;
 	  }
@@ -76,6 +107,7 @@ export function reconcileLunchOrders(
 	history: LunchOrderHistory | undefined,
 	previousChecks: ReadonlyMap<string, OrderCheck>,
 	today: string,
+	profile: FeedrProfile,
 ) {
 	// An order placed on the website can be missing from the calendar.
 	const availabilityByDate = new Map(
@@ -112,6 +144,10 @@ export function reconcileLunchOrders(
 				status: "order-unknown",
 				problem: typeof items === "string" ? items : "unknown",
 				lastCheck,
+				foodWarnings:
+					lastCheck?.order.status === "ordered"
+						? checkOrderedFood(lastCheck.order.items, profile)
+						: [],
 			});
 			continue;
 		}
@@ -121,6 +157,7 @@ export function reconcileLunchOrders(
 			days.push({
 				...day,
 				...order,
+				foodWarnings: checkOrderedFood(items, profile),
 				orderingStatus: orderedDeliveryStatus(availability, items),
 				previousItems:
 					lastCheck?.order.status === "ordered"

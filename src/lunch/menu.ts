@@ -1,3 +1,5 @@
+import type { FeedrProfile, FoodLabels } from "./restrictions.ts";
+
 export interface MenuRequest {
 	officeId: string;
 	feedrMenuDate: string;
@@ -6,11 +8,9 @@ export interface MenuRequest {
 export const menuCategories = ["main", "side", "drink"] as const;
 export type MenuCategory = (typeof menuCategories)[number];
 
-export interface MenuChoice {
+export interface MenuChoice extends FoodLabels {
 	name: string;
 	pricePence?: number;
-	allergens?: readonly string[];
-	dietaries?: readonly string[];
 }
 
 export interface MenuItem extends MenuChoice {
@@ -35,5 +35,6 @@ export interface VendorMenu {
 
 export interface LunchMenu {
 	date: Temporal.PlainDate;
+	profile: FeedrProfile;
 	vendors: readonly VendorMenu[];
 }

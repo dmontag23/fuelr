@@ -2,10 +2,12 @@ import type { ModalView, SectionBlock } from "@slack/types";
 import {
 	type LunchOrder,
 	type LunchOrderDay,
+	type OrderedFoodWarning,
 	type OrderedItem,
 	orderTotalPence,
 } from "#src/lunch/orders.ts";
 import type { LunchDay } from "#src/lunch/plan.ts";
+import { allergenList, dietaryLabelList } from "./food-labels.ts";
 import {
 	creditSummary,
 	formatDeliveryDate,
@@ -14,6 +16,7 @@ import {
 	formatPrice,
 	formatSlackTime,
 	optionList,
+	plainTextSections,
 	planContext,
 } from "./format.ts";
 
@@ -87,20 +90,45 @@ function cancellationMessage(date: Temporal.PlainDate) {
 	return `Feedr no longer lists your order for ${weekday}. fuelr won’t prepare a replacement automatically.`;
 }
 
+function orderWarningText(
+	{ foodName, conflict }: OrderedFoodWarning,
+	weekday: string,
+) {
+	switch (conflict.reason) {
+		case "allergy":
+			return `The vendor lists ${allergenList(conflict.allergens)} in the ${foodName} you ordered for ${weekday}.`;
+		case "diet":
+			return `The vendor hasn’t labelled ${foodName} as ${dietaryLabelList(conflict.missingLabels)}.`;
+		case "unknown-allergens":
+			return `fuelr couldn’t check ${foodName} against your allergies. The allergen information is missing.`;
+		case "unknown-dietaries":
+			return `fuelr couldn’t check ${foodName} against your dietary preferences. The dietary labels are missing.`;
+		case "incomplete-profile":
+			return "fuelr couldn’t verify all your Feedr settings. Choose Refresh on Home to try again.";
+	}
+}
+
 export function orderSummary(day: LunchOrderDay) {
 	const status = orderLabels[day.status];
 	if (day.status === "cancelled")
 		return { status, details: [planContext("No replacement planned.")] };
+	const warning = day.foodWarnings.length
+		? [foodSection("⚠️ Check your order against your Feedr profile.")]
+		: [];
 	if (day.status === "order-unknown")
 		return {
 			status,
-			details: [planContext("Choose Refresh to check Feedr again.")],
+			details: [
+				...warning,
+				planContext("Choose Refresh to check Feedr again."),
+			],
 		};
 	const vendors = new Set(
 		day.items.map((item) => item.vendor?.name ?? "Vendor unknown"),
 	);
 	const amounts = orderAmounts(day);
 	const details = [
+		...warning,
 		foodSection(
 			day.items
 				.map((item) =>
@@ -172,6 +200,22 @@ export function lunchOrderView(day: LunchOrderDay, office: string): ModalView {
 			},
 		],
 	};
+	if (day.status !== "cancelled" && day.foodWarnings.length) {
+		const weekday = day.date.toLocaleString("en-GB", { weekday: "long" });
+		const warnings = new Set(
+			day.foodWarnings.map((warning) => orderWarningText(warning, weekday)),
+		);
+		const heading =
+			day.status === "ordered"
+				? "⚠️ Check your order"
+				: "⚠️ Check your last known order";
+		view.blocks.push(...plainTextSections([heading, ...warnings].join("\n")));
+		if (day.status === "ordered")
+			view.blocks.push(
+				planContext("fuelr hasn’t changed your order on Feedr."),
+			);
+		view.blocks.push({ type: "divider" });
+	}
 	if (day.status === "order-unknown") {
 		view.blocks.push(
 			foodSection(

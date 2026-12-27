@@ -13,7 +13,7 @@ type MenuOffer = VendorMenu["main"]["items"][number];
 function offer(
 	name: string,
 	pricePence: number,
-	allergens = ["none"],
+	allergens: MenuOffer["liveMenuItem"]["allergens"] = ["none"],
 	dietaries: string[] = [],
 ): MenuOffer {
 	return {
@@ -113,6 +113,8 @@ export function feedrMenuData(...timeslots: MenuDelivery[]): FeedrMenuData {
 	return {
 		id: alexFeedrUser.id,
 		account: { id: alexFeedrUser.account.id },
+		allergens: alexFeedrUser.allergens,
+		dietaryPreferences: alexFeedrUser.dietaryPreferences,
 		accountLocation: {
 			id: alexFeedrUser.accountLocation.id,
 			timezone: alexFeedrUser.accountLocation.timezone,

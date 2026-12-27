@@ -38,6 +38,29 @@ export const alexFeedrUser = {
 	id: "91",
 	fullName: "Alex Morgan",
 	account: { id: "25", name: "Example Company" },
+	allergens: {
+		celery: false,
+		cereals: false,
+		crustaceans: false,
+		eggs: false,
+		fish: false,
+		lupin: false,
+		milk: false,
+		molluscs: false,
+		mustard: false,
+		nuts: false,
+		peanuts: false,
+		sesame: false,
+		soybeans: false,
+		sulphur: false,
+	},
+	dietaryPreferences: {
+		vegan: false,
+		vegetarian: false,
+		halal: false,
+		kosher: false,
+		noRefinedSugar: false,
+	},
 	accountLocation: {
 		id: "44",
 		label: "London office",
@@ -61,11 +84,23 @@ export const orderedChickenBowl = {
 		arrivalTime: wednesdayDelivery.startTime,
 		arrivalTimeEnd: wednesdayDelivery.endTime,
 	},
-	liveMenuItem: { coreLiveItem: { _id: "bowl" } },
+	liveMenuItem: {
+		coreLiveItem: { _id: "bowl", allergens: ["soybeans"], dietaries: [] },
+	},
 	options: {
 		items: [
-			{ id: 301, name: "Rice", qty: 1 },
-			{ id: 302, name: "Extra chicken", qty: 1 },
+			{
+				id: 301,
+				name: "Rice",
+				qty: 1,
+				liveMenuItem: { allergens: ["sesame"], dietaries: [] },
+			},
+			{
+				id: 302,
+				name: "Extra chicken",
+				qty: 1,
+				liveMenuItem: { allergens: ["none"], dietaries: [] },
+			},
 		],
 	},
 } satisfies FeedrOrderItem;
@@ -75,7 +110,13 @@ export const orderedWater = {
 	id: 102,
 	name: "Water",
 	price: 1,
-	liveMenuItem: { coreLiveItem: { _id: "water" } },
+	liveMenuItem: {
+		coreLiveItem: {
+			_id: "water",
+			allergens: ["none"],
+			dietaries: ["halal", "vegan", "vegetarian"],
+		},
+	},
 	options: { items: [] },
 } satisfies FeedrOrderItem;
 

@@ -11,10 +11,15 @@ import {
 	readLunchCalendar,
 } from "./lunch-calendar.ts";
 import { feedrOrderPage, readLunchOrders } from "./lunch-orders.ts";
+import {
+	discardFailedProfileField,
+	feedrProfile,
+	feedrProfileData,
+	profileSelection,
+} from "./profile.ts";
 
 const requiredText = z.string().trim().min(1);
-const feedrUser = z.object({
-	id: requiredText,
+const feedrUser = feedrProfileData.extend({
 	fullName: requiredText,
 	account: z.object({ id: requiredText, name: requiredText }),
 	accountLocation: z.object({
@@ -43,6 +48,7 @@ async function fetchLunchPlanPage(
 		query: `query FuelrLunchPlan($filters: CCMenuItemFilters!, $orders: CCUserOrderQueryInput!, $includeCalendar: Boolean!) {
 			me {
 				id fullName account { id name } accountLocation { id label timezone }
+				${profileSelection}
 				ccOrders(input: $orders) {
 					pageInfo { offset count hasMore }
 					orders {
@@ -52,8 +58,8 @@ async function fetchLunchPlanPage(
 							accountLocation { id }
 							vendor { id companyName }
 							ccSupplierOrder { arrivalTime arrivalTimeEnd }
-							liveMenuItem { coreLiveItem { _id } }
-							options { items { id name qty } }
+							liveMenuItem { coreLiveItem { _id allergens dietaries } }
+							options { items { id name qty liveMenuItem { allergens dietaries } } }
 						}
 					}
 				}
@@ -91,6 +97,7 @@ async function fetchLunchPlanPage(
 	const user = feedrUser.parse(result.me);
 	// A failed lunch check must not prevent sign-in or imply a cancellation.
 	for (const { path } of errors ?? []) {
+		if (discardFailedProfileField(user, path)) continue;
 		if (path?.[0] === "me" && path[1] === "ccOrders") {
 			const order =
 				path[2] === "orders" && typeof path[3] === "number"
@@ -100,7 +107,24 @@ async function fetchLunchPlanPage(
 				path[4] === "items" && typeof path[5] === "number"
 					? order?.items?.[path[5]]
 					: undefined;
-			if (item && path[6] === "price") item.price = undefined;
+			const option =
+				path[6] === "options" &&
+				path[7] === "items" &&
+				typeof path[8] === "number"
+					? item?.options.items[path[8]]
+					: undefined;
+			const food =
+				path[6] === "options"
+					? option?.liveMenuItem
+					: item?.liveMenuItem?.coreLiveItem;
+			const label = path.at(-1);
+			if (food && (label === "allergens" || label === "dietaries"))
+				food[label] = undefined;
+			else if (item && path[6] === "price") item.price = undefined;
+			else if (item && path[6] === "liveMenuItem")
+				item.liveMenuItem = undefined;
+			else if (option && path[9] === "liveMenuItem")
+				option.liveMenuItem = undefined;
 			else if (order) order.items = undefined;
 			else user.ccOrders = undefined;
 			continue;
@@ -177,6 +201,7 @@ async function readFeedrAccount(session: FeedrSession) {
 		officeId: user.accountLocation.id,
 		office: user.accountLocation.label,
 		timeZone,
+		profile: feedrProfile(user),
 		lunchCalendar: calendar && readLunchCalendar(calendar, timeZone, now),
 		// A failed page must never turn a previously accepted order into a cancellation.
 		lunchOrders: await readAllOrderPages(

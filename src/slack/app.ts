@@ -18,6 +18,7 @@ import type {
 	SlackHomeTarget,
 } from "#src/accounts/sign-in.ts";
 import type { LunchPlan } from "#src/lunch/plan.ts";
+import { updateDialog } from "./dialog.ts";
 import { planContext } from "./format.ts";
 import {
 	homeHelp,
@@ -34,6 +35,8 @@ import { registerMenuActions } from "./menu-actions.ts";
 import { orderReviewView } from "./order-review.ts";
 import {
 	disconnectFeedrAction,
+	feedrProfileAction,
+	feedrProfileView,
 	settingsView,
 	switchFeedrAccountAction,
 } from "./settings.ts";
@@ -48,7 +51,11 @@ interface SlackOptions {
 	botToken: string;
 	accounts: Pick<
 		AccountAccess,
-		"getMemberPlan" | "getMemberMenu" | "currentLink" | "disconnect"
+		| "getMemberPlan"
+		| "getMemberMenu"
+		| "getMemberProfile"
+		| "currentLink"
+		| "disconnect"
 	>;
 	signIns: SignIns;
 	publicOrigin: string;
@@ -286,6 +293,42 @@ export async function createSlackApp({
 	});
 
 	app.action<BlockButtonAction>(
+		feedrProfileAction,
+		async ({ ack, body, client }) => {
+			await ack();
+			const connection = await getConnectionForButton(body);
+			if (!connection) return;
+			const { view } = await client.views.open({
+				trigger_id: body.trigger_id,
+				view: feedrProfileView("Checking Feedr…"),
+			});
+			if (!view?.id) throw new Error("Slack didn’t return a dialog ID.");
+			const { target, feedrLink } = connection;
+			const result = await accounts.getMemberProfile(
+				target.member,
+				feedrLink.linkId,
+			);
+			if (result.status === "session-expired")
+				await publishSignIn(target, {
+					linkId: result.linkId,
+					sessionExpired: true,
+				});
+			await updateDialog(
+				client,
+				view.id,
+				view.hash,
+				feedrProfileView(
+					result.status === "ready"
+						? result.data
+						: result.status === "unavailable"
+							? "Couldn’t load your Feedr profile. Close this dialog and try again."
+							: "Your Feedr connection changed. Close this dialog and return to Home.",
+				),
+			);
+		},
+	);
+
+	app.action<BlockButtonAction>(
 		switchFeedrAccountAction,
 		async ({ ack, body }) => {
 			await ack();
@@ -340,26 +383,19 @@ export async function createSlackApp({
 					connection.target,
 					connection.feedrLink.linkId,
 				);
-				try {
-					await client.views.update({
-						view_id: view.id,
-						view: result
-							? {
-									...renderLunch(result.plan, action.value),
-									private_metadata: result.linkId,
-								}
-							: lunchDialogMessage(
-									"Couldn’t check this lunch. Close this dialog and return to Home.",
-								),
-					});
-				} catch (error) {
-					// The user can close the dialog while Feedr is responding.
-					if (
-						!(error instanceof webApi.WebAPIPlatformError) ||
-						error.data.error !== "not_found"
-					)
-						throw error;
-				}
+				await updateDialog(
+					client,
+					view.id,
+					view.hash,
+					result
+						? {
+								...renderLunch(result.plan, action.value),
+								private_metadata: result.linkId,
+							}
+						: lunchDialogMessage(
+								"Couldn’t check this lunch. Close this dialog and return to Home.",
+							),
+				);
 				// If Feedr reports a change, the card behind the dialog should agree.
 				// Slack rejects the old hash if the user has since opened a newer view.
 				if (result && actionId === lunchDetailsAction && body.view?.hash) {

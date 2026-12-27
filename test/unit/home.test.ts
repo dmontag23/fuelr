@@ -123,6 +123,7 @@ test("Home starts a second row when the lunch plan has more than three days", ()
 	const thursday = {
 		date: Temporal.PlainDate.from("2026-12-24"),
 		status: "ordered",
+		foodWarnings: [],
 		orderingStatus: "unknown",
 		soldOutOrderItemIds: new Set<number>(),
 		items: [

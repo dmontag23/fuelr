@@ -9,18 +9,21 @@ import {
 	type VendorMenu,
 } from "#src/lunch/menu.ts";
 import type { FeedrSession } from "./authentication.ts";
+import { vendorFoodLabels } from "./food-labels.ts";
 import { fetchFeedrQuery, readWithFeedrSession } from "./graphql.ts";
 import { feedrDateTime, officeTimeZone } from "./lunch-calendar.ts";
+import {
+	discardFailedProfileField,
+	feedrProfile,
+	feedrProfileData,
+	profileSelection,
+} from "./profile.ts";
 
 const requiredText = z.string().trim().min(1);
 const optionalText = z.string().trim().nullish();
 const quantity = z.int().nonnegative();
 const pricePence = z.int().nonnegative().nullish().catch(undefined);
-const vendorLabels = z.object({
-	name: requiredText,
-	allergens: z.array(requiredText).nullish().catch(undefined),
-	dietaries: z.array(requiredText).nullish().catch(undefined),
-});
+const menuFood = vendorFoodLabels.extend({ name: requiredText });
 
 const menuOffer = z.object({
 	id: requiredText,
@@ -29,7 +32,7 @@ const menuOffer = z.object({
 		priceCustomerFacing: pricePence,
 		orderLimit: quantity.nullish(),
 	}),
-	liveMenuItem: vendorLabels.extend({
+	liveMenuItem: menuFood.extend({
 		isActive: z.boolean().nullish(),
 		description: optionalText,
 		shortDescription: optionalText,
@@ -40,7 +43,7 @@ const menuOffer = z.object({
 					name: requiredText,
 					minQty: quantity,
 					maxQty: quantity.nullable(),
-					items: z.array(z.object({ price: pricePence, item: vendorLabels })),
+					items: z.array(z.object({ price: pricePence, item: menuFood })),
 				}),
 			)
 			.nullish(),
@@ -71,9 +74,7 @@ const delivery = z.object({
 	endTime: feedrDateTime.nullish(),
 	vendorMenus: z.array(vendorMenuPage),
 });
-const menuResponse = z.object({
-	id: requiredText,
-	account: z.object({ id: requiredText }),
+const menuResponse = feedrProfileData.extend({
 	accountLocation: z.object({ id: requiredText, timezone: officeTimeZone }),
 	ccMenu: z.object({
 		mealServiceData: z.object({
@@ -109,8 +110,8 @@ function menuItem({
 		pricePence: liveVariation.priceCustomerFacing ?? undefined,
 		description: description || shortDescription || undefined,
 		ingredients: ingredients || undefined,
-		allergens: allergens ?? undefined,
-		dietaries: dietaries ?? undefined,
+		allergens,
+		dietaries,
 		stock: soldOut
 			? "sold-out"
 			: isActive && quantityRemaining != null
@@ -124,8 +125,8 @@ function menuItem({
 			choices: group.items.map(({ price, item }) => ({
 				name: item.name,
 				pricePence: price ?? undefined,
-				allergens: item.allergens ?? undefined,
-				dietaries: item.dietaries ?? undefined,
+				allergens: item.allergens,
+				dietaries: item.dietaries,
 			})),
 		})),
 	};
@@ -147,6 +148,7 @@ async function fetchMenuPage(
 		query: `query FuelrLunchMenu($date: DateTime!, $meal: Meal!, $offset: Int!, $main: CCMenuItemFilters!, $side: CCMenuItemFilters!, $drink: CCMenuItemFilters!) {
 			me {
 				id account { id } accountLocation { id timezone }
+				${profileSelection}
 				ccMenu(input: {date: $date, meal: $meal}) {
 					mealServiceData {
 						menuIsPublished
@@ -190,9 +192,10 @@ async function fetchMenuPage(
 		},
 	});
 	if (result === "unauthenticated") return result;
-	if (result.errors?.length)
+	const user = menuResponse.parse(result.me);
+	if (result.errors?.some(({ path }) => !discardFailedProfileField(user, path)))
 		throw new Error("Feedr returned an incomplete menu.");
-	return menuResponse.parse(result.me);
+	return user;
 }
 
 function vendorPages(user: z.output<typeof menuResponse>) {
@@ -289,6 +292,7 @@ async function readMenu(
 	let offset = 0;
 	let vendors: VendorPage[] | undefined;
 	let timeZone: string | undefined;
+	let profile: LunchMenu["profile"];
 	while (true) {
 		const user = await fetchMenuPage(session, request.feedrMenuDate, offset);
 		if (user === "unauthenticated") return user;
@@ -301,6 +305,7 @@ async function readMenu(
 		)
 			throw new Error("The Feedr account or delivery office changed.");
 		const pages = vendorPages(user);
+		profile = feedrProfile(user);
 		vendors ??= pages;
 		const nextOffset = combineMenuPages(vendors, pages, offset);
 		if (nextOffset === undefined) break;
@@ -311,6 +316,7 @@ async function readMenu(
 		.toPlainDate();
 	return {
 		date,
+		profile,
 		vendors: vendors.map((menu) => vendorMenu(menu, date, timeZone)),
 	} satisfies LunchMenu;
 }
