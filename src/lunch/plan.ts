@@ -1,4 +1,5 @@
 import type { LunchAvailability } from "./availability.ts";
+import type { LunchOrderDay } from "./orders.ts";
 
 interface PricedItem {
 	name: string;
@@ -9,12 +10,6 @@ interface PricedItem {
 interface LunchItem extends PricedItem {
 	quantity: number;
 	options?: readonly PricedItem[];
-}
-
-interface Lunch {
-	date: Temporal.PlainDate;
-	vendor: string;
-	items: readonly LunchItem[];
 }
 
 type Nutrient = "calories" | "protein" | "carbs" | "fat";
@@ -30,8 +25,11 @@ interface NutritionTotal {
 	estimated: boolean;
 }
 
-export interface DraftLunch extends Lunch {
+export interface DraftLunch {
 	status: "draft";
+	date: Temporal.PlainDate;
+	vendor: string;
+	items: readonly LunchItem[];
 	deliveryStart: Temporal.PlainTime;
 	deliveryEnd: Temporal.PlainTime;
 	creditPence: number;
@@ -40,8 +38,7 @@ export interface DraftLunch extends Lunch {
 	nutritionTotals: Partial<Record<Nutrient, NutritionTotal>>;
 }
 
-export type LunchDay =
-	DraftLunch | (Lunch & { status: "ordered" }) | LunchAvailability;
+export type LunchDay = DraftLunch | LunchOrderDay | LunchAvailability;
 
 export interface LunchPlan {
 	account: {

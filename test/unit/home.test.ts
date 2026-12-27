@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { LunchDay } from "#src/lunch/plan.ts";
 import { homeHelp, homeView } from "#src/slack/home.ts";
-import { createSampleLunchPlan } from "../sample-lunch-plan.ts";
+import { createSampleLunchPlan, orderedSalad } from "../sample-lunch-plan.ts";
 
 const planLoadedAt = new Date("2026-12-18T09:00:00Z");
 
@@ -41,6 +41,7 @@ test("Home shows each day’s lunch status and offers “Review order” only fo
 			child_blocks: [
 				{ text: { text: "Lentil salad" } },
 				{ elements: [{ text: "Example Kitchen · £11" }] },
+				{ elements: [{ text: { text: "View order" }, value: "2026-12-22" }] },
 			],
 		},
 		{
@@ -55,7 +56,10 @@ test("Home shows each day’s lunch status and offers “Review order” only fo
 			text: { text: "*Mon 21 Dec* · 📝 Draft order" },
 			accessory: reviewButton,
 		},
-		{ text: { text: "*Tue 22 Dec* · ✅ Ordered on Feedr" } },
+		{
+			text: { text: "*Tue 22 Dec* · ✅ Ordered on Feedr" },
+			accessory: { text: { text: "View order" }, value: "2026-12-22" },
+		},
 		{ text: { text: "*Wed 23 Dec* · ⏳ Waiting for menu" } },
 	]);
 });
@@ -106,7 +110,7 @@ test("Home shows the user’s name, company, and office above the lunch plan", (
 			elements: [
 				{
 					type: "plain_text",
-					text: "✅ Connected as Alex Morgan · Example Company · London office",
+					text: "Connected as Alex Morgan · Example Company · London office",
 				},
 			],
 		},
@@ -119,10 +123,15 @@ test("Home starts a second row when the lunch plan has more than three days", ()
 	const thursday = {
 		date: Temporal.PlainDate.from("2026-12-24"),
 		status: "ordered",
-		vendor: "Example Kitchen",
+		soldOutOrderItemIds: new Set<number>(),
 		items: [
-			{ name: "Lentil salad", quantity: 1, unitPricePence: 1100 },
-			{ name: "Chilli dip", quantity: 1, unitPricePence: 50 },
+			orderedSalad,
+			{
+				...orderedSalad,
+				feedrOrderItemId: 18,
+				name: "Chilli dip",
+				costPence: 50,
+			},
 		],
 	} satisfies LunchDay;
 	const view = homeView(

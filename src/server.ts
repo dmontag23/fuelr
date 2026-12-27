@@ -9,7 +9,7 @@ import { importFeedrSessionKey } from "#src/accounts/feedr-session-encryption.ts
 import { SignIns } from "#src/accounts/sign-in.ts";
 import { feedrSignInRouter } from "#src/browser/feedr-sign-in.ts";
 import { openDatabase } from "#src/database/postgres.ts";
-import { loadFeedrLunchPlan } from "#src/feedr/account.ts";
+import { createLunchPlanLoader } from "#src/lunch/load-plan.ts";
 import { createSlackApp } from "#src/slack/app.ts";
 
 export interface ServerEnvironment {
@@ -24,7 +24,7 @@ type RawServerEnvironment = { [Key in keyof ServerEnvironment]?: string };
 
 export async function createService(
 	env: RawServerEnvironment,
-	loadLunchPlan: LoadLunchPlan = loadFeedrLunchPlan,
+	loadLunchPlan?: LoadLunchPlan,
 ) {
 	const botToken = env.SLACK_BOT_TOKEN?.trim();
 	const signingSecret = env.SLACK_SIGNING_SECRET?.trim();
@@ -53,7 +53,7 @@ export async function createService(
 	const accounts = createAccountAccess(
 		database,
 		feedrSessionKey,
-		loadLunchPlan,
+		loadLunchPlan ?? createLunchPlanLoader(database),
 	);
 	const signIns = new SignIns(accounts.connect);
 	const slack = await createSlackApp({

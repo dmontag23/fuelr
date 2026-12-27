@@ -1,8 +1,15 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
-import { type Generated, Kysely, PostgresDialect } from "kysely";
+import {
+	type ColumnType,
+	type Generated,
+	type JSONColumnType,
+	Kysely,
+	PostgresDialect,
+} from "kysely";
 import { FileMigrationProvider, Migrator } from "kysely/migration";
 import { Pool } from "pg";
+import type { LunchOrder } from "#src/lunch/orders.ts";
 
 export interface Database {
 	account: {
@@ -14,6 +21,13 @@ export interface Database {
 		slack_link_id: string | null;
 		slack_linked_at: Date | null;
 		encrypted_feedr_session: Buffer | null;
+	};
+	lunch: {
+		account_id: string;
+		feedr_office_id: string;
+		delivery_date: ColumnType<Date, string, string>;
+		last_verified_feedr_order: JSONColumnType<LunchOrder>;
+		feedr_order_last_verified_at: Date;
 	};
 }
 

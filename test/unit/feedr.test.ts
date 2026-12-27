@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { ConnectedAccount } from "#src/accounts/account-access.ts";
+import type { VerifiedFeedrAccount } from "#src/accounts/account-access.ts";
 import {
 	type FeedrAccountData,
-	loadFeedrLunchPlan,
+	readConnectedFeedrUser,
 	signInToFeedr,
 } from "#src/feedr/account.ts";
 import type { FeedrSession } from "#src/feedr/authentication.ts";
@@ -17,7 +17,7 @@ import {
 	wednesdayMenu,
 } from "../simulated-feedr-api-responses.ts";
 
-test("fuelr sends the password only to Cognito, then checks the user, office, and lunch calendar in one Feedr request", async (testContext) => {
+test("fuelr sends the password only to Cognito, then checks the user, office, calendar, and orders in one Feedr request", async (testContext) => {
 	const requests = simulateFeedrApiResponses(
 		testContext,
 		cognitoTokenResponse(),
@@ -62,6 +62,9 @@ test("fuelr sends the password only to Cognito, then checks the user, office, an
 	assert(!requestBody.includes(cognitoTokens.RefreshToken));
 	const { query, variables } = JSON.parse(requestBody);
 	assert(typeof query === "string");
+	assert.match(query, /ccOrders\(input: \$orders\)/);
+	assert.match(query, /ccSupplierOrder\s*{\s*arrivalTime arrivalTimeEnd/);
+	assert.match(query, /options\s*{\s*items\s*{\s*id name qty/);
 	assert.match(
 		query.replace(/\s+/g, " "),
 		/me\s*{ id fullName account { id name } accountLocation { id label timezone }/,
@@ -91,7 +94,7 @@ test("fuelr sends the password only to Cognito, then checks the user, office, an
 		allergens: [],
 	});
 	assert(typeof account === "object");
-	assert.deepEqual(account.verifiedUser, {
+	assert.partialDeepStrictEqual(account.verifiedUser, {
 		userId: "91",
 		name: "Alex Morgan",
 		companyId: "25",
@@ -101,6 +104,7 @@ test("fuelr sends the password only to Cognito, then checks the user, office, an
 		timeZone: "Europe/London",
 		lunchCalendar: [],
 	});
+	assert.equal(account.verifiedUser.lunchOrders?.itemsByDate.size, 0);
 	assert(!account.feedrSession.includes(feedrCredentials.password));
 	assert(!account.feedrSession.includes(feedrCredentials.email));
 });
@@ -172,9 +176,8 @@ test("fuelr stops sign-in if Feedr requires another step or returns invalid sess
 	);
 });
 
-function connectedAccount(expiresAt: number): ConnectedAccount {
+function connectedAccount(expiresAt: number): VerifiedFeedrAccount {
 	return {
-		accountId: "local-account",
 		companyId: alexFeedrUser.account.id,
 		userId: alexFeedrUser.id,
 		feedrSession: JSON.stringify({
@@ -212,16 +215,16 @@ test("when Feedr can’t confirm Monday’s lunch or Wednesday’s credit, fuelr
 			],
 		}),
 	);
-	const plan = await loadFeedrLunchPlan(
+	const user = await readConnectedFeedrUser(
 		connectedAccount(Date.now() + 60_000),
 		async () => {},
 	);
-	assert(typeof plan === "object");
+	assert(typeof user === "object" && user.lunchCalendar);
 	assert.deepEqual(
-		plan.days.map((day) => day.status),
+		user.lunchCalendar.map((day) => day.status),
 		["unknown", "no-service", "scheduled"],
 	);
-	const wednesday = plan.days[2];
+	const wednesday = user.lunchCalendar[2];
 	assert(wednesday?.status === "scheduled");
 	assert.equal(wednesday.creditPence, undefined);
 	assert.equal(wednesday.deliveries[0]?.status, "open");
@@ -238,13 +241,11 @@ test("when fuelr renews an expired access token, it keeps the existing refresh t
 		feedrAccountResponse(),
 	);
 	const saveFeedrSession = testContext.mock.fn(async (_session: string) => {});
-	const plan = await loadFeedrLunchPlan(
+	const user = await readConnectedFeedrUser(
 		connectedAccount(Date.now() - 1),
 		saveFeedrSession,
 	);
-	assert(
-		typeof plan === "object" && plan.account.name === alexFeedrUser.fullName,
-	);
+	assert(typeof user === "object" && user.name === alexFeedrUser.fullName);
 	assert.equal(requests.length, 2);
 	const [refresh, profile] = requests;
 	assert(refresh && profile);
@@ -282,7 +283,7 @@ test("fuelr treats the sign-in session as expired if Feedr returns a different u
 	const account = connectedAccount(Date.now() + 60_000);
 	for (let attempt = 0; attempt < 2; attempt++) {
 		assert.equal(
-			await loadFeedrLunchPlan(account, async () => {}),
+			await readConnectedFeedrUser(account, async () => {}),
 			"session-expired",
 		);
 	}

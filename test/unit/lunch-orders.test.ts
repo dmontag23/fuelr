@@ -1,0 +1,308 @@
+import assert from "node:assert/strict";
+import { type TestContext, test } from "node:test";
+import { type FeedrAccountData, signInToFeedr } from "#src/feedr/account.ts";
+import { orderTotalPence, reconcileLunchOrders } from "#src/lunch/orders.ts";
+import { lunchOrderView } from "#src/slack/lunch-order.ts";
+import {
+	alexFeedrUser,
+	cognitoTokenResponse,
+	type FeedrOrderPage,
+	feedrAccountResponse,
+	feedrCredentials,
+	orderedChickenBowl,
+	orderedWater,
+	samFeedrUser,
+	simulateFeedrApiResponses,
+	wednesdayDelivery,
+	wednesdayMenu,
+	wednesdayOrders,
+} from "../simulated-feedr-api-responses.ts";
+
+async function checkFeedrOrders(
+	testContext: TestContext,
+	...pages: Response[]
+) {
+	testContext.mock.timers.enable({
+		apis: ["Date"],
+		now: new Date("2026-12-21T09:00:00Z"),
+	});
+	const requests = simulateFeedrApiResponses(
+		testContext,
+		cognitoTokenResponse(),
+		...pages,
+	);
+	const result = await signInToFeedr(
+		feedrCredentials.email,
+		feedrCredentials.password,
+	);
+	assert(typeof result === "object");
+	return {
+		orders: result.verifiedUser.lunchOrders,
+		requests: requests.slice(1),
+	};
+}
+
+const firstPage = {
+	pageInfo: { offset: 0, count: 2, hasMore: true },
+	orders: wednesdayOrders(orderedChickenBowl).orders,
+} satisfies FeedrOrderPage;
+const secondPage = {
+	pageInfo: { offset: 1, count: 2, hasMore: false },
+	orders: wednesdayOrders({ ...orderedWater, qty: 2, price: 2 }).orders,
+} satisfies FeedrOrderPage;
+
+test("fuelr checks every page of orders and counts each group’s price once, including extras and repeated portions", async (testContext) => {
+	const { orders, requests } = await checkFeedrOrders(
+		testContext,
+		feedrAccountResponse({ ...alexFeedrUser, ccOrders: firstPage }),
+		feedrAccountResponse({
+			...alexFeedrUser,
+			upcomingCcMenus: undefined,
+			ccOrders: secondPage,
+		}),
+	);
+	assert.equal(requests.length, 2);
+	assert.partialDeepStrictEqual(
+		await Promise.all(requests.map((request) => request.json())),
+		[
+			{ variables: { includeCalendar: true, orders: { offset: 0 } } },
+			{ variables: { includeCalendar: false, orders: { offset: 1 } } },
+		],
+	);
+	const items = orders?.itemsByDate.get("2026-12-23");
+	assert(items && typeof items !== "string");
+	assert.deepEqual(
+		items.map((item) => [item.feedrOrderItemId, item.quantity, item.costPence]),
+		[
+			[101, 1, 1500],
+			[102, 2, 200],
+		],
+	);
+	assert.deepEqual(items[0]?.options, [
+		{ id: 301, name: "Rice", quantity: 1 },
+		{ id: 302, name: "Extra chicken", quantity: 1 },
+	]);
+	assert.equal(orderTotalPence(items), 1700);
+});
+
+for (const [problem, response] of [
+	[
+		"repeats an item on the second page",
+		() =>
+			feedrAccountResponse({
+				...alexFeedrUser,
+				ccOrders: { ...secondPage, orders: firstPage.orders },
+			}),
+	],
+	[
+		"changes the number of orders between pages",
+		() =>
+			feedrAccountResponse({
+				...alexFeedrUser,
+				ccOrders: {
+					...secondPage,
+					pageInfo: { ...secondPage.pageInfo, count: 3 },
+				},
+			}),
+	],
+	[
+		"returns the next page for a different account",
+		() => feedrAccountResponse({ ...samFeedrUser, ccOrders: secondPage }),
+	],
+	[
+		"stops responding after the first page",
+		() => new Response(null, { status: 503 }),
+	],
+] as const) {
+	test(`if Feedr ${problem}, fuelr treats the order history as incomplete`, async (testContext) => {
+		const { orders } = await checkFeedrOrders(
+			testContext,
+			feedrAccountResponse({ ...alexFeedrUser, ccOrders: firstPage }),
+			response(),
+		);
+		assert.equal(orders, undefined);
+	});
+}
+
+test("fuelr uses the office’s date for lunch and leaves out breakfast, past orders, and orders for other offices", async (testContext) => {
+	testContext.mock.timers.enable({
+		apis: ["Date"],
+		now: new Date("2026-07-19T23:30:00Z"),
+	});
+	const monday = {
+		date: "2026-07-19T23:00:00Z",
+		meal: "lunch",
+		items: [
+			{
+				...orderedChickenBowl,
+				ccSupplierOrder: {
+					arrivalTime: "2026-07-20T11:30:00Z",
+					arrivalTimeEnd: "2026-07-20T12:00:00Z",
+				},
+			},
+		],
+	};
+	const orders = [
+		monday,
+		{ ...monday, meal: "breakfast" },
+		{ ...monday, date: "2026-07-18T23:00:00Z" },
+		{
+			...monday,
+			items: [{ ...orderedWater, accountLocation: { id: "other-office" } }],
+		},
+	];
+	const user = {
+		...alexFeedrUser,
+		ccOrders: {
+			orders,
+			pageInfo: { count: orders.length, offset: 0, hasMore: false },
+		},
+	} satisfies FeedrAccountData;
+	simulateFeedrApiResponses(
+		testContext,
+		cognitoTokenResponse(),
+		feedrAccountResponse(user),
+	);
+	const result = await signInToFeedr(
+		feedrCredentials.email,
+		feedrCredentials.password,
+	);
+	assert(typeof result === "object");
+	const lunches = result.verifiedUser.lunchOrders?.itemsByDate;
+	assert(lunches);
+	assert.deepEqual([...lunches.keys()], ["2026-07-20"]);
+	const items = lunches.get("2026-07-20");
+	assert(items && typeof items !== "string");
+	assert.equal(items.length, 1);
+	assert.deepEqual(items[0]?.delivery, { start: "12:30:00", end: "13:00:00" });
+});
+
+test("fuelr does not flag an ordered Water as sold out when a different vendor or delivery runs out", async (testContext) => {
+	const soldOutVendor = {
+		vendor: { id: orderedWater.vendor.id },
+		menuItems: {
+			pageInfo: { count: 1 },
+			items: [{ quantityRemaining: 0, liveMenuItem: { _id: "water" } }],
+		},
+	};
+	const timeslots = [
+		{
+			...wednesdayDelivery,
+			vendorMenus: [{ ...soldOutVendor, vendor: { id: "park-deli" } }],
+		},
+		{
+			...wednesdayDelivery,
+			startTime: "2026-12-23T13:30:00Z",
+			endTime: "2026-12-23T14:00:00Z",
+			vendorMenus: [soldOutVendor],
+		},
+	];
+	const { orders } = await checkFeedrOrders(
+		testContext,
+		feedrAccountResponse({
+			...alexFeedrUser,
+			ccOrders: wednesdayOrders(orderedWater),
+			upcomingCcMenus: [
+				{ ...wednesdayMenu, lunch: { ...wednesdayMenu.lunch, timeslots } },
+			],
+		}),
+	);
+	assert.equal(orders?.soldOutOrderItemIds.size, 0);
+});
+
+test("if the calendar lists an item missing from history, fuelr can’t confirm that day’s order", async (testContext) => {
+	const { orders } = await checkFeedrOrders(
+		testContext,
+		feedrAccountResponse({
+			...alexFeedrUser,
+			upcomingCcMenus: [
+				{
+					...wednesdayMenu,
+					lunch: {
+						...wednesdayMenu.lunch,
+						orderedItems: { items: [{ id: orderedWater.id }] },
+					},
+				},
+			],
+		}),
+	);
+	assert.equal(orders?.itemsByDate.get("2026-12-23"), "unknown");
+});
+
+test("when Feedr confirms an order but reports an error reading the price, fuelr keeps the food and leaves the total unknown", async (testContext) => {
+	const { orders } = await checkFeedrOrders(
+		testContext,
+		Response.json({
+			data: {
+				me: {
+					...alexFeedrUser,
+					ccOrders: wednesdayOrders({ ...orderedWater, price: null }),
+				} satisfies FeedrAccountData,
+			},
+			errors: [{ path: ["me", "ccOrders", "orders", 0, "items", 0, "price"] }],
+		}),
+	);
+	const items = orders?.itemsByDate.get("2026-12-23");
+	assert(items && typeof items !== "string");
+	assert.equal(items[0]?.name, "Water");
+	assert.equal(orderTotalPence(items), undefined);
+});
+
+test("View order keeps two separately purchased Waters distinct and leaves a missing price, vendor, or delivery time unknown", async (testContext) => {
+	const { orders } = await checkFeedrOrders(
+		testContext,
+		feedrAccountResponse({
+			...alexFeedrUser,
+			ccOrders: wednesdayOrders(orderedWater, {
+				...orderedWater,
+				id: 103,
+				vendor: null,
+				ccSupplierOrder: null,
+				price: null,
+			}),
+		}),
+	);
+	const { days } = reconcileLunchOrders([], orders, new Map(), "2026-12-21");
+	const [day] = days;
+	assert(day?.status === "ordered");
+	assert.deepEqual(
+		day.items.map((item) => item.feedrOrderItemId),
+		[102, 103],
+	);
+	const dialog = JSON.stringify(lunchOrderView(day, "London office"));
+	assert.match(dialog, /Example Kitchen.*12:30–13:00.*Water · £1/);
+	assert.match(
+		dialog,
+		/Vendor unknown.*Delivery time unknown.*Water · Price unavailable/,
+	);
+	assert.match(dialog, /Total unavailable/);
+	assert.doesNotMatch(dialog, /£1 total|2 × Water/);
+});
+
+test("if Feedr omits the office for Wednesday’s order, fuelr leaves that order unverified and still shows Thursday’s lunch", async (testContext) => {
+	const { orders } = await checkFeedrOrders(
+		testContext,
+		feedrAccountResponse({
+			...alexFeedrUser,
+			ccOrders: wednesdayOrders({ ...orderedWater, accountLocation: null }),
+		}),
+	);
+	const thursday = {
+		date: Temporal.PlainDate.from("2026-12-24"),
+		status: "waiting-for-menu",
+	} as const;
+	const { days, verifiedOrders } = reconcileLunchOrders(
+		[thursday],
+		orders,
+		new Map(),
+		"2026-12-21",
+	);
+	const [wednesday, nextDay] = days;
+	assert(wednesday?.status === "order-unknown");
+	assert.match(
+		JSON.stringify(lunchOrderView(wednesday, "London office")),
+		/which office/,
+	);
+	assert.equal(verifiedOrders.size, 0);
+	assert.deepEqual(nextDay, thursday);
+});

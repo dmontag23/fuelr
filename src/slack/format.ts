@@ -25,9 +25,19 @@ export function formatPrice(pence: number) {
 	return pounds.format(pence / 100);
 }
 
-export function formatSlackTime(date: Date) {
+export function creditSummary({ creditPence }: { creditPence?: number }) {
+	return creditPence === undefined
+		? "Credit amount unknown"
+		: `${formatPrice(creditPence)} credit left`;
+}
+
+export function formatSlackTime(
+	date: Date,
+	format: "time" | "date-and-time" = "time",
+) {
 	const seconds = Math.floor(date.getTime() / 1000);
-	return `<!date^${seconds}^{time}|${date.toUTCString()}>`;
+	const tokens = format === "time" ? "{time}" : "{date_short_pretty} at {time}";
+	return `<!date^${seconds}^${tokens}|${date.toUTCString()}>`;
 }
 
 export function formatDeliveryDate(date: Temporal.PlainDate) {

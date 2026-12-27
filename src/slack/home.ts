@@ -21,6 +21,7 @@ import {
 	availabilityLabels,
 	availabilitySummary,
 } from "./lunch-availability.ts";
+import { orderLabels, orderSummary, showsOrderStatus } from "./lunch-order.ts";
 
 export const homeHelpAction = "home_help";
 export const refreshPlanAction = "refresh_plan";
@@ -60,7 +61,7 @@ export const planUnavailableView = {
 
 const statusLabels = {
 	draft: "📝 Draft order",
-	ordered: "✅ Ordered on Feedr",
+	...orderLabels,
 	...availabilityLabels,
 } satisfies Record<LunchDay["status"], string>;
 
@@ -83,6 +84,8 @@ export const homeHelp = {
 				text: [
 					`*${statusLabels.draft}*\nThis is a suggestion. You haven’t ordered it yet.`,
 					`*${statusLabels.ordered}*\nFeedr has confirmed your order for this date.`,
+					`*${statusLabels.cancelled}*\nFeedr no longer lists the order. fuelr won’t prepare a replacement automatically.`,
+					`*${statusLabels["order-unknown"]}*\nChoose Refresh to check the order again.`,
 					`*${statusLabels.open}*\nFeedr is taking orders for this delivery.`,
 					`*${statusLabels.scheduled}*\nChoose View details to check each delivery’s deadline.`,
 					`*${statusLabels["no-service"]}*\nYour office has no lunch delivery that day.`,
@@ -109,8 +112,8 @@ function planHeading(days: readonly LunchDay[]) {
 }
 
 function lunchSummary(day: LunchDay) {
-	if (day.status !== "draft" && day.status !== "ordered")
-		return availabilitySummary(day);
+	if (showsOrderStatus(day)) return orderSummary(day);
+	if (day.status !== "draft") return availabilitySummary(day);
 	const items = day.items.map(({ name, quantity, options }) => {
 		const item = quantity === 1 ? name : `${quantity} × ${name}`;
 		return formatItemDescription(item, options);
@@ -146,20 +149,22 @@ function lunchRow(days: readonly LunchDay[]): LayoutBlock {
 			type: "section",
 			text: { type: "mrkdwn", text: `*${date}* · ${status}` },
 		};
-		if (day.status !== "ordered") {
-			const isDraft = day.status === "draft";
-			const label = isDraft ? "Review order" : "View details";
-			const button: Button = {
-				type: "button",
-				action_id: isDraft ? reviewOrderAction : lunchDetailsAction,
-				text: { type: "plain_text", text: label },
-				accessibility_label: `${label} for ${date}`,
-				value: day.date.toString(),
-				style: isDraft ? "primary" : undefined,
-			};
-			card.child_blocks.push({ type: "actions", elements: [button] });
-			heading.accessory = button;
-		}
+		const isDraft = day.status === "draft";
+		const label = isDraft
+			? "Review order"
+			: day.status === "ordered"
+				? "View order"
+				: "View details";
+		const button: Button = {
+			type: "button",
+			action_id: isDraft ? reviewOrderAction : lunchDetailsAction,
+			text: { type: "plain_text", text: label },
+			accessibility_label: `${label} for ${date}`,
+			value: day.date.toString(),
+			style: isDraft ? "primary" : undefined,
+		};
+		card.child_blocks.push({ type: "actions", elements: [button] });
+		heading.accessory = button;
 		cards.push(card);
 		fallback.push(heading, ...details);
 	}
@@ -182,7 +187,7 @@ export function homeView(plan: LunchPlan, refreshedAt: Date) {
 	const { name, company, office } = plan.account;
 	const blocks: KnownBlock[] = [
 		heading,
-		planContext(`✅ Connected as ${name} · ${company} · ${office}`),
+		planContext(`Connected as ${name} · ${company} · ${office}`),
 	];
 
 	if (!plan.days.length) {

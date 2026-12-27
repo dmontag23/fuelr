@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type {
-	LoadLunchPlan,
+	VerifiedFeedrAccount,
 	VerifiedFeedrUser,
 } from "#src/accounts/account-access.ts";
 import {
@@ -10,6 +10,7 @@ import {
 	signInWithPassword,
 } from "./authentication.ts";
 import { feedrLunchCalendar, readLunchCalendar } from "./lunch-calendar.ts";
+import { feedrOrderPage, readLunchOrders } from "./lunch-orders.ts";
 
 const requiredText = z.string().trim().min(1);
 const officeTimeZone = requiredText.refine((timeZone) => {
@@ -33,6 +34,7 @@ const feedrUser = z.object({
 		timezone: officeTimeZone,
 	}),
 	upcomingCcMenus: feedrLunchCalendar.optional().catch(undefined),
+	ccOrders: feedrOrderPage.optional().catch(undefined),
 });
 
 export type FeedrAccountData = z.input<typeof feedrUser>;
@@ -49,7 +51,16 @@ const accountResponse = z.object({
 		.optional(),
 });
 
-async function readFeedrAccount(session: FeedrSession) {
+interface OrderPeriod {
+	periodStart: string;
+	periodEnd: string;
+}
+
+async function fetchLunchPlanPage(
+	session: FeedrSession,
+	period: OrderPeriod,
+	offset: number,
+) {
 	const response = await fetch("https://feedr.co/api/graphql", {
 		method: "POST",
 		headers: {
@@ -58,17 +69,36 @@ async function readFeedrAccount(session: FeedrSession) {
 		},
 		body: JSON.stringify({
 			operationName: "FuelrLunchPlan",
-			query: `query FuelrLunchPlan($filters: CCMenuItemFilters!) {
+			query: `query FuelrLunchPlan($filters: CCMenuItemFilters!, $orders: CCUserOrderQueryInput!, $includeCalendar: Boolean!) {
 				me {
 					id fullName account { id name } accountLocation { id label timezone }
-					upcomingCcMenus {
+					ccOrders(input: $orders) {
+						pageInfo { offset count hasMore }
+						orders {
+							date meal
+							items {
+								id name qty price
+								accountLocation { id }
+								vendor { id companyName }
+								ccSupplierOrder { arrivalTime arrivalTimeEnd }
+								liveMenuItem { coreLiveItem { _id } }
+								options { items { id name qty } }
+							}
+						}
+					}
+					upcomingCcMenus @include(if: $includeCalendar) {
 						date
 						lunch {
 							menuIsPublished availableSubsidy
+							orderedItems(input: {acrossAllLocations: false}) { items { id } }
 							timeslots {
 								startTime endTime ordersAreOpen ordersCloseTime
 								vendorMenus(input: {}) {
-									menuItems(limit: 1, filters: $filters) { pageInfo { count } }
+									vendor { id }
+									menuItems(limit: 200, filters: $filters) {
+										pageInfo { count }
+										items { quantityRemaining liveMenuItem { _id } }
+									}
 								}
 							}
 						}
@@ -76,6 +106,8 @@ async function readFeedrAccount(session: FeedrSession) {
 				}
 			}`,
 			variables: {
+				orders: { ...period, limit: 50, offset },
+				includeCalendar: offset === 0,
 				filters: {
 					menuItemType: ["main", "side", "drink"],
 					dietaries: [],
@@ -93,16 +125,86 @@ async function readFeedrAccount(session: FeedrSession) {
 		return "unauthenticated";
 	if (!data?.me) throw new Error("Feedr did not confirm the account.");
 	const user = data.me;
-	// A calendar error must not prevent sign-in or turn a failed read into “no service”.
-	let calendar = user.upcomingCcMenus;
+	// A failed lunch check must not prevent sign-in or imply a cancellation.
 	for (const { path } of errors ?? []) {
+		if (path?.[0] === "me" && path[1] === "ccOrders") {
+			const order =
+				path[2] === "orders" && typeof path[3] === "number"
+					? user.ccOrders?.orders[path[3]]
+					: undefined;
+			const item =
+				path[4] === "items" && typeof path[5] === "number"
+					? order?.items?.[path[5]]
+					: undefined;
+			if (item && path[6] === "price") item.price = undefined;
+			else if (order) order.items = undefined;
+			else user.ccOrders = undefined;
+			continue;
+		}
 		if (path?.[0] !== "me" || path[1] !== "upcomingCcMenus")
 			throw new Error("Feedr did not confirm the account.");
-		const day = typeof path[2] === "number" ? calendar?.[path[2]] : undefined;
-		if (!day) calendar = undefined;
+		const day =
+			typeof path[2] === "number" ? user.upcomingCcMenus?.[path[2]] : undefined;
+		if (!day) user.upcomingCcMenus = undefined;
 		else if (day.lunch === null) day.lunch = undefined;
 	}
+	return user;
+}
+
+async function readAllOrderPages(
+	session: FeedrSession,
+	user: z.output<typeof feedrUser>,
+	period: OrderPeriod,
+	checkedAt: Date,
+) {
+	let page = user.ccOrders;
+	if (!page) return;
+	const count = page.pageInfo.count;
+	const orders: typeof page.orders = [];
+	while (page) {
+		if (page.pageInfo.offset !== orders.length || page.pageInfo.count !== count)
+			return;
+		orders.push(...page.orders);
+		if (!page.pageInfo.hasMore) {
+			if (orders.length !== count) return;
+			return readLunchOrders(
+				orders,
+				user.upcomingCcMenus,
+				user.accountLocation,
+				checkedAt,
+				period.periodEnd,
+			);
+		}
+		if (!page.orders.length || orders.length >= count) return;
+		const nextPage = await fetchLunchPlanPage(session, period, orders.length);
+		if (
+			nextPage === "unauthenticated" ||
+			nextPage.id !== user.id ||
+			nextPage.account.id !== user.account.id ||
+			nextPage.accountLocation.id !== user.accountLocation.id
+		)
+			return;
+		page = nextPage.ccOrders;
+	}
+}
+
+async function readFeedrAccount(session: FeedrSession) {
+	const checkedAt = new Date(Date.now());
+	const now = Temporal.Instant.fromEpochMilliseconds(checkedAt.getTime());
+	// The first request also discovers the office time zone. Include the start
+	// of today in every zone, then discard earlier dates in office time.
+	const period = {
+		periodStart: now.subtract({ hours: 26 }).toString(),
+		periodEnd: now
+			.toZonedDateTimeISO("UTC")
+			.add({ months: 6 })
+			.toInstant()
+			.toString(),
+	};
+	const user = await fetchLunchPlanPage(session, period, 0);
+	if (user === "unauthenticated") return user;
 	const timeZone = user.accountLocation.timezone;
+	const calendar = user.upcomingCcMenus;
 	return {
 		userId: user.id,
 		name: user.fullName,
@@ -111,13 +213,14 @@ async function readFeedrAccount(session: FeedrSession) {
 		officeId: user.accountLocation.id,
 		office: user.accountLocation.label,
 		timeZone,
-		lunchCalendar:
-			calendar &&
-			readLunchCalendar(
-				calendar,
-				timeZone,
-				Temporal.Instant.fromEpochMilliseconds(Date.now()),
-			),
+		lunchCalendar: calendar && readLunchCalendar(calendar, timeZone, now),
+		// A failed page must never turn a previously accepted order into a cancellation.
+		lunchOrders: await readAllOrderPages(
+			session,
+			user,
+			period,
+			checkedAt,
+		).catch(() => undefined),
 	} satisfies VerifiedFeedrUser;
 }
 
@@ -143,11 +246,11 @@ export async function signInToFeedr(
 	}
 }
 
-export const loadFeedrLunchPlan: LoadLunchPlan = async (
-	account,
-	saveFeedrSession,
-	verifiedUser,
-) => {
+export async function readConnectedFeedrUser(
+	account: VerifiedFeedrAccount,
+	saveFeedrSession: (session: string) => Promise<void>,
+	verifiedUser?: VerifiedFeedrUser,
+): Promise<VerifiedFeedrUser | "session-expired"> {
 	const session = readFeedrSession(account.feedrSession);
 	// Sign-in just checked this user. Later visits always check Feedr again.
 	let user: VerifiedFeedrUser | "unauthenticated" =
@@ -168,7 +271,5 @@ export const loadFeedrLunchPlan: LoadLunchPlan = async (
 		user.companyId !== account.companyId
 	)
 		return "session-expired";
-	const { name, company, office, lunchCalendar } = user;
-	if (!lunchCalendar) throw new Error("Feedr did not return a lunch calendar.");
-	return { account: { name, company, office }, days: lunchCalendar };
-};
+	return user;
+}

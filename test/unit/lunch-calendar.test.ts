@@ -68,7 +68,7 @@ test("when it’s still Sunday in New York, Home starts with Monday’s lunch in
 	assert(layout);
 	assert.partialDeepStrictEqual(layout.rows[0]?.items[0]?.block, {
 		title: { text: "Mon 20 Jul" },
-		subtitle: { text: "🟢 Open for orders" },
+		subtitle: { text: "🔵 Open for orders" },
 		child_blocks: [
 			{ text: { text: "12:30–13:00" } },
 			{ elements: [{ text: "Order by 10:00\n£18 credit left" }] },
@@ -123,11 +123,13 @@ const unavailableLunches = [
 			ordersCloseTime: "2026-12-22T17:00:00Z",
 		}),
 		explanation: "Ordering for Wednesday’s 12:30 delivery has ended.",
+		expectNoOrderMessage: true,
 	},
 ] satisfies {
 	condition: string;
 	lunch: FeedrLunchCalendar[number]["lunch"];
 	explanation: string;
+	expectNoOrderMessage?: boolean;
 }[];
 
 for (const scenario of unavailableLunches) {
@@ -135,7 +137,11 @@ for (const scenario of unavailableLunches) {
 		const plan = wednesdayPlan(scenario.lunch);
 		const details = JSON.stringify(lunchDetailsView(plan, "2026-12-23"));
 		assert(details.includes(scenario.explanation));
-		assert.doesNotMatch(details, /no order on Feedr|Review order/);
+		assert.doesNotMatch(details, /Review order/);
+		assert.equal(
+			details.includes("You have no order on Feedr."),
+			scenario.expectNoOrderMessage ?? false,
+		);
 		if (scenario.lunch?.timeslots?.[0]?.ordersCloseTime === null)
 			assert.doesNotMatch(details, /Deadline|Order by/);
 	});

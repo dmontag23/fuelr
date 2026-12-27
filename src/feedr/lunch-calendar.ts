@@ -5,7 +5,7 @@ import {
 	orderingStatus,
 } from "#src/lunch/availability.ts";
 
-const feedrDateTime = z.string().transform((timestamp, context) => {
+export const feedrDateTime = z.string().transform((timestamp, context) => {
 	try {
 		return Temporal.Instant.from(timestamp);
 	} catch {
@@ -14,8 +14,18 @@ const feedrDateTime = z.string().transform((timestamp, context) => {
 	}
 });
 const vendorMenu = z.object({
+	vendor: z.object({ id: z.string().trim().min(1) }).nullish(),
 	menuItems: z.object({
 		pageInfo: z.object({ count: z.int().nonnegative() }),
+		items: z
+			.array(
+				z.object({
+					quantityRemaining: z.int().nonnegative().nullable(),
+					liveMenuItem: z.object({ _id: z.string().trim().min(1) }),
+				}),
+			)
+			.optional()
+			.catch(undefined),
 	}),
 });
 const timeSlot = z.object({
@@ -28,6 +38,9 @@ const timeSlot = z.object({
 const lunchService = z.object({
 	menuIsPublished: z.boolean(),
 	availableSubsidy: z.number().nonnegative().nullish().catch(undefined),
+	orderedItems: z
+		.object({ items: z.array(z.object({ id: z.int().positive() })) })
+		.nullish(),
 	timeslots: z.array(timeSlot).nullish().catch(undefined),
 });
 
@@ -42,8 +55,8 @@ export const feedrLunchCalendar = z.array(
 export type FeedrTimeSlot = z.input<typeof timeSlot>;
 export type FeedrLunchCalendar = z.input<typeof feedrLunchCalendar>;
 
-// Feedr quotes remaining employer credit in pounds and item prices in pence.
-function creditInPence(pounds: number | null | undefined) {
+// Feedr quotes both remaining credit and accepted order totals in pounds.
+export function poundsToPence(pounds: number | null | undefined) {
 	if (pounds == null) return;
 	const pence = Math.round(pounds * 100);
 	if (Number.isSafeInteger(pence) && pence / 100 === pounds) return pence;
@@ -62,7 +75,7 @@ export function readLunchCalendar(
 	): LunchAvailability {
 		if (lunch === null) return { date, status: "no-service" };
 		if (!lunch) return { date, status: "unknown" };
-		const day = { date, creditPence: creditInPence(lunch.availableSubsidy) };
+		const day = { date, creditPence: poundsToPence(lunch.availableSubsidy) };
 		if (!lunch.menuIsPublished) return { ...day, status: "waiting-for-menu" };
 		if (!lunch.timeslots) return { ...day, status: "unknown" };
 

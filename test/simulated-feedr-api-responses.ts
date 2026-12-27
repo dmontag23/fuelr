@@ -7,6 +7,11 @@ import type {
 	FeedrTimeSlot,
 } from "#src/feedr/lunch-calendar.ts";
 
+export type FeedrOrderPage = NonNullable<FeedrAccountData["ccOrders"]>;
+export type FeedrOrderItem = NonNullable<
+	FeedrOrderPage["orders"][number]["items"]
+>[number];
+
 export const wednesdayDelivery = {
 	startTime: "2026-12-23T12:30:00.000Z",
 	endTime: "2026-12-23T13:00:00.000Z",
@@ -34,7 +39,50 @@ export const alexFeedrUser = {
 		timezone: "Europe/London",
 	},
 	upcomingCcMenus: [],
+	ccOrders: {
+		pageInfo: { offset: 0, count: 0, hasMore: false },
+		orders: [],
+	},
 } satisfies FeedrAccountData;
+
+export const orderedChickenBowl = {
+	id: 101,
+	name: "Chicken bowl",
+	qty: 1,
+	price: 15,
+	accountLocation: { id: alexFeedrUser.accountLocation.id },
+	vendor: { id: "kitchen", companyName: "Example Kitchen" },
+	ccSupplierOrder: {
+		arrivalTime: wednesdayDelivery.startTime,
+		arrivalTimeEnd: wednesdayDelivery.endTime,
+	},
+	liveMenuItem: { coreLiveItem: { _id: "bowl" } },
+	options: {
+		items: [
+			{ id: 301, name: "Rice", qty: 1 },
+			{ id: 302, name: "Extra chicken", qty: 1 },
+		],
+	},
+} satisfies FeedrOrderItem;
+
+export const orderedWater = {
+	...orderedChickenBowl,
+	id: 102,
+	name: "Water",
+	price: 1,
+	liveMenuItem: { coreLiveItem: { _id: "water" } },
+	options: { items: [] },
+} satisfies FeedrOrderItem;
+
+export function wednesdayOrders(...items: FeedrOrderItem[]): FeedrOrderPage {
+	const orders = items.length
+		? [{ date: wednesdayMenu.date, meal: "lunch", items }]
+		: [];
+	return {
+		pageInfo: { offset: 0, count: orders.length, hasMore: false },
+		orders,
+	};
+}
 
 export const samFeedrUser = {
 	...alexFeedrUser,

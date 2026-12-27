@@ -30,10 +30,13 @@ import {
 	cognitoTokens,
 	feedrAccountResponse,
 	feedrCredentials,
+	orderedChickenBowl,
+	orderedWater,
 	samFeedrUser,
 	simulateFeedrApiResponses,
 	wednesdayDelivery,
 	wednesdayMenu,
+	wednesdayOrders,
 } from "../simulated-feedr-api-responses.ts";
 import { createTestDatabase } from "./database.ts";
 
@@ -46,7 +49,10 @@ type SlackRequestPayload =
 			BlockButtonAction,
 			"type" | "team" | "user" | "trigger_id" | "actions" | "api_app_id"
 	  > & {
-			view?: Pick<NonNullable<BlockButtonAction["view"]>, "private_metadata">;
+			view?: Pick<
+				NonNullable<BlockButtonAction["view"]>,
+				"private_metadata" | "hash"
+			>;
 	  })
 	| { type: "url_verification"; challenge: string };
 
@@ -146,7 +152,7 @@ function homeButtonClick(
 	);
 	return {
 		...buttonClick(homeButton(view, label), userId, triggerId),
-		view: { private_metadata: view.private_metadata },
+		view: { private_metadata: view.private_metadata, hash: "original-home" },
 	} satisfies SlackRequestPayload;
 }
 
@@ -303,6 +309,28 @@ async function startTestServer(
 		});
 	}
 
+	async function openLunchDialog(
+		home: HomeView,
+		label: "View details" | "View order",
+	) {
+		const nextCall = slackApiCalls.length;
+		const response = await postSignedRequest(homeButtonClick(home, label));
+		assert.equal(response.status, 200);
+		await testContext.waitFor(() => assert(slackApiCalls[nextCall + 2]));
+		const details = slackApiCalls[nextCall + 1];
+		assert(
+			details?.method === "views.update" && details.args.view.type === "modal",
+		);
+		const refreshedHome = slackApiCalls[nextCall + 2];
+		assert(
+			refreshedHome?.method === "views.publish" &&
+				"user_id" in refreshedHome.args &&
+				refreshedHome.args.view.type === "home",
+		);
+		assert.equal(refreshedHome.args.hash, "original-home");
+		return { dialog: details.args.view, home: refreshedHome.args.view };
+	}
+
 	function signInFromHome(prompt: HomeView, label: string) {
 		const openBrowser = homeButton(prompt, label);
 		assert(openBrowser.url, `${label} should open the browser directly`);
@@ -392,6 +420,7 @@ async function startTestServer(
 		},
 		nextHome,
 		openHome,
+		openLunchDialog,
 		startSignIn,
 		connectMember,
 		startFeedrAccountSwitch,
@@ -935,10 +964,7 @@ test("if fuelr starts with the wrong encryption key, restoring the original key 
 	assert(!readLog().includes(wrongKey));
 	assert(!readLog().includes(testEnvironment.FUELR_SESSION_KEY));
 	await server.restartServer();
-	const retry = {
-		...buttonClick(homeButton(unavailable, "Try again"), "U1", "retry"),
-		view: { private_metadata: unavailable.private_metadata },
-	} satisfies SlackRequestPayload;
+	const retry = homeButtonClick(unavailable, "Try again", "U1", "retry");
 	const restored = await server.nextHome("U1", retry);
 	assert.equal(restored.private_metadata, server.linkId);
 	homeButton(restored, "Review order");
@@ -1475,19 +1501,272 @@ test("Home checks Feedr at sign-in and on Refresh, and View details checks the s
 		JSON.stringify(refreshed),
 		/Review order|Ordered on Feedr/,
 	);
-	const click = homeButtonClick(refreshed, "View details");
-	const nextCall = server.slackApiCalls.length;
-	assert.equal((await server.postSignedRequest(click)).status, 200);
-	await testContext.waitFor(() => assert(server.slackApiCalls[nextCall + 1]));
-	const details = server.slackApiCalls[nextCall + 1];
-	assert(
-		details?.method === "views.update" && details.args.view.type === "modal",
+	const { dialog: details } = await server.openLunchDialog(
+		refreshed,
+		"View details",
 	);
 	assert.match(
-		JSON.stringify(details.args.view),
+		JSON.stringify(details),
 		/Wed 23 Dec · London office.*£1\.55 credit left.*isn’t accepting orders/,
 	);
 	assert.equal(server.feedrRequests.length, 4);
+});
+
+test("Home finds an order missing from the calendar and View order confirms the bowl is still ordered after it sells out", async (testContext) => {
+	testContext.mock.timers.enable({ apis: ["Date"], now: planLoadedAt });
+	const user = {
+		...alexFeedrUser,
+		ccOrders: wednesdayOrders(orderedChickenBowl),
+	};
+	const delivery = {
+		...wednesdayDelivery,
+		vendorMenus: [
+			{
+				vendor: { id: orderedChickenBowl.vendor.id },
+				menuItems: {
+					pageInfo: { count: 1 },
+					items: [{ quantityRemaining: 0, liveMenuItem: { _id: "bowl" } }],
+				},
+			},
+		],
+	};
+	const server = await startTestServer(testContext, {
+		feedrResponses: [
+			cognitoTokenResponse(),
+			feedrAccountResponse(user),
+			feedrAccountResponse({
+				...user,
+				upcomingCcMenus: [
+					{
+						...wednesdayMenu,
+						lunch: {
+							...wednesdayMenu.lunch,
+							availableSubsidy: 3,
+							timeslots: [delivery],
+						},
+					},
+				],
+			}),
+		],
+	});
+	const home = await server.connectMember("U1");
+	assert.match(
+		JSON.stringify(home),
+		/Wed 23 Dec.*Ordered on Feedr.*Chicken bowl.*Rice and Extra chicken.*Example Kitchen · £15/,
+	);
+	const { dialog: details } = await server.openLunchDialog(home, "View order");
+	const text = JSON.stringify(details);
+	assert.match(text, /Ordered on Feedr/);
+	assert.match(text, /12:30–13:00/);
+	assert.match(text, /Example Kitchen/);
+	assert.match(text, /Chicken bowl.*Rice and Extra chicken/);
+	assert.match(text, /still ordered.*sold out.*may not get it back/);
+	assert.match(text, /£15 total.*£3 credit left/);
+	assert.doesNotMatch(
+		text,
+		/Previously|Review order|Place order|Cancelled on Feedr/,
+	);
+	await using database = await openDatabase(server.databaseUrl);
+	const lunch = await database
+		.selectFrom("lunch")
+		.selectAll()
+		.executeTakeFirstOrThrow();
+	assert.partialDeepStrictEqual(lunch.last_verified_feedr_order, {
+		status: "ordered",
+		items: [
+			{
+				feedrOrderItemId: 101,
+				name: "Chicken bowl",
+				costPence: 1500,
+				menuItemId: "bowl",
+				vendor: { id: "kitchen" },
+				options: [
+					{ id: 301, name: "Rice" },
+					{ id: 302, name: "Extra chicken" },
+				],
+			},
+		],
+	});
+	assert.doesNotMatch(
+		JSON.stringify(lunch),
+		/quantityRemaining|creditPence|soldOut/,
+	);
+});
+
+test("Home shows a substitution, remembers a full cancellation after restart, and shows a later website order", async (testContext) => {
+	testContext.mock.timers.enable({ apis: ["Date"], now: planLoadedAt });
+	const salad = {
+		...orderedChickenBowl,
+		id: 103,
+		name: "Lentil salad",
+		price: 11,
+		liveMenuItem: null,
+		options: { items: [] },
+	};
+	const cancelled = { ...alexFeedrUser, upcomingCcMenus: [wednesdayMenu] };
+	const server = await startTestServer(testContext, {
+		feedrResponses: [
+			cognitoTokenResponse(),
+			feedrAccountResponse({
+				...alexFeedrUser,
+				ccOrders: wednesdayOrders(orderedChickenBowl),
+			}),
+			feedrAccountResponse({
+				...alexFeedrUser,
+				ccOrders: wednesdayOrders(salad),
+			}),
+			feedrAccountResponse(cancelled),
+			feedrAccountResponse(cancelled),
+			feedrAccountResponse({
+				...alexFeedrUser,
+				ccOrders: wednesdayOrders(orderedWater),
+			}),
+		],
+	});
+	const home = await server.connectMember("U1");
+	const nextHome = await server.nextHome(
+		"U1",
+		homeButtonClick(home, "Refresh"),
+	);
+	assert.match(
+		JSON.stringify(nextHome),
+		/Ordered on Feedr.*Lentil salad.*£11.*Previously.*Chicken bowl/,
+	);
+	const cancellation = await server.openLunchDialog(nextHome, "View order");
+	assert.match(JSON.stringify(cancellation.dialog), /Cancelled on Feedr/);
+	assert.match(JSON.stringify(cancellation.home), /Cancelled on Feedr/);
+	assert.doesNotMatch(
+		JSON.stringify(cancellation.home),
+		/Lentil salad|View order/,
+	);
+	await server.restartServer();
+	const afterRestart = await server.openHome("U1");
+	assert.match(JSON.stringify(afterRestart), /Wed 23 Dec.*Cancelled on Feedr/);
+	assert.doesNotMatch(
+		JSON.stringify(afterRestart),
+		/Review order|View order|Open for orders|Lentil salad/,
+	);
+	const laterOrder = await server.openHome("U1");
+	assert.match(
+		JSON.stringify(laterOrder),
+		/Wed 23 Dec.*Ordered on Feedr.*Water.*£1/,
+	);
+	assert.doesNotMatch(
+		JSON.stringify(laterOrder),
+		/Cancelled on Feedr|Lentil salad/,
+	);
+	for (const request of server.feedrRequests.slice(1)) {
+		assert.match(await request.text(), /"query":"query /);
+	}
+});
+
+test("fuelr updates the saved order and its verification time only when Feedr confirms what’s still ordered", async (testContext) => {
+	testContext.mock.timers.enable({ apis: ["Date"], now: planLoadedAt });
+	const waterPair = { ...orderedWater, qty: 2, price: 2 };
+	const user = {
+		...alexFeedrUser,
+		ccOrders: wednesdayOrders(waterPair, orderedChickenBowl),
+	};
+	const partialResponse = () =>
+		Response.json({
+			data: { me: user },
+			errors: [{ path: ["me", "ccOrders", "orders", 0, "items"] }],
+		});
+	const server = await startTestServer(testContext, {
+		feedrResponses: [
+			cognitoTokenResponse(),
+			feedrAccountResponse(user),
+			partialResponse(),
+			feedrAccountResponse({ ...alexFeedrUser, ccOrders: undefined }),
+			feedrAccountResponse({
+				...alexFeedrUser,
+				ccOrders: wednesdayOrders(waterPair),
+			}),
+		],
+	});
+	const home = await server.connectMember("U1");
+	assert.match(JSON.stringify(home), /2 × Water.*Chicken bowl.*£17/);
+	testContext.mock.timers.tick(60_000);
+	const unchecked = await server.openHome("U1");
+	assert.match(JSON.stringify(unchecked), /Couldn’t check order/);
+	const { dialog: details } = await server.openLunchDialog(
+		unchecked,
+		"View details",
+	);
+	assert.match(
+		JSON.stringify(details),
+		/Last checked.*2 × Water.*Chicken bowl/,
+	);
+	assert.doesNotMatch(
+		JSON.stringify(details),
+		/Cancelled on Feedr|no order on Feedr/,
+	);
+	await using database = await openDatabase(server.databaseUrl);
+	const readSavedLunch = () =>
+		database
+			.selectFrom("lunch")
+			.select(["last_verified_feedr_order", "feedr_order_last_verified_at"])
+			.executeTakeFirstOrThrow();
+	const lunchAfterFailedCheck = await readSavedLunch();
+	assert.deepEqual(
+		lunchAfterFailedCheck.feedr_order_last_verified_at,
+		planLoadedAt,
+	);
+	assert.partialDeepStrictEqual(
+		lunchAfterFailedCheck.last_verified_feedr_order,
+		{
+			status: "ordered",
+			items: [
+				{ feedrOrderItemId: 102, quantity: 2, costPence: 200 },
+				{ feedrOrderItemId: 101 },
+			],
+		},
+	);
+	const latest = await server.openHome("U1");
+	assert.match(
+		JSON.stringify(latest),
+		/Ordered on Feedr.*2 × Water.*Example Kitchen · £2/,
+	);
+	const lunchAfterSuccessfulCheck = await readSavedLunch();
+	assert.deepEqual(
+		lunchAfterSuccessfulCheck.feedr_order_last_verified_at,
+		new Date(),
+	);
+	const updatedOrder = lunchAfterSuccessfulCheck.last_verified_feedr_order;
+	assert.equal(updatedOrder.status, "ordered");
+	assert.deepEqual(
+		updatedOrder.items.map((item) => item.feedrOrderItemId),
+		[102],
+	);
+});
+
+test("fuelr keeps an order through its delivery day and removes it on the next day’s check", async (testContext) => {
+	testContext.mock.timers.enable({
+		apis: ["Date"],
+		now: new Date("2026-12-23T23:59:00Z"),
+	});
+	const server = await startTestServer(testContext, {
+		feedrResponses: [
+			cognitoTokenResponse(),
+			feedrAccountResponse({
+				...alexFeedrUser,
+				ccOrders: wednesdayOrders(orderedWater),
+			}),
+			feedrAccountResponse(),
+		],
+	});
+	const home = await server.connectMember("U1");
+	assert.match(JSON.stringify(home), /Wed 23 Dec.*Ordered on Feedr.*Water/);
+	await using database = await openDatabase(server.databaseUrl);
+	const lunches = database.selectFrom("lunch").selectAll();
+	assert.equal((await lunches.execute()).length, 1);
+	testContext.mock.timers.tick(60_000);
+	const nextMorning = await server.openHome("U1");
+	assert.doesNotMatch(
+		JSON.stringify(nextMorning),
+		/Wed 23 Dec|Water|Cancelled on Feedr/,
+	);
+	assert.deepEqual(await lunches.execute(), []);
 });
 
 test("if the user switches Feedr accounts while fuelr checks Wednesday’s lunch, the dialog hides the previous account’s details", async (testContext) => {
@@ -1518,13 +1797,26 @@ test("if the user switches Feedr accounts while fuelr checks Wednesday’s lunch
 		assert.equal((await accountSwitch.submitForm(form)).status, 200);
 		assert.match(JSON.stringify(server.slackApiCalls.at(-1)), /Sam Patel/);
 	} finally {
-		pendingCalendar.resolve(feedrAccountResponse(alexCalendar));
+		pendingCalendar.resolve(
+			feedrAccountResponse({
+				...alexCalendar,
+				ccOrders: wednesdayOrders(orderedChickenBowl),
+			}),
+		);
 	}
 	await server.stopServer();
 	const updatedDialog = server.slackApiCalls.at(-1);
 	assert.equal(updatedDialog?.method, "views.update");
 	assert.match(JSON.stringify(updatedDialog), /return to Home/);
-	assert.doesNotMatch(JSON.stringify(updatedDialog), /London office|12:30|£18/);
+	assert.doesNotMatch(
+		JSON.stringify(updatedDialog),
+		/London office|12:30|£18|Chicken bowl/,
+	);
+	await using database = await openDatabase(server.databaseUrl);
+	assert.deepEqual(
+		await database.selectFrom("lunch").selectAll().execute(),
+		[],
+	);
 });
 
 test("if Feedr omits the calendar, Home offers a retry without asking the user to sign in again", async (testContext) => {

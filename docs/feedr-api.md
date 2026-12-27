@@ -290,6 +290,16 @@ On 27 December 2026, one read of `me.upcomingCcMenus` returned the same eight da
 
 For each vendor, `menuItems(limit: 1, filters: $filters) { pageInfo { count } }` correctly indicated whether the full list contained any mains, sides, or drinks. The check covered one vendor and one delivery per published date. It did not verify item order or multiple deliveries.
 
+### Accepted orders and quantities
+
+On 27 December 2026, a single query for `me.ccOrders(input: $orders)` and `me.upcomingCcMenus` returned the same upcoming orders as a separate `user(id).ccOrders` query. Use `CCUserOrderQueryInput!` with `periodStart`, `periodEnd`, `limit`, and `offset`. The order also matched a separate read of the delivery’s `ccMenu`.
+
+- Two drinks bought together had one order item ID and `qty: 2`. Feedr returned `unitPrice: 2`, `price: 4`, and `amountSubsidised: 4` in pounds. The receipt confirmed £4 for both drinks. Use `price` once per item ID. The remaining credit was £14.
+- The same item ID appeared in `orderedItems(input: {acrossAllLocations: false})`. The order item’s `accountLocation.id` matched the office. Its `vendor.id` and `ccSupplierOrder { arrivalTime arrivalTimeEnd }` matched the menu vendor and delivery window.
+- Match the ordered item’s `liveMenuItem.coreLiveItem._id` to the offer’s `liveMenuItem._id` for that delivery. The menu entry’s own `id` differed in this check.
+
+This order had no options. Two portions with different options, multiple vendors, and multiple delivery windows still need live examples.
+
 ### Earlier checks
 
 Step 1, on 12 December 2026: the maintainer ran `fuelr login` on his Mac and reported that it works. `login` prints its success line only after all three of its requests succeed, so the check confirms these points:

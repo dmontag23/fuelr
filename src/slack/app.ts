@@ -17,6 +17,7 @@ import type {
 	SignInUpdate,
 	SlackHomeTarget,
 } from "#src/accounts/sign-in.ts";
+import type { LunchPlan } from "#src/lunch/plan.ts";
 import { planContext } from "./format.ts";
 import {
 	homeHelp,
@@ -199,20 +200,25 @@ export async function createSlackApp({
 		return { target, feedrLink: link };
 	}
 
+	async function publishCheckedPlan(
+		target: SlackHomeTarget,
+		{ plan, linkId }: { plan: LunchPlan; linkId: string },
+		homeHash?: string,
+	) {
+		await client.views.publish({
+			user_id: target.member.userId,
+			...(homeHash && { hash: homeHash }),
+			view: { ...homeView(plan, new Date()), private_metadata: linkId },
+		});
+	}
+
 	async function publishHome(
 		target: SlackHomeTarget,
 		expectedLinkId?: string,
 		verifiedUser?: VerifiedFeedrUser,
 	) {
 		const result = await loadCurrentPlan(target, expectedLinkId, verifiedUser);
-		if (!result) return;
-		await client.views.publish({
-			user_id: target.member.userId,
-			view: {
-				...homeView(result.plan, new Date()),
-				private_metadata: result.linkId,
-			},
-		});
+		if (result) await publishCheckedPlan(target, result);
 	}
 
 	async function updateSignInHome({
@@ -339,11 +345,23 @@ export async function createSlackApp({
 				} catch (error) {
 					// The user can close the dialog while Feedr is responding.
 					if (
-						error instanceof webApi.WebAPIPlatformError &&
-						error.data.error === "not_found"
+						!(error instanceof webApi.WebAPIPlatformError) ||
+						error.data.error !== "not_found"
 					)
-						return;
-					throw error;
+						throw error;
+				}
+				// If Feedr reports a change, the card behind the dialog should agree.
+				// Slack rejects the old hash if the user has since opened a newer view.
+				if (result && actionId === lunchDetailsAction && body.view?.hash) {
+					try {
+						await publishCheckedPlan(connection.target, result, body.view.hash);
+					} catch (error) {
+						if (
+							!(error instanceof webApi.WebAPIPlatformError) ||
+							error.data.error !== "hash_conflict"
+						)
+							throw error;
+					}
 				}
 			},
 		);

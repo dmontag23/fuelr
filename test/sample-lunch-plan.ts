@@ -1,8 +1,19 @@
+import type { OrderedItem } from "#src/lunch/orders.ts";
 import type { LunchPlan } from "#src/lunch/plan.ts";
 import {
 	alexFeedrUser,
 	samFeedrUser,
 } from "./simulated-feedr-api-responses.ts";
+
+export const orderedSalad = {
+	feedrOrderItemId: 17,
+	name: "Lentil salad",
+	quantity: 1,
+	options: [],
+	vendor: { id: "kitchen", name: "Example Kitchen" },
+	delivery: { start: "12:30:00", end: "13:00:00" },
+	costPence: 1100,
+} satisfies OrderedItem;
 
 export function createSampleLunchPlan(feedrUserId?: string): LunchPlan {
 	const user = feedrUserId === samFeedrUser.id ? samFeedrUser : alexFeedrUser;
@@ -66,8 +77,9 @@ export function createSampleLunchPlan(feedrUserId?: string): LunchPlan {
 			{
 				date: Temporal.PlainDate.from("2026-12-22"),
 				status: "ordered",
-				vendor: "Example Kitchen",
-				items: [{ name: "Lentil salad", quantity: 1, unitPricePence: 1100 }],
+				items: [orderedSalad],
+				creditPence: 700,
+				soldOutOrderItemIds: new Set(),
 			},
 			{
 				date: Temporal.PlainDate.from("2026-12-23"),

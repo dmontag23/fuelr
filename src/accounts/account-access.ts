@@ -3,6 +3,7 @@ import { type Kysely, type Selectable, sql, type Updateable } from "kysely";
 import { DatabaseError } from "pg";
 import type { Database } from "#src/database/postgres.ts";
 import type { LunchAvailability } from "#src/lunch/availability.ts";
+import type { LunchOrderHistory } from "#src/lunch/orders.ts";
 import type { LunchPlan } from "#src/lunch/plan.ts";
 import {
 	decryptFeedrSession,
@@ -31,10 +32,12 @@ export type VerifiedFeedrUser = LunchPlan["account"] & {
 	officeId: string;
 	timeZone: string;
 	lunchCalendar: readonly LunchAvailability[] | undefined;
+	lunchOrders: LunchOrderHistory | undefined;
 };
 
 export interface ConnectedAccount extends VerifiedFeedrAccount {
 	accountId: string;
+	linkId: string;
 }
 
 export type LoadLunchPlan = (
@@ -239,6 +242,7 @@ export function createAccountAccess(
 			plan = await loadLunchPlan(
 				{
 					accountId: account.id,
+					linkId,
 					companyId: account.feedr_company_id,
 					userId: account.feedr_user_id,
 					feedrSession,
@@ -249,15 +253,16 @@ export function createAccountAccess(
 			if (plan === "session-expired") await replaceSession(null);
 		} catch {
 			// The underlying error can include the session or private lunch details.
-			console.error("Could not load the connected account’s lunch plan.");
 			plan = undefined;
 		}
 		const link = await currentLink(member);
 		if (link?.linkId !== linkId) return { status: "stale" } as const;
 		if (link.sessionExpired)
 			return { status: "session-expired", linkId } as const;
-		if (!plan || plan === "session-expired")
+		if (!plan || plan === "session-expired") {
+			console.error("Could not load the connected account’s lunch plan.");
 			return { status: "unavailable", linkId } as const;
+		}
 		return { status: "ready", linkId, plan } as const;
 	}
 

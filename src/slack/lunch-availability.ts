@@ -5,18 +5,19 @@ import type {
 } from "#src/lunch/availability.ts";
 import type { LunchPlan } from "#src/lunch/plan.ts";
 import {
+	creditSummary,
 	formatDeliveryDate,
 	formatDeliveryWindow,
-	formatPrice,
 	planContext,
 } from "./format.ts";
+import { lunchOrderView, showsOrderStatus } from "./lunch-order.ts";
 
 export const availabilityLabels = {
 	"no-service": "🏢 No lunch delivery",
 	"waiting-for-menu": "⏳ Waiting for menu",
 	"waiting-for-time": "🕓 Waiting for delivery time",
 	scheduled: "🕓 Multiple deliveries",
-	open: "🟢 Open for orders",
+	open: "🔵 Open for orders",
 	"empty-menu": "🍽️ No items yet",
 	"not-accepting-orders": "⏸️ Not taking orders",
 	ended: "🔒 Ordering ended",
@@ -37,12 +38,6 @@ function orderDeadline(
 	return date.equals(deliveryDate)
 		? `${label} ${time}`
 		: `${label} ${formatDeliveryDate(date)} at ${time}`;
-}
-
-function creditSummary(day: LunchAvailability) {
-	return day.creditPence === undefined
-		? "Credit amount unknown"
-		: `${formatPrice(day.creditPence)} credit left`;
 }
 
 function missingDeliveryReason(day: LunchAvailability) {
@@ -109,13 +104,15 @@ export function lunchDetailsView(
 	deliveryDate: string | undefined,
 ): ModalView {
 	const day = plan.days.find((lunch) => lunch.date.toString() === deliveryDate);
+	if (day && showsOrderStatus(day))
+		return lunchOrderView(day, plan.account.office);
 	const view: ModalView = {
 		type: "modal",
 		title: { type: "plain_text", text: "Lunch details" },
 		close: { type: "plain_text", text: "Close" },
 		blocks: [],
 	};
-	if (!day || day.status === "draft" || day.status === "ordered") {
+	if (!day || day.status === "draft") {
 		view.blocks.push(
 			planContext(
 				"Your lunch plan has changed. Choose Refresh on Home to see the latest plan.",
@@ -152,5 +149,7 @@ export function lunchDetailsView(
 		const deadline = orderDeadline(day.date, delivery);
 		if (deadline) view.blocks.push(planContext(deadline));
 	}
+	if (day.deliveries.every((delivery) => delivery.status === "ended"))
+		view.blocks.push(planContext("You have no order on Feedr."));
 	return view;
 }
