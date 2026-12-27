@@ -140,8 +140,12 @@ Suppose the user set a 50 g protein goal and already ordered Tuesday’s salad o
 | Delivery date | Status           | Lunch                                                           | Next step        |
 | ------------- | ---------------- | --------------------------------------------------------------- | ---------------- |
 | Mon 21 Dec    | Draft order      | Example Kitchen · Chicken bowl with Rice and Extra chicken, £15 | **Review order** |
-| Tue 22 Dec    | Ordered on Feedr | Example Kitchen · Lentil salad, £11                             | **View order**   |
+| Tue 22 Dec    | Ordered on Feedr | Example Kitchen · Lentil salad, £7 credit left                  | **View order**   |
 | Wed 23 Dec    | Waiting for menu | Feedr hasn’t published Wednesday’s menu yet.                    | **View details** |
+
+While Example Kitchen is taking orders for Tuesday’s delivery, **Home** shows **£7 credit left**. In **View order**, the £11 total follows the items, with **£7 credit left** in bold underneath. If you spend the full allowance, both screens show **£0 credit left**.
+
+Suppose you keep just the salad. Refresh **Home** after ordering closes and the card shows **£11 total**. **View order** now highlights **£11 total**, with £7 unused credit underneath. Both screens also highlight the total if fuelr can’t confirm the balance or whether the vendor is still taking orders for that delivery.
 
 In **Home → Settings**, change office days, goals, and [private lunch updates](#case-09).
 

@@ -1,4 +1,4 @@
-import type { LunchAvailability } from "./availability.ts";
+import type { LunchAvailability, LunchDelivery } from "./availability.ts";
 
 // Feedr cancels all portions with the same order item ID together.
 export interface OrderedItem {
@@ -40,6 +40,7 @@ export type LunchOrderDay = {
 	creditPence?: number;
 } & (
 	| (AcceptedOrder & {
+			orderingStatus: LunchDelivery["status"];
 			previousItems?: readonly OrderedItem[];
 			soldOutOrderItemIds: ReadonlySet<number>;
 	  })
@@ -50,6 +51,25 @@ export type LunchOrderDay = {
 			lastCheck?: OrderCheck;
 	  }
 );
+
+function orderedDeliveryStatus(
+	availability: LunchAvailability | undefined,
+	items: readonly OrderedItem[],
+): LunchDelivery["status"] {
+	if (availability?.status !== "scheduled") return "unknown";
+	const vendorId = items[0]?.vendor?.id;
+	const delivery = availability.deliveries.find(
+		({ start, end, vendors }) =>
+			vendors.some((vendor) => vendor.id === vendorId) &&
+			items.every(
+				(item) =>
+					item.vendor?.id === vendorId &&
+					item.delivery?.start === start.toString() &&
+					item.delivery.end === end?.toString(),
+			),
+	);
+	return delivery?.status ?? "unknown";
+}
 
 export function reconcileLunchOrders(
 	calendar: readonly LunchAvailability[] | undefined,
@@ -101,6 +121,7 @@ export function reconcileLunchOrders(
 			days.push({
 				...day,
 				...order,
+				orderingStatus: orderedDeliveryStatus(availability, items),
 				previousItems:
 					lastCheck?.order.status === "ordered"
 						? lastCheck.order.items

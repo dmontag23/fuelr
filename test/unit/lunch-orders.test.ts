@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { type TestContext, test } from "node:test";
 import { type FeedrAccountData, signInToFeedr } from "#src/feedr/account.ts";
 import { orderTotalPence, reconcileLunchOrders } from "#src/lunch/orders.ts";
-import { lunchOrderView } from "#src/slack/lunch-order.ts";
+import { lunchOrderView, orderSummary } from "#src/slack/lunch-order.ts";
+import { createSampleLunchPlan } from "../sample-lunch-plan.ts";
 import {
 	alexFeedrUser,
 	cognitoTokenResponse,
@@ -37,6 +38,7 @@ async function checkFeedrOrders(
 	);
 	assert(typeof result === "object");
 	return {
+		calendar: result.verifiedUser.lunchCalendar,
 		orders: result.verifiedUser.lunchOrders,
 		requests: requests.slice(1),
 	};
@@ -177,7 +179,29 @@ test("fuelr uses the office’s date for lunch and leaves out breakfast, past or
 	assert.deepEqual(items[0]?.delivery, { start: "12:30:00", end: "13:00:00" });
 });
 
-test("fuelr does not flag an ordered Water as sold out when a different vendor or delivery runs out", async (testContext) => {
+test("Home and View order distinguish £0 credit left from an unknown balance while ordering is open", () => {
+	const { account, days } = createSampleLunchPlan();
+	const order = days.find((day) => day.status === "ordered");
+	assert(order);
+	const noCredit = { ...order, creditPence: 0 };
+	assert.partialDeepStrictEqual(orderSummary(noCredit).details, [
+		{ elements: [{ text: "Example Kitchen · £0 credit left" }] },
+	]);
+	assert.partialDeepStrictEqual(
+		lunchOrderView(noCredit, account.office).blocks,
+		[{ text: { text: "£11 total\n*£0 credit left*" } }],
+	);
+	const unknownCredit = { ...order, creditPence: undefined };
+	assert.partialDeepStrictEqual(orderSummary(unknownCredit).details, [
+		{ elements: [{ text: "Example Kitchen · £11 total" }] },
+	]);
+	assert.partialDeepStrictEqual(
+		lunchOrderView(unknownCredit, account.office).blocks,
+		[{ text: { text: "*£11 total*\nCredit amount unknown" } }],
+	);
+});
+
+test("fuelr ignores stock and ordering availability for a different vendor or delivery when showing an ordered Water", async (testContext) => {
 	const soldOutVendor = {
 		vendor: { id: orderedWater.vendor.id },
 		menuItems: {
@@ -197,7 +221,7 @@ test("fuelr does not flag an ordered Water as sold out when a different vendor o
 			vendorMenus: [soldOutVendor],
 		},
 	];
-	const { orders } = await checkFeedrOrders(
+	const { calendar, orders } = await checkFeedrOrders(
 		testContext,
 		feedrAccountResponse({
 			...alexFeedrUser,
@@ -208,6 +232,17 @@ test("fuelr does not flag an ordered Water as sold out when a different vendor o
 		}),
 	);
 	assert.equal(orders?.soldOutOrderItemIds.size, 0);
+	const { days } = reconcileLunchOrders(
+		calendar,
+		orders,
+		new Map(),
+		"2026-12-21",
+	);
+	const [day] = days;
+	assert(day?.status === "ordered");
+	assert.partialDeepStrictEqual(orderSummary(day).details, [
+		{ elements: [{ text: "Example Kitchen · £1 total" }] },
+	]);
 });
 
 test("if the calendar lists an item missing from history, fuelr can’t confirm that day’s order", async (testContext) => {

@@ -53,7 +53,26 @@ function priceLabel(costPence: number | undefined) {
 	return costPence === undefined ? "Price unavailable" : formatPrice(costPence);
 }
 
-function orderChange(day: LunchOrderDay & { status: "ordered" }) {
+type OrderedLunchDay = Extract<LunchOrderDay, { status: "ordered" }>;
+
+function orderAmounts(day: OrderedLunchDay) {
+	const totalPence = orderTotalPence(day.items);
+	const total =
+		totalPence === undefined
+			? "Total unavailable"
+			: `${formatPrice(totalPence)} total`;
+	if (day.orderingStatus === "open" && day.creditPence !== undefined) {
+		const creditLeft = creditSummary(day);
+		return { homeText: creditLeft, dialogText: `${total}\n*${creditLeft}*` };
+	}
+	const credit =
+		day.creditPence === undefined
+			? creditSummary(day)
+			: `${formatPrice(day.creditPence)} unused credit`;
+	return { homeText: total, dialogText: `*${total}*\n${credit}` };
+}
+
+function orderChange(day: OrderedLunchDay) {
 	if (!day.previousItems) return;
 	const before = day.previousItems
 		.map((item) => describeOrderedItem(item))
@@ -80,7 +99,7 @@ export function orderSummary(day: LunchOrderDay) {
 	const vendors = new Set(
 		day.items.map((item) => item.vendor?.name ?? "Vendor unknown"),
 	);
-	const total = priceLabel(orderTotalPence(day.items));
+	const amounts = orderAmounts(day);
 	const details = [
 		foodSection(
 			day.items
@@ -91,7 +110,7 @@ export function orderSummary(day: LunchOrderDay) {
 				)
 				.join("\n"),
 		),
-		planContext(`${optionList.format([...vendors])} · ${total}`),
+		planContext(`${optionList.format([...vendors])} · ${amounts.homeText}`),
 	];
 	const change = orderChange(day);
 	if (change) details.push(planContext(change));
@@ -183,17 +202,12 @@ export function lunchOrderView(day: LunchOrderDay, office: string): ModalView {
 		);
 		const change = orderChange(day);
 		if (change) view.blocks.push(planContext(change));
-		const total = orderTotalPence(day.items);
-		const totalLabel =
-			total === undefined ? "Total unavailable" : `${formatPrice(total)} total`;
+		const amounts = orderAmounts(day);
 		view.blocks.push(
 			{ type: "divider" },
 			{
 				type: "section",
-				text: {
-					type: "mrkdwn",
-					text: `*${totalLabel}*\n${creditSummary(day)}`,
-				},
+				text: { type: "mrkdwn", text: amounts.dialogText },
 			},
 		);
 	}

@@ -115,11 +115,10 @@ export function readLunchCalendar(
 				start: start.toPlainTime(),
 				end: end?.toPlainTime(),
 				deadline,
-				vendorNames: (slot.vendorMenus ?? []).flatMap(
-					({ vendor, menuItems }) =>
-						vendor?.companyName && menuItems.pageInfo.count > 0
-							? [vendor.companyName]
-							: [],
+				vendors: (slot.vendorMenus ?? []).flatMap(({ vendor, menuItems }) =>
+					vendor && menuItems.pageInfo.count > 0
+						? [{ id: vendor.id, name: vendor.companyName || undefined }]
+						: [],
 				),
 				status: orderingStatus(now, {
 					deadline,

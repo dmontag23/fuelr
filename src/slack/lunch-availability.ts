@@ -73,6 +73,10 @@ function orderingExplanation(delivery: LunchDelivery, weekday: string) {
 	}
 }
 
+function deliveryVendorNames(delivery: LunchDelivery) {
+	return delivery.vendors.flatMap(({ name }) => (name ? [name] : []));
+}
+
 export function availabilitySummary(day: LunchAvailability) {
 	if (day.status !== "scheduled") {
 		return {
@@ -92,9 +96,7 @@ export function availabilitySummary(day: LunchAvailability) {
 		if (singleDelivery) return deadline ?? window;
 		return `${window} · ${deadline ?? availabilityLabels[delivery.status]}`;
 	});
-	const vendors = [
-		...new Set(day.deliveries.flatMap((delivery) => delivery.vendorNames)),
-	];
+	const vendors = [...new Set(day.deliveries.flatMap(deliveryVendorNames))];
 	const vendorSummary =
 		vendors.length > 1
 			? `${vendors[0]} + ${vendors.length - 1} more`
@@ -153,8 +155,9 @@ export function lunchDetailsView(
 		const deliveryWindow = formatDeliveryWindow(delivery.start, delivery.end);
 		const deadline = orderDeadline(day.date, delivery);
 		const deliveryDetails: RichTextText[] = [];
-		if (delivery.vendorNames.length)
-			deliveryDetails.push(boldText(`${delivery.vendorNames.join(" · ")}\n`));
+		const vendorNames = deliveryVendorNames(delivery);
+		if (vendorNames.length)
+			deliveryDetails.push(boldText(`${vendorNames.join(" · ")}\n`));
 		if (delivery.status === "open") {
 			deliveryDetails.push(
 				boldText(deadline ?? orderingExplanation(delivery, weekday)),

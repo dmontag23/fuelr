@@ -24,6 +24,7 @@ import {
 import { importFeedrSessionKey } from "#src/accounts/feedr-session-encryption.ts";
 import type { SignInSubmission } from "#src/accounts/sign-in.ts";
 import { openDatabase } from "#src/database/postgres.ts";
+import type { FeedrAccountData } from "#src/feedr/account.ts";
 import type { LunchPlan } from "#src/lunch/plan.ts";
 import { createService, type ServerEnvironment } from "#src/server.ts";
 import { homeView } from "#src/slack/home.ts";
@@ -1871,6 +1872,57 @@ test("an open menu stops showing item details if the Slack member disconnects Fe
 	assert.equal(server.feedrRequests.length, 3);
 });
 
+test("Home and View order highlight the total at the lunch deadline even if a later delivery is open", async (testContext) => {
+	testContext.mock.timers.enable({
+		apis: ["Date"],
+		now: new Date("2026-12-23T09:59:00Z"),
+	});
+	const laterDelivery = {
+		...wednesdayDelivery,
+		startTime: "2026-12-23T13:30:00Z",
+		endTime: "2026-12-23T14:00:00Z",
+		ordersCloseTime: "2026-12-23T11:00:00Z",
+	};
+	const accountWithOrder = {
+		...alexFeedrUser,
+		ccOrders: wednesdayOrders(orderedChickenBowl),
+		upcomingCcMenus: [
+			{
+				...wednesdayMenu,
+				lunch: {
+					...wednesdayMenu.lunch,
+					availableSubsidy: 3,
+					timeslots: [wednesdayDelivery, laterDelivery],
+				},
+			},
+		],
+	} satisfies FeedrAccountData;
+	const server = await startTestServer(testContext, {
+		feedrResponses: [
+			cognitoTokenResponse(),
+			feedrAccountResponse(accountWithOrder),
+			feedrAccountResponse(accountWithOrder),
+			feedrAccountResponse(accountWithOrder),
+		],
+	});
+	const home = await server.connectMember("U1");
+	assert.match(JSON.stringify(home), /Example Kitchen · £3 credit left/);
+	const beforeDeadline = await server.openLunchDialog(home, "View order");
+	assert.partialDeepStrictEqual(beforeDeadline.dialog.blocks, [
+		{ text: { text: "£15 total\n*£3 credit left*" } },
+	]);
+
+	testContext.mock.timers.tick(60_000);
+	const atDeadline = await server.openLunchDialog(
+		beforeDeadline.home,
+		"View order",
+	);
+	assert.match(JSON.stringify(atDeadline.home), /Example Kitchen · £15 total/);
+	assert.partialDeepStrictEqual(atDeadline.dialog.blocks, [
+		{ text: { text: "*£15 total*\n£3 unused credit" } },
+	]);
+});
+
 test("Home finds an order missing from the calendar and View order confirms the bowl is still ordered after it sells out", async (testContext) => {
 	testContext.mock.timers.enable({ apis: ["Date"], now: planLoadedAt });
 	const user = {
@@ -1948,7 +2000,7 @@ test("Home finds an order missing from the calendar and View order confirms the 
 	});
 	assert.doesNotMatch(
 		JSON.stringify(lunch),
-		/quantityRemaining|creditPence|soldOut/,
+		/quantityRemaining|creditPence|soldOut|orderingStatus/,
 	);
 });
 

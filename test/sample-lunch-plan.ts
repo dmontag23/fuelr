@@ -81,6 +81,7 @@ export function createSampleLunchPlan(feedrUserId?: string): LunchPlan {
 				date: Temporal.PlainDate.from("2026-12-22"),
 				feedrMenuDate: Temporal.Instant.from("2026-12-22T00:00:00Z"),
 				status: "ordered",
+				orderingStatus: "open",
 				items: [orderedSalad],
 				creditPence: 700,
 				soldOutOrderItemIds: new Set(),

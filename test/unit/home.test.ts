@@ -40,7 +40,7 @@ test("Home shows each day’s lunch status and offers “Review order” only fo
 			subtitle: { text: "✅ Ordered on Feedr" },
 			child_blocks: [
 				{ text: { text: "Lentil salad" } },
-				{ elements: [{ text: "Example Kitchen · £11" }] },
+				{ elements: [{ text: "Example Kitchen · £7 credit left" }] },
 				{ elements: [{ text: { text: "View order" }, value: "2026-12-22" }] },
 			],
 		},
@@ -123,6 +123,7 @@ test("Home starts a second row when the lunch plan has more than three days", ()
 	const thursday = {
 		date: Temporal.PlainDate.from("2026-12-24"),
 		status: "ordered",
+		orderingStatus: "unknown",
 		soldOutOrderItemIds: new Set<number>(),
 		items: [
 			orderedSalad,
@@ -149,7 +150,7 @@ test("Home starts a second row when the lunch plan has more than three days", ()
 		title: { text: "Thu 24 Dec" },
 		child_blocks: [
 			{ text: { text: "Lentil salad\nChilli dip" } },
-			{ elements: [{ text: "Example Kitchen · £11.50" }] },
+			{ elements: [{ text: "Example Kitchen · £11.50 total" }] },
 		],
 	});
 });

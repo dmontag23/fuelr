@@ -20,7 +20,7 @@ export interface LunchDelivery {
 	start: Temporal.PlainTime;
 	end?: Temporal.PlainTime;
 	deadline?: Temporal.ZonedDateTime;
-	vendorNames: readonly string[];
+	vendors: readonly { id: string; name?: string }[];
 	status: "open" | "empty-menu" | "not-accepting-orders" | "ended" | "unknown";
 }
 
