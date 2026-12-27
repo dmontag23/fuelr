@@ -1,4 +1,4 @@
-import { randomBytes, type webcrypto } from "node:crypto";
+import { hkdfSync, randomBytes, type webcrypto } from "node:crypto";
 
 interface AccountLink {
 	feedr_company_id: string;
@@ -8,15 +8,29 @@ interface AccountLink {
 	slack_link_id: string;
 }
 
-export function importFeedrSessionKey(hexKey: string | undefined) {
+function readSessionKey(hexKey: string | undefined) {
 	if (!hexKey || !/^[0-9a-f]{64}$/i.test(hexKey)) {
 		throw new Error(
 			"Set FUELR_SESSION_KEY to 32 random bytes encoded as 64 hex digits.",
 		);
 	}
+	return Buffer.from(hexKey, "hex");
+}
+
+export function deriveProfileCheckKey(hexKey: string | undefined) {
+	return hkdfSync(
+		"sha256",
+		readSessionKey(hexKey),
+		"",
+		"fuelr/feedr-profile",
+		32,
+	);
+}
+
+export function importFeedrSessionKey(hexKey: string | undefined) {
 	return crypto.subtle.importKey(
 		"raw",
-		Buffer.from(hexKey, "hex"),
+		readSessionKey(hexKey),
 		"AES-GCM",
 		false,
 		["encrypt", "decrypt"],

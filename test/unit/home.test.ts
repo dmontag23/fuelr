@@ -74,7 +74,7 @@ test("when the lunch plan stays the same, refreshing Home changes only the time 
 		{
 			type: "actions",
 			elements: [
-				{ text: { text: "Refresh" } },
+				{ text: { text: "Refresh plan" } },
 				{ text: { text: "Settings" } },
 				{ text: { text: "Help" } },
 			],
@@ -89,6 +89,14 @@ test("when the lunch plan stays the same, refreshing Home changes only the time 
 		assert.match(timestamp.text, /^Refreshed at <!date\^\d+\^\{time\}/);
 	}
 	assert.notDeepEqual(refreshed.at(-1), initial.at(-1));
+});
+
+test("Help explains that Refresh plan prepares drafts without placing an order", () => {
+	const helpText = homeHelp.blocks.map((block) => block.text.text).join("\n");
+	assert.match(
+		helpText,
+		/Refresh plan.*checks Feedr.*prepares.*draft orders.*never places an order/,
+	);
 });
 
 test("Help explains each lunch status using the same wording and emoji as Home", () => {

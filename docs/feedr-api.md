@@ -308,6 +308,14 @@ On 27 December 2026, one `me.ccMenu(input: {date: $date, meal: $meal})` query pe
 - **Item details.** Ask for ingredients, descriptions, labels, and options directly on `liveMenuItem`. The options and item details for one dish matched a separate vendor lookup. A blank ingredient list gives no information. Optional groups sometimes have a null `maxQty`. The menus included the `kosher` label.
 - **Prices.** Both `liveVariation.priceCustomerFacing` and the option’s `price` are whole pence. Zero means the choice is included. [Accepted order prices](#accepted-orders-and-quantities) use pounds.
 
+### Preparing drafts from the calendar
+
+On 27 December 2026, one `upcomingCcMenus` read matched separate `ccMenu` reads for all six open dates. The 88 mains appeared in the same order with the same offer IDs, stock, prices, and options. Each date had one vendor and one delivery.
+
+Request mains separately from sides and drinks in the same query. Only mains need full details for a draft without a goal. Keep the item IDs and quantities for sides and drinks so fuelr can check stock for existing orders.
+
+Some groups required two or three choices. Read `minQty` and check each choice’s `item.isActive`. One optional choice was inactive even though the main was available.
+
 ### Checking a Feedr profile against ordered food
 
 On 27 December 2026, a standalone read of `me.allergens` and `me.dietaryPreferences` matched the same fields in the lunch plan and menu requests. Feedr returned 14 allergy flags and five dietary preference flags. Ask for `noRefinedSugar: refinedSugar` to match the menu label.

@@ -1,6 +1,9 @@
 import type { Button, HomeView, ModalView } from "@slack/types";
-import type { FeedrProfile } from "#src/lunch/restrictions.ts";
-import { foodLabelName } from "./food-labels.ts";
+import {
+	type FeedrProfile,
+	missingProfileSettings,
+} from "#src/lunch/restrictions.ts";
+import { foodLabelName, profileSettingNames } from "./food-labels.ts";
 import { boldText, optionList, planContext, richTextBlock } from "./format.ts";
 import { refreshPlanAction } from "./home.ts";
 
@@ -30,10 +33,11 @@ export function feedrProfileView(profile: FeedrProfile | string): ModalView {
 			richTextBlock([boldText(title), { type: "text", text: `\n${selected}` }]),
 		);
 	}
-	if (!profile.allergies || !profile.dietaryPreferences)
+	const missing = missingProfileSettings(profile);
+	if (missing)
 		view.blocks.push(
 			planContext(
-				"Feedr didn’t return all your settings. Close this dialog and open Feedr profile again to retry.",
+				`fuelr couldn’t check ${profileSettingNames[missing]} on Feedr. Reopen Feedr profile to try again.`,
 			),
 		);
 	return view;

@@ -27,12 +27,10 @@ import {
 	lunchDetailsAction,
 	planUnavailableView,
 	refreshPlanAction,
-	reviewOrderAction,
 	settingsAction,
 } from "./home.ts";
 import { lunchDetailsView } from "./lunch-availability.ts";
 import { registerMenuActions } from "./menu-actions.ts";
-import { orderReviewView } from "./order-review.ts";
 import {
 	disconnectFeedrAction,
 	feedrProfileAction,
@@ -363,55 +361,50 @@ export async function createSlackApp({
 		);
 	});
 
-	for (const [actionId, renderLunch] of [
-		[reviewOrderAction, orderReviewView],
-		[lunchDetailsAction, lunchDetailsView],
-	] as const) {
-		app.action<BlockButtonAction>(
-			actionId,
-			async ({ ack, action, body, client }) => {
-				await ack();
-				const connection = await getConnectionForButton(body);
-				if (!connection) return;
-				// Slack gives the app three seconds to open the dialog. Feedr can take longer.
-				const { view } = await client.views.open({
-					trigger_id: body.trigger_id,
-					view: lunchDialogMessage("Checking Feedr…"),
-				});
-				if (!view?.id) throw new Error("Slack didn’t return a dialog ID.");
-				const result = await loadCurrentPlan(
-					connection.target,
-					connection.feedrLink.linkId,
-				);
-				await updateDialog(
-					client,
-					view.id,
-					view.hash,
-					result
-						? {
-								...renderLunch(result.plan, action.value),
-								private_metadata: result.linkId,
-							}
-						: lunchDialogMessage(
-								"Couldn’t check this lunch. Close this dialog and return to Home.",
-							),
-				);
-				// If Feedr reports a change, the card behind the dialog should agree.
-				// Slack rejects the old hash if the user has since opened a newer view.
-				if (result && actionId === lunchDetailsAction && body.view?.hash) {
-					try {
-						await publishCheckedPlan(connection.target, result, body.view.hash);
-					} catch (error) {
-						if (
-							!(error instanceof webApi.WebAPIPlatformError) ||
-							error.data.error !== "hash_conflict"
-						)
-							throw error;
-					}
+	app.action<BlockButtonAction>(
+		lunchDetailsAction,
+		async ({ ack, action, body, client }) => {
+			await ack();
+			const connection = await getConnectionForButton(body);
+			if (!connection) return;
+			// Slack gives the app three seconds to open the dialog. Feedr can take longer.
+			const { view } = await client.views.open({
+				trigger_id: body.trigger_id,
+				view: lunchDialogMessage("Checking Feedr…"),
+			});
+			if (!view?.id) throw new Error("Slack didn’t return a dialog ID.");
+			const result = await loadCurrentPlan(
+				connection.target,
+				connection.feedrLink.linkId,
+			);
+			await updateDialog(
+				client,
+				view.id,
+				view.hash,
+				result
+					? {
+							...lunchDetailsView(result.plan, action.value),
+							private_metadata: result.linkId,
+						}
+					: lunchDialogMessage(
+							"Couldn’t check this lunch. Close this dialog and return to Home.",
+						),
+			);
+			// If Feedr reports a change, the card behind the dialog should agree.
+			// Slack rejects the old hash if the user has since opened a newer view.
+			if (result && body.view?.hash) {
+				try {
+					await publishCheckedPlan(connection.target, result, body.view.hash);
+				} catch (error) {
+					if (
+						!(error instanceof webApi.WebAPIPlatformError) ||
+						error.data.error !== "hash_conflict"
+					)
+						throw error;
 				}
-			},
-		);
-	}
+			}
+		},
+	);
 
 	app.action<BlockButtonAction>(
 		homeHelpAction,

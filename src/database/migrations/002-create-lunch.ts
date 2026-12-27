@@ -1,4 +1,4 @@
-import type { Kysely } from "kysely";
+import { type Kysely, sql } from "kysely";
 
 export async function up(database: Kysely<unknown>) {
 	await database.schema
@@ -8,8 +8,11 @@ export async function up(database: Kysely<unknown>) {
 		)
 		.addColumn("feedr_office_id", "text", (column) => column.notNull())
 		.addColumn("delivery_date", "date", (column) => column.notNull())
-		.addColumn("last_verified_feedr_order", "jsonb", (column) =>
-			column.notNull(),
+		.addColumn("draft_order", "jsonb")
+		.addColumn("last_verified_feedr_order", "jsonb")
+		.addCheckConstraint(
+			"draft_or_verified_order",
+			sql`num_nonnulls(draft_order, last_verified_feedr_order) = 1`,
 		)
 		.addColumn("feedr_order_last_verified_at", "timestamptz", (column) =>
 			column.notNull(),

@@ -43,7 +43,7 @@ One Slack member can link to one Feedr account at a time. The [account](data-mod
 
 ## What runs without the user?
 
-The [office schedule](user-stories.md#case-08), a Home visit, and **Refresh** use the same checks and planner. The planner compares whole lunches, respects [choices the user made](domain-model.md#choices), and leaves placed orders alone. The service saves results before publishing Home.
+The [office schedule](user-stories.md#case-08), a Home visit, and **Refresh plan** use the same checks and planner. The planner compares whole lunches, respects [choices the user made](domain-model.md#choices), and leaves placed orders alone. The service saves results before publishing Home.
 
 A scheduled run can also produce [one private summary](user-stories.md#case-09). Slack handles notifications on each device. The service can retry a missed message without preparing lunch again. During a Slack outage, planning can continue. The user can still use Feedr directly. The next check reconciles any orders placed there.
 

@@ -7,7 +7,13 @@ import {
 	orderTotalPence,
 } from "#src/lunch/orders.ts";
 import type { LunchDay } from "#src/lunch/plan.ts";
-import { allergenList, dietaryLabelList } from "./food-labels.ts";
+import type { DietaryPreference } from "#src/lunch/restrictions.ts";
+import {
+	allergenList,
+	describeDietaryPreferences,
+	foodLabelName,
+	profileSettingNames,
+} from "./food-labels.ts";
 import {
 	creditSummary,
 	formatDeliveryDate,
@@ -90,37 +96,80 @@ function cancellationMessage(date: Temporal.PlainDate) {
 	return `Feedr no longer lists your order for ${weekday}. fuelr won’t prepare a replacement automatically.`;
 }
 
-function orderWarningText(
-	{ foodName, conflict }: OrderedFoodWarning,
+const unlabelledFoodList = new Intl.ListFormat("en", { type: "disjunction" });
+
+function orderWarningDetails(
+	warnings: readonly OrderedFoodWarning[],
 	weekday: string,
 ) {
-	switch (conflict.reason) {
-		case "allergy":
-			return `The vendor lists ${allergenList(conflict.allergens)} in the ${foodName} you ordered for ${weekday}.`;
-		case "diet":
-			return `The vendor hasn’t labelled ${foodName} as ${dietaryLabelList(conflict.missingLabels)}.`;
-		case "unknown-allergens":
-			return `fuelr couldn’t check ${foodName} against your allergies. The allergen information is missing.`;
-		case "unknown-dietaries":
-			return `fuelr couldn’t check ${foodName} against your dietary preferences. The dietary labels are missing.`;
-		case "incomplete-profile":
-			return "fuelr couldn’t verify all your Feedr settings. Choose Refresh on Home to try again.";
+	const messages = new Set<string>();
+	const foodsByMissingLabel = new Map<DietaryPreference, Set<string>>();
+	for (const { foodName, conflict } of warnings) {
+		switch (conflict.reason) {
+			case "allergy":
+				messages.add(
+					`The vendor lists ${allergenList(conflict.allergens)} in the ${foodName} you ordered for ${weekday}.`,
+				);
+				break;
+			case "diet":
+				for (const preference of conflict.missingLabels)
+					foodsByMissingLabel
+						.getOrInsertComputed(preference, () => new Set())
+						.add(foodName);
+				break;
+			case "unknown-allergens":
+				messages.add(
+					`fuelr couldn’t check ${foodName} against your allergies. The allergen information is missing.`,
+				);
+				break;
+			case "unknown-dietaries":
+				messages.add(
+					`fuelr couldn’t check ${foodName} against your dietary preferences. Its dietary information is unavailable.`,
+				);
+				break;
+			case "incomplete-profile":
+				messages.add(
+					`fuelr couldn’t check ${profileSettingNames[conflict.missing]} on Feedr. Choose Refresh plan on Home to try again.`,
+				);
+		}
 	}
+	if (foodsByMissingLabel.size) {
+		messages.add(describeDietaryPreferences(foodsByMissingLabel.keys()));
+		for (const [preference, foods] of foodsByMissingLabel)
+			messages.add(
+				`The vendor hasn’t labelled ${unlabelledFoodList.format(foods)} as ${foodLabelName(preference)}.`,
+			);
+	}
+	return messages;
+}
+
+function orderWarningSummary(warnings: readonly OrderedFoodWarning[]) {
+	const reasons = new Set(warnings.map(({ conflict }) => conflict.reason));
+	if (reasons.has("allergy"))
+		return "⚠️ Check your order. The vendor lists at least one of your allergens.";
+	if (reasons.has("diet"))
+		return "⚠️ Check your order. This lunch may not meet the dietary preferences you saved on Feedr.";
+	if (reasons.has("unknown-allergens"))
+		return "⚠️ Check your order. Feedr didn’t provide allergen information for every item.";
+	if (reasons.has("unknown-dietaries"))
+		return "⚠️ Check your order. Feedr didn’t provide dietary information for every item.";
+	const conflict = warnings[0]?.conflict;
+	if (conflict?.reason === "incomplete-profile")
+		return `⚠️ Check your order. fuelr couldn’t check ${profileSettingNames[conflict.missing]} on Feedr.`;
 }
 
 export function orderSummary(day: LunchOrderDay) {
 	const status = orderLabels[day.status];
 	if (day.status === "cancelled")
 		return { status, details: [planContext("No replacement planned.")] };
-	const warning = day.foodWarnings.length
-		? [foodSection("⚠️ Check your order against your Feedr profile.")]
-		: [];
+	const warningText = orderWarningSummary(day.foodWarnings);
+	const warning = warningText ? [foodSection(warningText)] : [];
 	if (day.status === "order-unknown")
 		return {
 			status,
 			details: [
 				...warning,
-				planContext("Choose Refresh to check Feedr again."),
+				planContext("Choose Refresh plan to check Feedr again."),
 			],
 		};
 	const vendors = new Set(
@@ -202,9 +251,7 @@ export function lunchOrderView(day: LunchOrderDay, office: string): ModalView {
 	};
 	if (day.status !== "cancelled" && day.foodWarnings.length) {
 		const weekday = day.date.toLocaleString("en-GB", { weekday: "long" });
-		const warnings = new Set(
-			day.foodWarnings.map((warning) => orderWarningText(warning, weekday)),
-		);
+		const warnings = orderWarningDetails(day.foodWarnings, weekday);
 		const heading =
 			day.status === "ordered"
 				? "⚠️ Check your order"
@@ -221,7 +268,7 @@ export function lunchOrderView(day: LunchOrderDay, office: string): ModalView {
 			foodSection(
 				day.problem === "office-unknown"
 					? "Feedr didn’t confirm which office this order is for. Check the delivery address on Feedr."
-					: "fuelr couldn’t verify your order. Choose Refresh on Home to try again.",
+					: "fuelr couldn’t verify your order. Choose Refresh plan on Home to try again.",
 			),
 		);
 		if (day.lastCheck)

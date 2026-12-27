@@ -28,7 +28,7 @@ Before asking for review, reread the whole change, including new files. What wou
 
 Consult `CLAUDE.md` for local workflow and engineering conventions when present. Use the [implementation plan](docs/implementation-plan.md) for the PR sequence and verification steps. Keep each PR focused on one outcome a reviewer can verify independently.
 
-When handing off a change, include a short live check the maintainer can run on Feedr whenever possible. Give the steps, the expected result, and any changes the check will make to the account or orders.
+When handing off a change, include a short live check on Feedr whenever possible. For each delivery date, say what Slack should show before and after the check, including which lunches should stay the same. Use the current dishes and prices when available. Distinguish what was verified live from what was simulated, and flag any cases the current menu cannot cover. Explain any changes to the account or orders and how to restore temporary settings.
 
 Use the Oxford comma in replies, documentation, and other user-facing text.
 

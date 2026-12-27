@@ -141,29 +141,17 @@ function reviewBlocks(draft: DraftLunch, office: string): KnownBlock[] {
 	];
 }
 
-const draftUnavailable: SectionBlock = {
-	type: "section",
-	text: {
-		type: "plain_text",
-		text: "This draft is no longer available. Close this review and choose Refresh on Home.",
-	},
-};
-
 export function orderReviewView(
-	plan: LunchPlan,
-	deliveryDate: string | undefined,
+	draft: DraftLunch,
+	account: LunchPlan["account"],
 ): ModalView {
-	const day = plan.days.find((lunch) => lunch.date.toString() === deliveryDate);
 	return {
 		type: "modal",
 		title: { type: "plain_text", text: "Review order" },
 		close: { type: "plain_text", text: "Close" },
-		blocks:
-			day?.status === "draft"
-				? [
-						...reviewBlocks(day, plan.account.office),
-						fullMenuButton(plan.account.officeId, day.feedrMenuDate),
-					]
-				: [draftUnavailable],
+		blocks: [
+			...reviewBlocks(draft, account.office),
+			fullMenuButton(account.officeId, draft.feedrMenuDate),
+		],
 	};
 }

@@ -39,7 +39,7 @@ interface AcceptedOrder {
 
 export type LunchOrder = AcceptedOrder | { status: "cancelled" };
 
-interface OrderCheck {
+export interface OrderCheck {
 	checkedAt: Date;
 	order: LunchOrder;
 }

@@ -4,6 +4,7 @@ import {
 	type LunchDelivery,
 	orderingStatus,
 } from "#src/lunch/availability.ts";
+import { categoryPage, readMenuItem } from "./menu-offers.ts";
 
 export const officeTimeZone = z
 	.string()
@@ -33,9 +34,11 @@ const vendorMenu = z.object({
 		.object({
 			id: z.string().trim().min(1),
 			companyName: z.string().trim().nullish().catch(undefined),
+			currency: z.string().nullish(),
 		})
 		.nullish(),
-	menuItems: z.object({
+	main: categoryPage.optional().catch(undefined),
+	otherItems: z.object({
 		pageInfo: z.object({ count: z.int().nonnegative() }),
 		items: z
 			.array(
@@ -74,6 +77,33 @@ export const feedrLunchCalendar = z.array(
 
 export type FeedrTimeSlot = z.input<typeof timeSlot>;
 export type FeedrLunchCalendar = z.input<typeof feedrLunchCalendar>;
+
+function hasItems({ main, otherItems }: z.output<typeof vendorMenu>) {
+	return (main?.pageInfo.count ?? 0) > 0 || otherItems.pageInfo.count > 0;
+}
+
+function deliveryVendors(menus: z.output<typeof vendorMenu>[]) {
+	return menus.flatMap((menu) => {
+		const { vendor, main } = menu;
+		if (main && !hasItems(menu)) return [];
+		// Dropping an unidentified vendor could make the other vendors look
+		// like the entire menu when fuelr explains why it found no main.
+		const complete =
+			vendor?.currency === "GBP" &&
+			main &&
+			main.pageInfo.offset === 0 &&
+			!main.pageInfo.hasMore &&
+			main.items.length === main.pageInfo.count &&
+			new Set(main.items.map((item) => item.id)).size === main.items.length;
+		return [
+			{
+				id: vendor?.id,
+				name: vendor?.companyName || undefined,
+				mains: complete ? main.items.map(readMenuItem) : undefined,
+			},
+		];
+	});
+}
 
 // Feedr quotes both remaining credit and accepted order totals in pounds.
 export function poundsToPence(pounds: number | null | undefined) {
@@ -115,17 +145,15 @@ export function readLunchCalendar(
 				start: start.toPlainTime(),
 				end: end?.toPlainTime(),
 				deadline,
-				vendors: (slot.vendorMenus ?? []).flatMap(({ vendor, menuItems }) =>
-					vendor && menuItems.pageInfo.count > 0
-						? [{ id: vendor.id, name: vendor.companyName || undefined }]
-						: [],
-				),
+				vendors: deliveryVendors(slot.vendorMenus ?? []),
 				status: orderingStatus(now, {
 					deadline,
 					ordersAreOpen: slot.ordersAreOpen ?? undefined,
-					hasMenuItems: slot.vendorMenus?.some(
-						(vendor) => vendor.menuItems.pageInfo.count > 0,
-					),
+					hasMenuItems: slot.vendorMenus?.some(hasItems)
+						? true
+						: slot.vendorMenus?.every((menu) => menu.main)
+							? false
+							: undefined,
 				}),
 			});
 		}

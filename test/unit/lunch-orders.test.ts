@@ -217,7 +217,7 @@ test("Home and View order distinguish £0 credit left from an unknown balance wh
 test("fuelr ignores stock and ordering availability for a different vendor or delivery when showing an ordered Water", async (testContext) => {
 	const soldOutVendor = {
 		vendor: { id: orderedWater.vendor.id },
-		menuItems: {
+		otherItems: {
 			pageInfo: { count: 1 },
 			items: [{ quantityRemaining: 0, liveMenuItem: { _id: "water" } }],
 		},
@@ -297,6 +297,46 @@ test("when Feedr confirms an order but reports an error reading the price, fuelr
 	assert.equal(orderTotalPence(items), undefined);
 });
 
+test("Home warns about the order, and View order shows which foods lack each label required by the user’s Feedr preferences", async (testContext) => {
+	const { orders, profile } = await checkFeedrOrders(
+		testContext,
+		feedrAccountResponse({
+			...alexFeedrUser,
+			dietaryPreferences: {
+				...alexFeedrUser.dietaryPreferences,
+				halal: true,
+				kosher: true,
+			},
+			ccOrders: wednesdayOrders(orderedChickenBowl, orderedWater),
+		}),
+	);
+	const [day] = reconcileLunchOrders(
+		[],
+		orders,
+		new Map(),
+		"2026-12-21",
+		profile,
+	).days;
+	assert(day?.status === "ordered");
+	const home = JSON.stringify(orderSummary(day));
+	assert.match(home, /may not meet the dietary preferences you saved on Feedr/);
+	assert.doesNotMatch(home, /Halal|Kosher/);
+	const dialog = JSON.stringify(lunchOrderView(day, "London office"));
+	assert.match(
+		dialog,
+		/Your dietary preferences on Feedr include Halal and Kosher/,
+	);
+	assert.match(
+		dialog,
+		/The vendor hasn’t labelled Chicken bowl, Rice, or Extra chicken as Halal/,
+	);
+	assert.match(
+		dialog,
+		/The vendor hasn’t labelled Chicken bowl, Rice, Extra chicken, or Water as Kosher/,
+	);
+	assert.match(dialog, /hasn’t changed your order/);
+});
+
 test("if Feedr omits dietary labels for Rice, View order still warns about sesame and checks the rest of the order", async (testContext) => {
 	const me = {
 		...alexFeedrUser,
@@ -339,8 +379,10 @@ test("if Feedr omits dietary labels for Rice, View order still warns about sesam
 	const dialog = JSON.stringify(lunchOrderView(day, "London office"));
 	assert.match(dialog, /lists sesame in the Rice/);
 	assert.match(dialog, /couldn’t check Rice against your dietary preferences/);
-	assert.match(dialog, /hasn’t labelled Chicken bowl as Halal/);
-	assert.match(dialog, /hasn’t labelled Extra chicken as Halal/);
+	assert.match(
+		dialog,
+		/hasn’t labelled Chicken bowl or Extra chicken as Halal/,
+	);
 	assert.doesNotMatch(dialog, /hasn’t labelled Water|couldn’t check Water/);
 	assert.match(dialog, /£16 total/);
 });
@@ -369,6 +411,10 @@ test("View order warns when the vendor gives no allergen information for the sel
 	assert.deepEqual(day.foodWarnings, [
 		{ foodName: "Rice", conflict: { reason: "unknown-allergens" } },
 	]);
+	assert.match(
+		JSON.stringify(orderSummary(day)),
+		/Feedr didn’t provide allergen information for every item/,
+	);
 	assert.match(
 		JSON.stringify(lunchOrderView(day, "London office")),
 		/couldn’t check Rice against your allergies/,

@@ -1,0 +1,130 @@
+import { z } from "zod";
+import type { MenuCategory, MenuItem } from "#src/lunch/menu.ts";
+import { vendorFoodLabels } from "./food-labels.ts";
+
+export function menuItemFilters(...categories: MenuCategory[]) {
+	return { menuItemType: categories, dietaries: [], allergens: [] };
+}
+
+export const menuOfferFields = `
+	id quantityRemaining
+	liveVariation { priceCustomerFacing orderLimit }
+	liveMenuItem {
+		_id name isActive allergens dietaries
+		options {
+			_id name minQty maxQty
+			items { _id price item { name isActive allergens dietaries } }
+		}
+	}
+`;
+
+const requiredText = z.string().trim().min(1);
+const optionalText = z.string().trim().nullish();
+const quantity = z.int().nonnegative();
+const pricePence = z.int().nonnegative().nullish().catch(undefined);
+const menuFood = vendorFoodLabels.extend({ name: requiredText });
+
+function uniqueIds(selections: { _id: string }[]) {
+	return (
+		new Set(selections.map((selection) => selection._id)).size ===
+		selections.length
+	);
+}
+
+const optionChoice = z.object({
+	_id: requiredText,
+	price: pricePence,
+	item: menuFood.extend({ isActive: z.boolean().nullish() }),
+});
+
+const optionGroup = z
+	.object({
+		_id: requiredText,
+		name: requiredText,
+		minQty: quantity,
+		maxQty: quantity.nullable(),
+		items: z.array(optionChoice).refine(uniqueIds),
+	})
+	.refine(({ minQty, maxQty }) => maxQty === null || minQty <= maxQty);
+
+const menuOffer = z.object({
+	id: requiredText,
+	quantityRemaining: quantity.nullish(),
+	liveVariation: z.object({
+		priceCustomerFacing: pricePence,
+		orderLimit: quantity.nullish(),
+	}),
+	liveMenuItem: menuFood.extend({
+		_id: requiredText,
+		isActive: z.boolean().nullish(),
+		description: optionalText,
+		shortDescription: optionalText,
+		ingredients: optionalText,
+		options: z.array(optionGroup).refine(uniqueIds).nullish().catch(undefined),
+	}),
+});
+
+export const categoryPage = z.object({
+	pageInfo: z.object({
+		offset: quantity,
+		count: quantity,
+		hasMore: z.boolean(),
+	}),
+	items: z.array(menuOffer),
+});
+
+export function readMenuItem({
+	id,
+	liveMenuItem,
+	liveVariation,
+	quantityRemaining,
+}: z.output<typeof menuOffer>): MenuItem {
+	const {
+		name,
+		description,
+		shortDescription,
+		ingredients,
+		allergens,
+		dietaries,
+		options,
+		isActive,
+	} = liveMenuItem;
+	const soldOut =
+		isActive === false ||
+		quantityRemaining === 0 ||
+		liveVariation.orderLimit === 0;
+	return {
+		id,
+		name,
+		pricePence: liveVariation.priceCustomerFacing ?? undefined,
+		description: description || shortDescription || undefined,
+		ingredients: ingredients || undefined,
+		allergens,
+		dietaries,
+		stock: soldOut
+			? "sold-out"
+			: isActive && quantityRemaining != null
+				? "in-stock"
+				: "unknown",
+		orderLimit: liveVariation.orderLimit ?? undefined,
+		options: options?.map((group) => ({
+			id: group._id,
+			name: group.name,
+			minimum: group.minQty,
+			maximum: group.maxQty ?? undefined,
+			choices: group.items.map(({ _id, price, item }) => ({
+				id: _id,
+				stock:
+					item.isActive == null
+						? "unknown"
+						: item.isActive
+							? "in-stock"
+							: "sold-out",
+				name: item.name,
+				pricePence: price ?? undefined,
+				allergens: item.allergens,
+				dietaries: item.dietaries,
+			})),
+		})),
+	};
+}

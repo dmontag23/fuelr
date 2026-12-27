@@ -5,7 +5,10 @@ import {
 	createAccountAccess,
 	type LoadLunchPlan,
 } from "#src/accounts/account-access.ts";
-import { importFeedrSessionKey } from "#src/accounts/feedr-session-encryption.ts";
+import {
+	deriveProfileCheckKey,
+	importFeedrSessionKey,
+} from "#src/accounts/feedr-session-encryption.ts";
 import { SignIns } from "#src/accounts/sign-in.ts";
 import { feedrSignInRouter } from "#src/browser/feedr-sign-in.ts";
 import { openDatabase } from "#src/database/postgres.ts";
@@ -53,7 +56,11 @@ export async function createService(
 	const accounts = createAccountAccess(
 		database,
 		feedrSessionKey,
-		loadLunchPlan ?? createLunchPlanLoader(database),
+		loadLunchPlan ??
+			createLunchPlanLoader(
+				database,
+				deriveProfileCheckKey(env.FUELR_SESSION_KEY),
+			),
 	);
 	const signIns = new SignIns(accounts.connect);
 	const slack = await createSlackApp({

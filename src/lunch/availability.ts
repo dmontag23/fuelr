@@ -1,3 +1,25 @@
+import type { MenuItem } from "./menu.ts";
+import type {
+	FoodConflict,
+	MissingProfileSettings,
+	RequiredChoiceShortage,
+} from "./restrictions.ts";
+
+export type MainExclusion =
+	| { reason: "sold-out" }
+	| { reason: "food-labels"; conflicts: readonly FoodConflict[] }
+	| RequiredChoiceShortage
+	| { reason: "over-credit"; pricePence: number };
+
+export type DraftCheckProblem =
+	| "delivery"
+	| "menu"
+	| "stock"
+	| "options"
+	| "price"
+	| "credit"
+	| MissingProfileSettings;
+
 export type LunchAvailability = {
 	date: Temporal.PlainDate;
 	creditPence?: number;
@@ -13,6 +35,9 @@ export type LunchAvailability = {
 			status: "scheduled";
 			deliveries: readonly LunchDelivery[];
 			feedrMenuDate: Temporal.Instant;
+			noDraftReason?:
+				| { unchecked: DraftCheckProblem }
+				| { excludedMains: readonly MainExclusion[] };
 	  }
 );
 
@@ -20,7 +45,11 @@ export interface LunchDelivery {
 	start: Temporal.PlainTime;
 	end?: Temporal.PlainTime;
 	deadline?: Temporal.ZonedDateTime;
-	vendors: readonly { id: string; name?: string }[];
+	vendors: readonly {
+		id?: string;
+		name?: string;
+		mains?: readonly MenuItem[];
+	}[];
 	status: "open" | "empty-menu" | "not-accepting-orders" | "ended" | "unknown";
 }
 

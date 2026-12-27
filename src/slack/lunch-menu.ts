@@ -22,11 +22,13 @@ import {
 	type FeedrProfile,
 	foodConflicts,
 	menuItemConflicts,
+	missingProfileSettings,
 } from "#src/lunch/restrictions.ts";
 import {
 	foodLabelName,
 	menuExclusion,
 	menuItemExclusionReason,
+	profileSettingNames,
 } from "./food-labels.ts";
 import {
 	boldText,
@@ -53,8 +55,17 @@ const categoryLabels = {
 	drink: "Drinks",
 } satisfies Record<MenuCategory, string>;
 const itemsPerPage = 10;
-const profileNotice =
-	"fuelr couldn’t check all your Feedr settings. Reopen Full menu to try again.";
+
+function profileNotice(profile: FeedrProfile) {
+	const missing = missingProfileSettings(profile);
+	return missing
+		? [
+				planContext(
+					`fuelr couldn’t check ${profileSettingNames[missing]} on Feedr. Reopen Full menu to try again.`,
+				),
+			]
+		: [];
+}
 
 function menuButton(
 	actionId: string,
@@ -273,8 +284,7 @@ export function fullMenuView(
 		return menuMessage(
 			"This page is no longer available. Go back and open Full menu again.",
 		);
-	if (!menu.profile.allergies || !menu.profile.dietaryPreferences)
-		view.blocks.push(planContext(profileNotice));
+	view.blocks.push(...profileNotice(menu.profile));
 	const exclusionReasons = items.map((item) =>
 		menuItemExclusionReason(menuItemConflicts(item, menu.profile)),
 	);
@@ -359,7 +369,12 @@ function choiceDetails(choices: readonly MenuChoice[], profile: FeedrProfile) {
 				boldText(`${index ? "\n\n" : ""}${choice.name}`),
 				{
 					type: "text",
-					text: [` · ${choiceCost(choice)}`, exclusion, foodLabels(choice)]
+					text: [
+						` · ${choiceCost(choice)}`,
+						choice.stock === "in-stock" ? undefined : stockLabel[choice.stock],
+						exclusion,
+						foodLabels(choice),
+					]
 						.filter(Boolean)
 						.join("\n"),
 				},
@@ -404,8 +419,7 @@ export function menuItemView(
 	const summary = [item.name, itemPrice(item), stockLabel[item.stock]];
 	if (item.orderLimit) summary.push(`Limit ${item.orderLimit}`);
 	view.blocks.push(...menuHeading(summary.join(" · ")));
-	if (!menu.profile.allergies || !menu.profile.dietaryPreferences)
-		view.blocks.push(planContext(profileNotice));
+	view.blocks.push(...profileNotice(menu.profile));
 	const exclusion = menuExclusion(menuItemConflicts(item, menu.profile));
 	if (exclusion) view.blocks.push(...plainTextSections(exclusion));
 	if (item.description)

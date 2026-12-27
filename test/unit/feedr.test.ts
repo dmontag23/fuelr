@@ -8,6 +8,7 @@ import {
 } from "#src/feedr/account.ts";
 import type { FeedrSession } from "#src/feedr/authentication.ts";
 import { readConnectedProfile } from "#src/feedr/profile.ts";
+import { prepareDraft } from "#src/lunch/prepare-draft.ts";
 import { feedrProfileView } from "#src/slack/settings.ts";
 import {
 	alexFeedrUser,
@@ -18,6 +19,13 @@ import {
 	simulateFeedrApiResponses,
 	wednesdayMenu,
 } from "../simulated-feedr-api-responses.ts";
+import {
+	categoryPage,
+	exampleKitchen,
+	feedrMenuResponse,
+	lunchDelivery,
+	menuDelivery,
+} from "../simulated-feedr-menu.ts";
 
 test("fuelr sends the password only to Cognito, then checks the user, office, calendar, and orders in one Feedr request", async (testContext) => {
 	const requests = simulateFeedrApiResponses(
@@ -67,6 +75,27 @@ test("fuelr sends the password only to Cognito, then checks the user, office, ca
 	assert.match(query, /ccOrders\(input: \$orders\)/);
 	assert.match(query, /ccSupplierOrder\s*{\s*arrivalTime arrivalTimeEnd/);
 	assert.match(query, /options\s*{\s*items\s*{\s*id name qty/);
+	const mainFields = query.match(
+		/main: menuItems\([^)]*filters: \$main\)([\s\S]*?)otherItems:/,
+	)?.[1];
+	assert(mainFields);
+	const mainFieldNames = new Set(mainFields.match(/\w+/g));
+	for (const field of [
+		"priceCustomerFacing",
+		"orderLimit",
+		"quantityRemaining",
+		"minQty",
+		"maxQty",
+		"price",
+		"isActive",
+		"allergens",
+		"dietaries",
+	]) {
+		assert(
+			mainFieldNames.has(field),
+			`Missing ${field} on the calendar’s mains`,
+		);
+	}
 	assert.match(
 		query.replace(/\s+/g, " "),
 		/me\s*{ id fullName account { id name } accountLocation { id label timezone }/,
@@ -90,8 +119,13 @@ test("fuelr sends the password only to Cognito, then checks the user, office, ca
 	]) {
 		assert(calendarFields.has(field), `Feedr needs to return ${field}`);
 	}
-	assert.deepEqual(variables.filters, {
-		menuItemType: ["main", "side", "drink"],
+	assert.deepEqual(variables.main, {
+		menuItemType: ["main"],
+		dietaries: [],
+		allergens: [],
+	});
+	assert.deepEqual(variables.otherItems, {
+		menuItemType: ["side", "drink"],
 		dietaries: [],
 		allergens: [],
 	});
@@ -109,6 +143,69 @@ test("fuelr sends the password only to Cognito, then checks the user, office, ca
 	assert.equal(account.verifiedUser.lunchOrders?.itemsByDate.size, 0);
 	assert(!account.feedrSession.includes(feedrCredentials.password));
 	assert(!account.feedrSession.includes(feedrCredentials.email));
+});
+
+test("fuelr can prepare the first available main on a later menu page, but never combines pages from different deliveries", async (testContext) => {
+	testContext.mock.timers.enable({
+		apis: ["Date"],
+		now: new Date("2026-12-23T09:00:00Z"),
+	});
+	const [bowl, soldOutSalad] = exampleKitchen.main.items;
+	assert(bowl && soldOutSalad);
+	const firstPage = lunchDelivery({
+		...exampleKitchen,
+		main: categoryPage([soldOutSalad], 0, 2),
+	});
+	const account = {
+		...alexFeedrUser,
+		upcomingCcMenus: [
+			{
+				...wednesdayMenu,
+				lunch: { ...wednesdayMenu.lunch, timeslots: [firstPage] },
+			},
+		],
+	} satisfies FeedrAccountData;
+	const nextPage = {
+		...menuDelivery,
+		vendorMenus: [
+			{
+				...exampleKitchen,
+				main: categoryPage([bowl], 1, 2),
+				side: categoryPage([], 1),
+				drink: categoryPage([], 1),
+			},
+		],
+	};
+	const requests = simulateFeedrApiResponses(
+		testContext,
+		cognitoTokenResponse(),
+		feedrAccountResponse(account),
+		feedrMenuResponse(nextPage),
+		cognitoTokenResponse(),
+		feedrAccountResponse(account),
+		feedrMenuResponse({ ...nextPage, endTime: "2026-12-23T13:30:00Z" }),
+	);
+	async function prepareWednesdayLunch() {
+		const signIn = await signInToFeedr(
+			feedrCredentials.email,
+			feedrCredentials.password,
+		);
+		assert(typeof signIn === "object");
+		const day = signIn.verifiedUser.lunchCalendar?.[0];
+		assert(day?.status === "scheduled");
+		return prepareDraft(day, signIn.verifiedUser.profile);
+	}
+	const draft = await prepareWednesdayLunch();
+	assert(draft.status === "draft");
+	assert.equal(draft.items[0]?.name, "Chicken bowl");
+	assert.partialDeepStrictEqual(await requests[2]?.json(), {
+		variables: { date: wednesdayMenu.date, offset: 1 },
+	});
+	assert.partialDeepStrictEqual(await prepareWednesdayLunch(), {
+		status: "scheduled",
+		noDraftReason: { unchecked: "menu" },
+	});
+	assert.equal(requests.length, 6);
 });
 
 test("fuelr stops sign-in if Feedr requires another step or returns invalid session or account details", async (testContext) => {
@@ -233,10 +330,7 @@ test("when Feedr can’t confirm Monday’s lunch or Wednesday’s credit, fuelr
 		upcomingCcMenus: [
 			{ date: "2026-12-21T00:00:00Z", lunch: null },
 			{ date: "2026-12-22T00:00:00Z", lunch: null },
-			{
-				...wednesdayMenu,
-				lunch: { ...wednesdayMenu.lunch, availableSubsidy: null },
-			},
+			wednesdayMenu,
 		],
 	} satisfies FeedrAccountData;
 	simulateFeedrApiResponses(

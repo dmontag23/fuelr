@@ -1,16 +1,36 @@
+import { z } from "zod";
 import type { LunchAvailability } from "./availability.ts";
 import type { LunchOrderDay } from "./orders.ts";
 
-interface PricedItem {
-	name: string;
-	optionGroup?: string;
-	unitPricePence: number;
-}
+const pricedItem = z.object({
+	name: z.string().min(1),
+	optionGroup: z.string().min(1).optional(),
+	unitPricePence: z.int().nonnegative(),
+});
 
-interface LunchItem extends PricedItem {
-	quantity: number;
-	options?: readonly PricedItem[];
-}
+const lunchOption = pricedItem.extend({
+	feedrGroupId: z.string().min(1),
+	feedrOptionId: z.string().min(1),
+});
+
+const lunchItem = pricedItem.extend({
+	feedrOfferId: z.string().min(1),
+	quantity: z.int().positive(),
+	options: z.array(lunchOption).readonly().optional(),
+});
+
+export const savedDraftSchema = z.object({
+	vendorId: z.string().min(1),
+	vendor: z.string().min(1),
+	deliveryStart: z.iso.time(),
+	deliveryEnd: z.iso.time().optional(),
+	items: z.array(lunchItem).min(1).readonly(),
+	creditPence: z.int().nonnegative(),
+});
+
+export type SavedDraft = z.output<typeof savedDraftSchema>;
+export type LunchItem = z.output<typeof lunchItem>;
+export type LunchOption = z.output<typeof lunchOption>;
 
 type Nutrient = "calories" | "protein" | "carbs" | "fat";
 
@@ -29,14 +49,27 @@ export interface DraftLunch {
 	status: "draft";
 	date: Temporal.PlainDate;
 	feedrMenuDate: Temporal.Instant;
+	vendorId: string;
 	vendor: string;
 	items: readonly LunchItem[];
 	deliveryStart: Temporal.PlainTime;
-	deliveryEnd: Temporal.PlainTime;
+	deliveryEnd?: Temporal.PlainTime;
+	deadline?: Temporal.ZonedDateTime;
 	creditPence: number;
 	// The first goal has the highest priority.
 	nutritionGoals: readonly NutritionGoal[];
 	nutritionTotals: Partial<Record<Nutrient, NutritionTotal>>;
+}
+
+export function draftSnapshot(draft: DraftLunch): SavedDraft {
+	return {
+		vendorId: draft.vendorId,
+		vendor: draft.vendor,
+		deliveryStart: draft.deliveryStart.toString(),
+		deliveryEnd: draft.deliveryEnd?.toString(),
+		items: draft.items,
+		creditPence: draft.creditPence,
+	};
 }
 
 export type LunchDay = DraftLunch | LunchOrderDay | LunchAvailability;
@@ -52,7 +85,7 @@ export interface LunchPlan {
 }
 
 function priceLunchItem(item: LunchItem) {
-	const priceSelection = (selection: PricedItem) => ({
+	const priceSelection = (selection: z.output<typeof pricedItem>) => ({
 		name: selection.name,
 		optionGroup: selection.optionGroup,
 		quantity: item.quantity,

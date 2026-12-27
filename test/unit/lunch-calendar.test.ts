@@ -9,9 +9,9 @@ import {
 import type { LunchPlan } from "#src/lunch/plan.ts";
 import { homeView } from "#src/slack/home.ts";
 import { lunchDetailsView } from "#src/slack/lunch-availability.ts";
-import { orderReviewView } from "#src/slack/order-review.ts";
 import { createSampleLunchPlan } from "../sample-lunch-plan.ts";
 import {
+	emptyMains,
 	wednesdayDelivery,
 	wednesdayMenu,
 } from "../simulated-feedr-api-responses.ts";
@@ -108,7 +108,9 @@ const unavailableLunches = [
 	{
 		condition: "the delivery has no menu items",
 		lunch: changeWednesdayDelivery({
-			vendorMenus: [{ menuItems: { pageInfo: { count: 0 } } }],
+			vendorMenus: [
+				{ main: emptyMains, otherItems: { pageInfo: { count: 0 } } },
+			],
 		}),
 		explanation: "The 12:30 menu has no items yet.",
 	},
@@ -170,7 +172,7 @@ test("when one delivery closes, fuelr still shows the other delivery as open wit
 				endTime: "2026-12-23T14:00:00Z",
 				ordersCloseTime: null,
 				vendorMenus: [
-					{ menuItems: { pageInfo: { count: 0 } } },
+					{ main: emptyMains, otherItems: { pageInfo: { count: 0 } } },
 					...wednesdayDelivery.vendorMenus,
 				],
 			},
@@ -198,7 +200,7 @@ test("Lunch details highlights each vendor and its ordering deadline separately 
 					vendorMenus: [
 						{
 							vendor: { id: "park", companyName: "Park Deli" },
-							menuItems: { pageInfo: { count: 1 } },
+							otherItems: { pageInfo: { count: 1 } },
 						},
 					],
 				},
@@ -253,7 +255,7 @@ test("when Feedr gives no cutoff, Home shows the delivery time and how many othe
 				...wednesdayDelivery.vendorMenus,
 				{
 					vendor: { id: "park", companyName: "Park Deli" },
-					menuItems: { pageInfo: { count: 1 } },
+					otherItems: { pageInfo: { count: 1 } },
 				},
 			],
 		}),
@@ -293,7 +295,7 @@ test("Home pairs each delivery with its own cutoff when a day has two deliveries
 
 test("when Feedr omits item counts or ordering status, fuelr can’t confirm that the delivery is open or empty", () => {
 	for (const slot of [
-		{ ...wednesdayDelivery, vendorMenus: [{ menuItems: { pageInfo: {} } }] },
+		{ ...wednesdayDelivery, vendorMenus: [{ otherItems: { pageInfo: {} } }] },
 		{ ...wednesdayDelivery, ordersAreOpen: undefined },
 	]) {
 		const calendar = feedrLunchCalendar.parse([
@@ -325,14 +327,21 @@ test("a 50p Chilli dip leaves £17.50 of the £18 employer credit reported by Fe
 	assert(day?.status === "scheduled" && day.creditPence === 1800);
 	const draft = createSampleLunchPlan().days[0];
 	assert(draft?.status === "draft");
-	const review = orderReviewView(
+	const review = lunchDetailsView(
 		{
 			account,
 			days: [
 				{
 					...draft,
 					date: day.date,
-					items: [{ name: "Chilli dip", quantity: 1, unitPricePence: 50 }],
+					items: [
+						{
+							feedrOfferId: "Chilli dip",
+							name: "Chilli dip",
+							quantity: 1,
+							unitPricePence: 50,
+						},
+					],
 					creditPence: day.creditPence,
 					nutritionGoals: [],
 				},

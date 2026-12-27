@@ -1,3 +1,4 @@
+import type { FeedrTimeSlot } from "#src/feedr/lunch-calendar.ts";
 import type { FeedrMenuData } from "#src/feedr/lunch-menu.ts";
 import {
 	alexFeedrUser,
@@ -20,7 +21,14 @@ function offer(
 		id: name,
 		quantityRemaining: 20,
 		liveVariation: { priceCustomerFacing: pricePence, orderLimit: null },
-		liveMenuItem: { name, allergens, dietaries, isActive: true, options: [] },
+		liveMenuItem: {
+			_id: name,
+			name,
+			allergens,
+			dietaries,
+			isActive: true,
+			options: [],
+		},
 	};
 }
 
@@ -29,36 +37,63 @@ const chickenBowl = {
 	...bowl,
 	liveMenuItem: {
 		...bowl.liveMenuItem,
+		_id: "bowl",
 		description: "Grilled chicken with a choice of base.",
 		ingredients: "Chicken and soy sauce",
 		options: [
 			{
+				_id: "base",
 				name: "Base",
 				minQty: 1,
 				maxQty: 1,
 				items: [
 					{
+						_id: "rice",
 						price: 0,
-						item: { name: "Rice", allergens: ["sesame"], dietaries: [] },
+						item: {
+							name: "Rice",
+							isActive: true,
+							allergens: ["sesame"],
+							dietaries: [],
+						},
 					},
 					{
+						_id: "greens",
 						price: 0,
-						item: { name: "Greens", allergens: ["none"], dietaries: [] },
+						item: {
+							name: "Greens",
+							isActive: true,
+							allergens: ["none"],
+							dietaries: [],
+						},
 					},
 				],
 			},
 			{
+				_id: "extras",
 				name: "Extras",
 				minQty: 0,
 				maxQty: null,
 				items: [
 					{
+						_id: "chicken",
 						price: 200,
-						item: { name: "Extra chicken", allergens: ["none"], dietaries: [] },
+						item: {
+							name: "Extra chicken",
+							isActive: true,
+							allergens: ["none"],
+							dietaries: [],
+						},
 					},
 					{
+						_id: "cheese",
 						price: 100,
-						item: { name: "Cheese", allergens: ["milk"], dietaries: [] },
+						item: {
+							name: "Cheese",
+							isActive: true,
+							allergens: ["milk"],
+							dietaries: [],
+						},
 					},
 				],
 			},
@@ -108,6 +143,26 @@ export const menuDelivery = {
 	endTime: wednesdayDelivery.endTime,
 	vendorMenus: [exampleKitchen, parkDeli],
 } satisfies MenuDelivery;
+
+export function lunchDelivery(...menus: VendorMenu[]): FeedrTimeSlot {
+	return {
+		...wednesdayDelivery,
+		vendorMenus: menus.map(({ vendor, main, side, drink }) => {
+			const others = [...side.items, ...drink.items];
+			return {
+				vendor,
+				main,
+				otherItems: {
+					pageInfo: { count: others.length },
+					items: others.map(({ quantityRemaining, liveMenuItem }) => ({
+						quantityRemaining: quantityRemaining ?? null,
+						liveMenuItem: { _id: liveMenuItem._id },
+					})),
+				},
+			};
+		}),
+	};
+}
 
 export function feedrMenuData(...timeslots: MenuDelivery[]): FeedrMenuData {
 	return {

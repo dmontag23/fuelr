@@ -9,11 +9,18 @@ import {
 	creditSummary,
 	formatDeliveryDate,
 	formatDeliveryWindow,
+	plainTextSections,
 	planContext,
 	richTextBlock,
 } from "./format.ts";
 import { fullMenuButton } from "./lunch-menu.ts";
 import { lunchOrderView, showsOrderStatus } from "./lunch-order.ts";
+import {
+	explainMissingDraft,
+	hasNoSuitableMain,
+	noLunchPlannedLabel,
+} from "./missing-draft.ts";
+import { orderReviewView } from "./order-review.ts";
 
 export const availabilityLabels = {
 	"no-service": "🏢 No lunch delivery",
@@ -30,9 +37,9 @@ export const availabilityLabels = {
 	string
 >;
 
-function orderDeadline(
+export function formatOrderDeadline(
 	deliveryDate: Temporal.PlainDate,
-	{ deadline, status }: LunchDelivery,
+	{ deadline, status }: Pick<LunchDelivery, "deadline" | "status">,
 ) {
 	if (!deadline) return;
 	const label = status === "open" ? "Order by" : "Deadline";
@@ -53,7 +60,7 @@ function missingDeliveryReason(day: LunchAvailability) {
 		case "waiting-for-time":
 			return `Feedr hasn’t given a delivery time for ${weekday}, so fuelr can’t show you the vendors or dishes.`;
 		default:
-			return `fuelr couldn’t check ${weekday}’s lunch. Choose Refresh on Home to try again.`;
+			return `fuelr couldn’t check ${weekday}’s lunch. Choose Refresh plan on Home to try again.`;
 	}
 }
 
@@ -86,12 +93,17 @@ export function availabilitySummary(day: LunchAvailability) {
 	}
 	const singleDelivery =
 		day.deliveries.length === 1 ? day.deliveries[0] : undefined;
-	const status = availabilityLabels[singleDelivery?.status ?? "scheduled"];
+	const explanation = explainMissingDraft(day);
+	const status = hasNoSuitableMain(day)
+		? noLunchPlannedLabel
+		: explanation
+			? availabilityLabels.unknown
+			: availabilityLabels[singleDelivery?.status ?? "scheduled"];
 	const times = day.deliveries.map((delivery) => {
 		const window = formatDeliveryWindow(delivery.start, delivery.end);
 		const deadline =
 			delivery.status === "open"
-				? orderDeadline(day.date, delivery)
+				? formatOrderDeadline(day.date, delivery)
 				: undefined;
 		if (singleDelivery) return deadline ?? window;
 		return `${window} · ${deadline ?? availabilityLabels[delivery.status]}`;
@@ -104,8 +116,12 @@ export function availabilitySummary(day: LunchAvailability) {
 	const details = [
 		{
 			type: "section",
-			text: { type: "plain_text", text: times.join("\n") },
+			text: {
+				type: "plain_text",
+				text: explanation?.summary ?? times.join("\n"),
+			},
 		} satisfies SectionBlock,
+		...(explanation ? [planContext(times.join("\n"))] : []),
 		planContext(
 			[vendorSummary, creditSummary(day)].filter(Boolean).join(" · "),
 		),
@@ -118,6 +134,7 @@ export function lunchDetailsView(
 	deliveryDate: string | undefined,
 ): ModalView {
 	const day = plan.days.find((lunch) => lunch.date.toString() === deliveryDate);
+	if (day?.status === "draft") return orderReviewView(day, plan.account);
 	if (day && showsOrderStatus(day)) {
 		const view = lunchOrderView(day, plan.account.office);
 		if (day.feedrMenuDate)
@@ -132,10 +149,10 @@ export function lunchDetailsView(
 		close: { type: "plain_text", text: "Close" },
 		blocks: [],
 	};
-	if (!day || day.status === "draft") {
+	if (!day) {
 		view.blocks.push(
 			planContext(
-				"Your lunch plan has changed. Choose Refresh on Home to see the latest plan.",
+				"This lunch is no longer on your plan. Close this dialog to see the latest plan.",
 			),
 		);
 		return view;
@@ -151,9 +168,16 @@ export function lunchDetailsView(
 		return view;
 	}
 	const weekday = day.date.toLocaleString("en-GB", { weekday: "long" });
+	const explanation = explainMissingDraft(day);
+	if (explanation) {
+		view.blocks.push(richTextBlock([boldText(explanation.summary)]));
+		if (explanation.details)
+			view.blocks.push(...plainTextSections(explanation.details));
+		view.blocks.push({ type: "divider" });
+	}
 	for (const delivery of day.deliveries) {
 		const deliveryWindow = formatDeliveryWindow(delivery.start, delivery.end);
-		const deadline = orderDeadline(day.date, delivery);
+		const deadline = formatOrderDeadline(day.date, delivery);
 		const deliveryDetails: RichTextText[] = [];
 		const vendorNames = deliveryVendorNames(delivery);
 		if (vendorNames.length)

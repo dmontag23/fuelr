@@ -88,7 +88,7 @@ SLACK_SIGNING_SECRET=<SIGNING_SECRET>
 
 Set `FUELR_PUBLIC_URL` to the same HTTPS address you used in the manifest, without `/slack/events`. Copy the **Bot User OAuth Token** from **OAuth & Permissions** and the **Signing Secret** from **Basic Information → App Credentials**.
 
-fuelr uses `FUELR_SESSION_KEY` to encrypt Feedr sessions before storing them in PostgreSQL. Run `openssl rand -hex 32` once and replace `<SESSION_KEY_HEX>` with its output. Keep the key private and separate from the database. Changing or losing it makes saved sessions unreadable.
+fuelr uses `FUELR_SESSION_KEY` to encrypt Feedr sessions before storing them in PostgreSQL. It derives a separate key to detect changes to Feedr restrictions without storing the user’s allergy and dietary preference lists. Run `openssl rand -hex 32` once and replace `<SESSION_KEY_HEX>` with its output. Keep the key private and separate from the database. Changing or losing it makes saved sessions unreadable.
 
 Choose one way to run fuelr. Both use the same `.env` file and local PostgreSQL data. fuelr applies pending migrations before accepting requests.
 

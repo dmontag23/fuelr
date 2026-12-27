@@ -1,4 +1,9 @@
-import type { MenuConflict } from "#src/lunch/restrictions.ts";
+import type {
+	DietaryPreference,
+	MenuConflict,
+	MissingProfileSettings,
+	RequiredChoiceShortage,
+} from "#src/lunch/restrictions.ts";
 import { optionList } from "./format.ts";
 
 const labelNames = new Map([
@@ -22,8 +27,30 @@ export function allergenList(codes: readonly string[]) {
 	);
 }
 
-export function dietaryLabelList(codes: readonly string[]) {
-	return optionList.format(codes.map(foodLabelName));
+function dietaryLabelList(preferences: Iterable<DietaryPreference>) {
+	return optionList.format(Array.from(preferences, foodLabelName));
+}
+
+export function describeDietaryPreferences(
+	preferences: Iterable<DietaryPreference>,
+) {
+	return `Your dietary preferences on Feedr include ${dietaryLabelList(preferences)}.`;
+}
+
+export const profileSettingNames = {
+	allergies: "your allergies",
+	"dietary-preferences": "your dietary preferences",
+	"allergies-and-dietary-preferences": "your allergies and dietary preferences",
+} satisfies Record<MissingProfileSettings, string>;
+
+export function requiredChoiceExplanation(shortage: RequiredChoiceShortage) {
+	const { group, minimum, suitableChoiceCount, excludedChoices } = shortage;
+	const choicesInStock = suitableChoiceCount + excludedChoices.length;
+	if (choicesInStock < minimum)
+		return `${group} · ${minimum} required, ${choicesInStock} in stock`;
+	return suitableChoiceCount
+		? `${group} · ${minimum} required, only ${suitableChoiceCount} suitable`
+		: `No suitable choice for ${group}`;
 }
 
 function exclusionReason(conflict: MenuConflict) {
@@ -35,13 +62,13 @@ function exclusionReason(conflict: MenuConflict) {
 		case "unknown-allergens":
 			return "Allergen information missing";
 		case "unknown-dietaries":
-			return "Dietary labels unknown";
+			return "Dietary label information missing";
 		case "unknown-options":
 			return "Feedr didn’t provide the options for this item";
+		case "unknown-stock":
+			return `Feedr didn’t confirm which choices are in stock for ${conflict.group}`;
 		case "required-options":
-			return conflict.available
-				? `${conflict.group} · ${conflict.minimum} required, only ${conflict.available} suitable`
-				: `No suitable choice for ${conflict.group}`;
+			return requiredChoiceExplanation(conflict);
 		case "incomplete-profile":
 			return;
 	}

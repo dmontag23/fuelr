@@ -90,9 +90,9 @@ Show allergies and dietary preferences in **Feedr profile** even when the menu i
 
 ### C5 · Save a suitable lunch without a goal
 
-On sign-in, Home, **Refresh**, or **Prepare draft orders now**, choose the first suitable main and cheapest required choices within credit. Stay with one vendor and delivery. Recheck affected days when restrictions change in either direction.
+When the user signs in, opens **Home**, or chooses **Refresh plan**, choose the first suitable main and cheapest required choices within credit. Stay with one vendor and delivery. Recheck affected days when restrictions change in either direction.
 
-- Get the £13 bowl with Rice. Add Kosher on the simulated website. No main qualifies. Remove it and get the bowl back. Never prepare a new order for an ordered or closed date. [01](user-stories.md#case-01) · [13](user-stories.md#case-13) · [62](user-stories.md#case-62)
+- Get the £13 bowl with Rice. Add Kosher on the simulated website. Home counts **No lunch planned** once and explains why. Check that **Lunch details** names the restrictions when different mains fail for different reasons. Remove Kosher and get the bowl back. Never prepare a new order for an ordered or closed date. [01](user-stories.md#case-01) · [13](user-stories.md#case-13) · [62](user-stories.md#case-62)
 
 ### C6 · Keep other dates usable when a check fails
 
@@ -236,7 +236,7 @@ Let the user set a daily time at the [delivery office](technology-stack.md#offic
 
 ### H4 · Decide what still merits one private update
 
-For an opted-in account, group changes from one scheduled check. Save `lunch_update` rows with the lunches. Filter out seen and obsolete versions. Manual checks stay quiet. Verify the summary in simulation before enabling delivery.
+For an opted-in account, group changes from one scheduled check. Include a lost draft once if no main can replace it. Keep dietary details in the lunch itself. Save `lunch_update` rows with the lunches. Filter out seen and obsolete versions. Manual checks stay quiet. Verify the summary in simulation before enabling delivery.
 
 - Include a base change and slaw together. Keep a website substitution. Omit price drops and skipped drafts. Publishing Home in the background leaves both dates pending. Reviewing Monday leaves only Tuesday. [09](user-stories.md#case-09) · [28](user-stories.md#case-28) · [30](user-stories.md#case-30) · [33](user-stories.md#case-33) · [45](user-stories.md#case-45)
 
@@ -272,7 +272,7 @@ Explain grouped portions and the risk of losing food. Check the replacement and 
 
 ### I4 · Offer a main when it becomes available
 
-When no main fits, let the user choose sides or drinks, accept a suggested draft, or wait. Recheck each offer before sending or retrying it, including credit and cancellation rights. Reuse addition and replacement reviews for ordered snacks.
+On **No lunch planned** days, change **View details** to **See options**. Keep the explanation and let the user choose sides or drinks, accept a suggested draft, or wait. Waiting removes the day from the review count. Recheck each offer before sending or retrying it, including credit and cancellation rights. Reuse addition and replacement reviews for ordered snacks.
 
 - With £10 credit, check that the £7 suggestion stays out of the review until saved. Raise credit to £18. Waiting for a main produces a draft. A snack “for now” gets one offer. A snack chosen as the whole lunch gets none. Ignoring an offer leaves any order intact. [16](user-stories.md#case-16) · [31](user-stories.md#case-31)
 

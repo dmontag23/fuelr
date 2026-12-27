@@ -10,6 +10,7 @@ import {
 import { FileMigrationProvider, Migrator } from "kysely/migration";
 import { Pool } from "pg";
 import type { LunchOrder } from "#src/lunch/orders.ts";
+import type { SavedDraft } from "#src/lunch/plan.ts";
 
 export interface Database {
 	account: {
@@ -21,12 +22,22 @@ export interface Database {
 		slack_link_id: string | null;
 		slack_linked_at: Date | null;
 		encrypted_feedr_session: Buffer | null;
+		feedr_profile_fingerprint: Buffer | null;
 	};
 	lunch: {
 		account_id: string;
 		feedr_office_id: string;
 		delivery_date: ColumnType<Date, string, string>;
-		last_verified_feedr_order: JSONColumnType<LunchOrder>;
+		draft_order: JSONColumnType<
+			SavedDraft | null,
+			string | null,
+			string | null
+		>;
+		last_verified_feedr_order: JSONColumnType<
+			LunchOrder | null,
+			string | null,
+			string | null
+		>;
 		feedr_order_last_verified_at: Date;
 	};
 }

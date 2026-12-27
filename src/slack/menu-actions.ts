@@ -25,7 +25,7 @@ const menuRequest = z.object({
 function connectionProblem(sessionExpired: boolean) {
 	return menuMessage(
 		sessionExpired
-			? "Your Feedr sign-in expired. Close this dialog and choose Refresh on Home to reconnect."
+			? "Your Feedr sign-in expired. Close this dialog and choose Refresh plan on Home to reconnect."
 			: "Your Feedr connection has changed. Close this dialog and return to Home.",
 	);
 }

@@ -12,6 +12,11 @@ export type FeedrOrderItem = NonNullable<
 	FeedrOrderPage["orders"][number]["items"]
 >[number];
 
+export const emptyMains = {
+	pageInfo: { count: 0, offset: 0, hasMore: false },
+	items: [],
+};
+
 export const wednesdayDelivery = {
 	startTime: "2026-12-23T12:30:00.000Z",
 	endTime: "2026-12-23T13:00:00.000Z",
@@ -19,8 +24,13 @@ export const wednesdayDelivery = {
 	ordersAreOpen: true,
 	vendorMenus: [
 		{
-			vendor: { id: "kitchen", companyName: "Example Kitchen" },
-			menuItems: { pageInfo: { count: 2 } },
+			vendor: {
+				id: "kitchen",
+				companyName: "Example Kitchen",
+				currency: "GBP",
+			},
+			main: emptyMains,
+			otherItems: { pageInfo: { count: 2 } },
 		},
 	],
 } satisfies FeedrTimeSlot;

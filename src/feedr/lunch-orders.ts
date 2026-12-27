@@ -101,9 +101,11 @@ function isSoldOutForDelivery(
 			slot.endTime?.equals(delivery.arrivalTimeEnd),
 	);
 	const menu = slot?.vendorMenus?.find((menu) => menu.vendor?.id === vendorId);
-	const offer = menu?.menuItems.items?.find(
-		(offer) => offer.liveMenuItem._id === menuItemId,
-	);
+	const matchesItem = (offer: { liveMenuItem: { _id: string } }) =>
+		offer.liveMenuItem._id === menuItemId;
+	const offer =
+		menu?.main?.items.find(matchesItem) ??
+		menu?.otherItems.items?.find(matchesItem);
 	// An item missing from a menu can still be part of an accepted order.
 	return offer?.quantityRemaining === 0;
 }

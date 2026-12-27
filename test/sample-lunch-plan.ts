@@ -31,10 +31,18 @@ export function createSampleLunchPlan(feedrUserId?: string): LunchPlan {
 					date: Temporal.PlainDate.from("2026-12-21"),
 					feedrMenuDate: Temporal.Instant.from("2026-12-21T00:00:00Z"),
 					status: "draft",
+					vendorId: "park",
 					vendor: "Park Deli",
 					deliveryStart: Temporal.PlainTime.from("12:30"),
 					deliveryEnd: Temporal.PlainTime.from("13:00"),
-					items: [{ name: "Chicken wrap", quantity: 1, unitPricePence: 1400 }],
+					items: [
+						{
+							feedrOfferId: "Chicken wrap",
+							name: "Chicken wrap",
+							quantity: 1,
+							unitPricePence: 1400,
+						},
+					],
 					creditPence: 1800,
 					nutritionGoals: [],
 					nutritionTotals: {
@@ -54,17 +62,30 @@ export function createSampleLunchPlan(feedrUserId?: string): LunchPlan {
 				date: Temporal.PlainDate.from("2026-12-21"),
 				feedrMenuDate: Temporal.Instant.from("2026-12-21T00:00:00Z"),
 				status: "draft",
+				vendorId: "kitchen",
 				vendor: "Example Kitchen",
 				deliveryStart: Temporal.PlainTime.from("12:30"),
 				deliveryEnd: Temporal.PlainTime.from("13:00"),
 				items: [
 					{
+						feedrOfferId: "Chicken bowl",
 						name: "Chicken bowl",
 						quantity: 1,
 						unitPricePence: 1300,
 						options: [
-							{ name: "Rice", optionGroup: "base", unitPricePence: 0 },
-							{ name: "Extra chicken", unitPricePence: 200 },
+							{
+								feedrGroupId: "base",
+								feedrOptionId: "rice",
+								name: "Rice",
+								optionGroup: "base",
+								unitPricePence: 0,
+							},
+							{
+								feedrGroupId: "extras",
+								feedrOptionId: "chicken",
+								name: "Extra chicken",
+								unitPricePence: 200,
+							},
 						],
 					},
 				],

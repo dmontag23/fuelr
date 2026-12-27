@@ -253,12 +253,12 @@ test("when Feedr can’t confirm a dietary preference, Full menu still flags all
 	assert(menu !== "session-expired");
 	assert.match(
 		JSON.stringify(fullMenuView(menu)),
-		/couldn’t check all your Feedr settings.*Chicken bowl · £13\\n🚫 Excluded from drafts · Contains soybeans/,
+		/couldn’t check your dietary preferences on Feedr.*Chicken bowl · £13\\n🚫 Excluded from drafts · Contains soybeans/,
 	);
 	const salad = menu.vendors[0]?.items.main[1];
 	assert(salad);
 	assert.deepEqual(menuItemConflicts(salad, menu.profile), [
-		{ reason: "incomplete-profile" },
+		{ reason: "incomplete-profile", missing: "dietary-preferences" },
 	]);
 });
 

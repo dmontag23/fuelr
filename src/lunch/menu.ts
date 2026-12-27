@@ -9,16 +9,18 @@ export const menuCategories = ["main", "side", "drink"] as const;
 export type MenuCategory = (typeof menuCategories)[number];
 
 export interface MenuChoice extends FoodLabels {
+	id: string;
 	name: string;
 	pricePence?: number;
+	stock: "in-stock" | "sold-out" | "unknown";
 }
 
 export interface MenuItem extends MenuChoice {
 	description?: string;
 	ingredients?: string;
-	stock: "in-stock" | "sold-out" | "unknown";
 	orderLimit?: number;
 	options?: readonly {
+		id: string;
 		name: string;
 		minimum: number;
 		maximum?: number;

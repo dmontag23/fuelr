@@ -129,7 +129,7 @@ If you check the code on another device, Home shows the same code while it’s v
 
 After you sign in to Feedr, your browser tries to open fuelr’s **Home** tab in Slack. If Slack doesn’t open, choose **Back to Slack**. In **Home**, check the name, company, and office above your lunches. Opening fuelr on a phone with the same Slack account takes you straight to the same plan.
 
-- **Home** shows the current lunch plan. It checks Feedr when you visit. **Refresh** checks again. **Help** explains the statuses.
+- **Home** checks Feedr for changes and prepares new drafts when you visit. Choose **Refresh plan** below the lunches to check again. **Help** explains the statuses.
 - **Messages** contains [private updates](#case-09) and [conversations about lunch](#case-03).
 - **Dialogs** open from buttons in Home or Messages. Browse a menu, preview an edit, or confirm an order there.
 
@@ -143,9 +143,11 @@ Suppose the user set a 50 g protein goal and already ordered Tuesday’s salad o
 | Tue 22 Dec    | Ordered on Feedr | Example Kitchen · Lentil salad, £7 credit left                  | **View order**   |
 | Wed 23 Dec    | Waiting for menu | Feedr hasn’t published Wednesday’s menu yet.                    | **View details** |
 
+Home counts each date that needs review once. That includes a draft, an [order with a food warning](#case-63), or an open day when [fuelr can’t suggest a main](#case-16). A menu that hasn’t arrived yet or a check that failed keeps its own status.
+
 While Example Kitchen is taking orders for Tuesday’s delivery, **Home** shows **£7 credit left**. In **View order**, the £11 total follows the items, with **£7 credit left** in bold underneath. If you spend the full allowance, both screens show **£0 credit left**.
 
-Suppose you keep just the salad. Refresh **Home** after ordering closes and the card shows **£11 total**. **View order** now highlights **£11 total**, with £7 unused credit underneath. Both screens also highlight the total if fuelr can’t confirm the balance or whether the vendor is still taking orders for that delivery.
+Suppose you keep just the salad. Choose **Refresh plan** after ordering closes and the card shows **£11 total**. **View order** now highlights **£11 total**, with £7 unused credit underneath. Both screens also highlight the total if fuelr can’t confirm the balance or whether the vendor is still taking orders for that delivery.
 
 In **Home → Settings**, change office days, goals, and [private lunch updates](#case-09).
 
@@ -288,7 +290,7 @@ At 09:00, fuelr checks upcoming menus and orders on Feedr. It prepares a draft f
 
 If the user tries to change the start time to 08:30 and the change fails, fuelr reports the actual schedule. For example, “The change to 08:30 didn’t save. fuelr will still prepare drafts at 09:00.”
 
-Turning off **Prepare draft orders daily** stops the scheduled preparation. If you sign in, open **Lunch plan**, or choose **Prepare draft orders now**, fuelr still prepares draft orders using the latest Feedr menus.
+Turning off **Prepare draft orders daily** stops the scheduled check. fuelr still prepares drafts from the latest Feedr menus when you sign in, open **Home**, or choose **Refresh plan**.
 
 <a id="case-09"></a>
 
@@ -308,6 +310,8 @@ Open the message on a phone or laptop. It’s the same message, even if you dism
 
 At 10:15, [a follow-up check](#case-11) finds that Monday’s bowl sold out. A new message explains [what replaced it](#case-29). The earlier message stays in your history and loses its outdated buttons. An [old review](#case-38) can’t order the replacement without your agreement.
 
+If no main can replace the bowl, the update says “Mon 21 Dec · No lunch planned” and gives the ordering deadline if Feedr supplied one. Open the lunch to see why. Later checks don’t repeat the same warning.
+
 Try replying “What other mains are available?” in each [thread](#case-03).
 
 - **09:02 summary.** fuelr asks “Which date?” Reply “Tuesday” to see Tuesday’s other mains. If you then say “Add Water”, fuelr updates Tue 22 Dec to £16 without asking again.
@@ -317,7 +321,7 @@ Try replying “What other mains are available?” in each [thread](#case-03).
 
 **What if you turn updates off?** fuelr stops sending summaries and discards any that are still waiting. Daily preparation continues. Home still shows the latest lunches and any [warnings about ordered food](#case-63). Requests still get replies and order results. Turn updates back on to hear about the next change.
 
-Choose **Prepare draft orders now** to see the result where you asked, without a separate alert. Reading or missing a message never places an order.
+When you choose **Refresh plan**, the results appear in **Home** without a separate alert. Reading or missing a message never places an order.
 
 **What if you’re in New York?** You [skip lunch on Monday 21 December](#case-33) and plan to return to London next week. Leave lunch updates on and [pause Slack notifications until 09:00 local time](technology-stack.md#office-time).
 
@@ -423,7 +427,7 @@ All three drafts cost £18. By default, Orange juice and Water together come clo
 
 You have £13. The salad and Peas cost £13 and give you 46 g of protein, closer to 50 g than the bowl with Rice at ~34 g. If both bases cost £1 extra, even the cheapest bowl costs £14. fuelr rules it out and still proposes the salad and Peas.
 
-With **£10** credit, choose **See options** for Monday. Mains start at £11.
+With **£10** credit, Monday shows **⚠️ No lunch planned**. The reason appears before the ordering deadline, vendor, and remaining credit. Choose **See options** to see that mains start at £11.
 
 - **Choose from menu** opens the sides first. You can also see both vendors’ mains, why they’re over budget, and which drinks fit. You can save just Peas for £2, just Water for £1, or [any combination that fits](#case-24).
 - **Use the £7 draft** saves Peas, Orange slaw, and Orange juice for you to review.
@@ -610,7 +614,7 @@ If the user said “Only a Chicken bowl with Rice will do,” fuelr explains tha
 
 Both chicken dishes sell out. The salad rises to £19. fuelr removes Monday’s draft and explains “No main fits your £18 credit.”
 
-Choose [**Wait for a main**](#case-16). **Lunch plan** shows **Mon 21 Dec · Waiting for a main**. Monday stays out of **Review all new orders**.
+Choose [**Wait for a main**](#case-16). **Lunch plan** shows **Mon 21 Dec · Waiting for a main**. Monday leaves the count of days to review and stays out of **Review all new orders**.
 
 The confirmation depends on the user’s [daily preparation settings](#case-08).
 
@@ -1062,7 +1066,9 @@ A Sesame allergy rules out Rice. fuelr proposes the bowl with Greens, Extra chic
 
 Choose Park Deli for Monday, then add Halal. Only Water qualifies there. fuelr offers **Any vendor**. Select it to see Example Kitchen’s salad and Peas for £13.
 
-No main is labelled Kosher. Remove Kosher and fuelr prepares draft orders again for days that had no suitable lunch. All items and options must meet every Feedr restriction.
+Select Kosher. Monday shows **⚠️ No lunch planned** and “No available main is labelled Kosher.” Remove Kosher and fuelr prepares draft orders again for days that had no suitable lunch.
+
+Suppose the salad sells out and the user has selected Soybeans and Halal. **Lunch details** shows that both remaining mains list soybeans and both lack a Halal label. A dish can appear in more than one count. **Full menu** shows the reasons for each dish and required choice. If the vendor omits allergen information, fuelr says it’s missing and makes no claim about which allergens the dish contains.
 
 <a id="case-63"></a>
 

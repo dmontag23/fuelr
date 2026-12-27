@@ -1,4 +1,4 @@
-import type { MenuItem } from "./menu.ts";
+import type { MenuChoice, MenuItem } from "./menu.ts";
 
 export const allergyCodes = [
 	"celery",
@@ -24,13 +24,26 @@ export const dietaryPreferenceCodes = [
 	"noRefinedSugar",
 ] as const;
 
-type Allergy = (typeof allergyCodes)[number];
-type DietaryPreference = (typeof dietaryPreferenceCodes)[number];
+export type Allergy = (typeof allergyCodes)[number];
+export type DietaryPreference = (typeof dietaryPreferenceCodes)[number];
 
 export interface FeedrProfile {
 	// An empty list means the user has no selections. An unavailable list is unknown.
 	allergies: readonly Allergy[] | undefined;
 	dietaryPreferences: readonly DietaryPreference[] | undefined;
+}
+
+export type MissingProfileSettings =
+	"allergies" | "dietary-preferences" | "allergies-and-dietary-preferences";
+
+export function missingProfileSettings(
+	profile: FeedrProfile,
+): MissingProfileSettings | undefined {
+	if (!profile.allergies)
+		return profile.dietaryPreferences
+			? "allergies"
+			: "allergies-and-dietary-preferences";
+	if (!profile.dietaryPreferences) return "dietary-preferences";
 }
 
 export interface FoodLabels {
@@ -42,14 +55,14 @@ export interface FoodLabels {
 export type FoodConflict =
 	| { reason: "allergy"; allergens: readonly Allergy[] }
 	| { reason: "diet"; missingLabels: readonly DietaryPreference[] }
-	| {
-			reason: "unknown-allergens" | "unknown-dietaries" | "incomplete-profile";
-	  };
+	| { reason: "unknown-allergens" | "unknown-dietaries" }
+	| { reason: "incomplete-profile"; missing: MissingProfileSettings };
 
 export function foodConflicts(
 	{ allergens, dietaries }: FoodLabels,
-	{ allergies, dietaryPreferences }: FeedrProfile,
+	profile: FeedrProfile,
 ): FoodConflict[] {
+	const { allergies, dietaryPreferences } = profile;
 	const conflicts: FoodConflict[] = [];
 	if (allergies?.length) {
 		if (!allergens) conflicts.push({ reason: "unknown-allergens" });
@@ -69,20 +82,59 @@ export function foodConflicts(
 				conflicts.push({ reason: "diet", missingLabels });
 		}
 	}
-	if (!allergies || !dietaryPreferences)
-		conflicts.push({ reason: "incomplete-profile" });
+	const missing = missingProfileSettings(profile);
+	if (missing) conflicts.push({ reason: "incomplete-profile", missing });
 	return conflicts;
+}
+
+export interface RequiredChoiceShortage {
+	reason: "required-options";
+	group: string;
+	minimum: number;
+	suitableChoiceCount: number;
+	excludedChoices: readonly {
+		name: string;
+		conflicts: readonly FoodConflict[];
+	}[];
 }
 
 export type MenuConflict =
 	| FoodConflict
 	| { reason: "unknown-options" }
-	| {
-			reason: "required-options";
-			group: string;
-			minimum: number;
-			available: number;
-	  };
+	| { reason: "unknown-stock"; group: string }
+	| RequiredChoiceShortage;
+
+export function checkRequiredChoices(
+	group: NonNullable<MenuItem["options"]>[number],
+	profile: FeedrProfile,
+):
+	| { choices: MenuChoice[] }
+	| RequiredChoiceShortage
+	| { reason: "unknown-stock"; group: string } {
+	const choices: MenuChoice[] = [];
+	const excludedChoices = [];
+	let hasUnknownStock = false;
+	for (const choice of group.choices) {
+		if (choice.stock === "sold-out") continue;
+		if (choice.stock === "unknown") {
+			hasUnknownStock = true;
+			continue;
+		}
+		const conflicts = foodConflicts(choice, profile);
+		if (conflicts.length)
+			excludedChoices.push({ name: choice.name, conflicts });
+		else choices.push(choice);
+	}
+	if (choices.length >= group.minimum) return { choices };
+	if (hasUnknownStock) return { reason: "unknown-stock", group: group.name };
+	return {
+		reason: "required-options",
+		group: group.name,
+		minimum: group.minimum,
+		suitableChoiceCount: choices.length,
+		excludedChoices,
+	};
+}
 
 export function menuItemConflicts(
 	item: MenuItem,
@@ -93,16 +145,8 @@ export function menuItemConflicts(
 	if (!profile.allergies || !profile.dietaryPreferences) return conflicts;
 	for (const group of item.options) {
 		if (!group.minimum) continue;
-		const available = group.choices.filter(
-			(choice) => !foodConflicts(choice, profile).length,
-		).length;
-		if (available < group.minimum)
-			conflicts.push({
-				reason: "required-options",
-				group: group.name,
-				minimum: group.minimum,
-				available,
-			});
+		const result = checkRequiredChoices(group, profile);
+		if ("reason" in result) conflicts.push(result);
 	}
 	return conflicts;
 }

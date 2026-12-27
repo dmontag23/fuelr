@@ -20,12 +20,13 @@ import {
 import {
 	availabilityLabels,
 	availabilitySummary,
+	formatOrderDeadline,
 } from "./lunch-availability.ts";
 import { orderLabels, orderSummary, showsOrderStatus } from "./lunch-order.ts";
+import { hasNoSuitableMain, noLunchPlannedLabel } from "./missing-draft.ts";
 
 export const homeHelpAction = "home_help";
 export const refreshPlanAction = "refresh_plan";
-export const reviewOrderAction = "review_order";
 export const lunchDetailsAction = "lunch_details";
 export const settingsAction = "settings";
 
@@ -82,10 +83,12 @@ export const homeHelp = {
 			text: {
 				type: "mrkdwn",
 				text: [
-					`*${statusLabels.draft}*\nThis is a suggestion. You haven’t ordered it yet.`,
+					"*Refresh plan* checks Feedr for changes and prepares any new draft orders. It never places an order.",
+					`*${statusLabels.draft}*\nfuelr checks your credit, allergies, and dietary preferences before suggesting a main. You haven’t ordered it yet.`,
+					`*${noLunchPlannedLabel}*\nOrdering is open, but fuelr couldn’t suggest a main. Choose View details to see why and browse the menu.`,
 					`*${statusLabels.ordered}*\nFeedr has confirmed your order for this date.`,
 					`*${statusLabels.cancelled}*\nFeedr no longer lists the order. fuelr won’t prepare a replacement automatically.`,
-					`*${statusLabels["order-unknown"]}*\nChoose Refresh to check the order again.`,
+					`*${statusLabels["order-unknown"]}*\nChoose Refresh plan to check the order again.`,
 					`*${statusLabels.open}*\nFeedr is taking orders for this delivery.`,
 					`*${statusLabels.scheduled}*\nChoose View details to check each delivery’s deadline.`,
 					`*${statusLabels["no-service"]}*\nYour office has no lunch delivery that day.`,
@@ -94,7 +97,7 @@ export const homeHelp = {
 					`*${statusLabels["empty-menu"]}*\nFeedr lists a delivery without any dishes.`,
 					`*${statusLabels["not-accepting-orders"]}*\nFeedr isn’t taking orders for this delivery right now.`,
 					`*${statusLabels.ended}*\nThe ordering deadline has passed.`,
-					`*${statusLabels.unknown}*\nChoose Refresh to check Feedr again.`,
+					`*${statusLabels.unknown}*\nChoose Refresh plan to check Feedr again.`,
 				].join("\n\n"),
 			},
 		},
@@ -105,6 +108,7 @@ function planHeading(days: readonly LunchDay[]) {
 	const daysToReview = days.filter(
 		(day) =>
 			day.status === "draft" ||
+			hasNoSuitableMain(day) ||
 			((day.status === "ordered" || day.status === "order-unknown") &&
 				day.foodWarnings.length > 0),
 	).length;
@@ -124,6 +128,10 @@ function lunchSummary(day: LunchDay) {
 		return formatItemDescription(item, options);
 	});
 	const { totalPence } = priceLunch(day.items);
+	const deadline = formatOrderDeadline(day.date, {
+		deadline: day.deadline,
+		status: "open",
+	});
 	return {
 		status: statusLabels[day.status],
 		details: [
@@ -132,6 +140,7 @@ function lunchSummary(day: LunchDay) {
 				text: { type: "plain_text", text: items.join("\n") },
 			} satisfies SectionBlock,
 			planContext(`${day.vendor} · ${formatPrice(totalPence)}`),
+			...(deadline ? [planContext(deadline)] : []),
 		],
 	};
 }
@@ -162,7 +171,7 @@ function lunchRow(days: readonly LunchDay[]): LayoutBlock {
 				: "View details";
 		const button: Button = {
 			type: "button",
-			action_id: isDraft ? reviewOrderAction : lunchDetailsAction,
+			action_id: lunchDetailsAction,
 			text: { type: "plain_text", text: label },
 			accessibility_label: `${label} for ${date}`,
 			value: day.date.toString(),
@@ -214,7 +223,7 @@ export function homeView(plan: LunchPlan, refreshedAt: Date) {
 			{
 				type: "button",
 				action_id: refreshPlanAction,
-				text: { type: "plain_text", text: "Refresh" },
+				text: { type: "plain_text", text: "Refresh plan" },
 			},
 			settingsButton,
 			{

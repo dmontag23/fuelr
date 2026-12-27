@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { KnownBlock, ModalView } from "@slack/types";
 import type { DraftLunch } from "#src/lunch/plan.ts";
-import { orderReviewView } from "#src/slack/order-review.ts";
+import { lunchDetailsView } from "#src/slack/lunch-availability.ts";
 import { createSampleLunchPlan } from "../sample-lunch-plan.ts";
 
 function reviewColumnText(column: KnownBlock) {
@@ -23,7 +23,7 @@ function reviewSections(review: ModalView) {
 }
 
 test("the order review lists the main, base, and extras together and shows what each costs", () => {
-	const review = orderReviewView(createSampleLunchPlan(), "2026-12-21");
+	const review = lunchDetailsView(createSampleLunchPlan(), "2026-12-21");
 	assert.partialDeepStrictEqual(review, {
 		type: "modal",
 		title: { text: "Review order" },
@@ -60,7 +60,7 @@ test("the order review lists the main, base, and extras together and shows what 
 });
 
 test("if Slack cannot display columns, the order review still shows the meal, prices, and totals in the same order", () => {
-	const review = orderReviewView(createSampleLunchPlan(), "2026-12-21");
+	const review = lunchDetailsView(createSampleLunchPlan(), "2026-12-21");
 	const fallbackSections = review.blocks.flatMap((layout) => {
 		if (layout.type !== "layout" || !("rows" in layout)) return [];
 		assert(layout.fallback);
@@ -82,7 +82,7 @@ test("the order review lists only the nutrition figures the user chose, in order
 			{ nutrient: "calories", target: 700 },
 		],
 	} satisfies DraftLunch;
-	const review = orderReviewView({ ...plan, days: [draft] }, "2026-12-21");
+	const review = lunchDetailsView({ ...plan, days: [draft] }, "2026-12-21");
 	assert.deepEqual(reviewSections(review).at(-1)?.[0]?.split("\n\n"), [
 		"*~72 g carbs*\nMinimise carbs",
 		"*~50 g protein*\nMaximise protein",
@@ -97,14 +97,21 @@ test("the order review shows zero fat as “0 g” and missing calories as “Un
 	assert(monday?.status === "draft");
 	const draft = {
 		...monday,
-		items: [{ name: "Orange juice", quantity: 2, unitPricePence: 200 }],
+		items: [
+			{
+				feedrOfferId: "Orange juice",
+				name: "Orange juice",
+				quantity: 2,
+				unitPricePence: 200,
+			},
+		],
 		nutritionGoals: [
 			{ nutrient: "fat", target: 0 },
 			{ nutrient: "calories", target: 500 },
 		],
 		nutritionTotals: { fat: { amount: 0, estimated: false } },
 	} satisfies DraftLunch;
-	const review = orderReviewView({ ...plan, days: [draft] }, "2026-12-21");
+	const review = lunchDetailsView({ ...plan, days: [draft] }, "2026-12-21");
 	assert.equal(
 		reviewSections(review).at(-1)?.[0],
 		"*0 g fat*\n🎯 On target\n\n*Calories*\nUnavailable",
@@ -119,16 +126,27 @@ test("if the user has no nutrition goals, the order review shows the cost of all
 		feedrMenuDate: Temporal.Instant.from("2026-12-24T00:00:00Z"),
 		deliveryStart: Temporal.PlainTime.from("13:00"),
 		deliveryEnd: Temporal.PlainTime.from("13:30"),
+		vendorId: "kitchen",
 		vendor: "Example Kitchen",
 		items: [
-			{ name: "Orange juice", quantity: 2, unitPricePence: 200 },
-			{ name: "Chilli dip", quantity: 1, unitPricePence: 50 },
+			{
+				feedrOfferId: "Orange juice",
+				name: "Orange juice",
+				quantity: 2,
+				unitPricePence: 200,
+			},
+			{
+				feedrOfferId: "Chilli dip",
+				name: "Chilli dip",
+				quantity: 1,
+				unitPricePence: 50,
+			},
 		],
 		creditPence: 1000,
 		nutritionGoals: [],
 		nutritionTotals: { protein: { amount: 2, estimated: false } },
 	} satisfies DraftLunch;
-	const review = orderReviewView(
+	const review = lunchDetailsView(
 		{ ...plan, days: [...plan.days, thursday] },
 		"2026-12-24",
 	);
@@ -150,13 +168,21 @@ test("the order review adds extras to each bowl and shows how much the total exc
 	assert(monday?.status === "draft");
 	const bowl = monday.items[0];
 	assert(bowl?.options);
-	const options = [...bowl.options, { name: "Cheese", unitPricePence: 100 }];
+	const options = [
+		...bowl.options,
+		{
+			feedrGroupId: "extras",
+			feedrOptionId: "cheese",
+			name: "Cheese",
+			unitPricePence: 100,
+		},
+	];
 	const draft = {
 		...monday,
 		items: [{ ...bowl, quantity: 2, options }],
 		nutritionTotals: {},
 	} satisfies DraftLunch;
-	const review = orderReviewView({ ...plan, days: [draft] }, "2026-12-21");
+	const review = lunchDetailsView({ ...plan, days: [draft] }, "2026-12-21");
 	assert.deepEqual(reviewSections(review), [
 		[
 			"*2 × Chicken bowl*\nwith Rice, Extra chicken, and Cheese",
@@ -166,11 +192,13 @@ test("the order review adds extras to each bowl and shows how much the total exc
 	]);
 });
 
-test("if the date is missing or has no draft, the order review says the draft is unavailable", () => {
-	for (const date of ["2026-12-22", "2026-12-23", "2026-12-24", undefined]) {
-		const review = orderReviewView(createSampleLunchPlan(), date);
-		assert.match(JSON.stringify(review.blocks), /draft is no longer available/);
-		assert.deepEqual(reviewSections(review), []);
+test("if the lunch has left the plan, the dialog explains why it can no longer be reviewed", () => {
+	for (const date of ["2026-12-24", undefined]) {
+		const review = lunchDetailsView(createSampleLunchPlan(), date);
+		assert.match(
+			JSON.stringify(review.blocks),
+			/lunch is no longer on your plan/,
+		);
 		assert.equal(review.submit, undefined);
 	}
 });
