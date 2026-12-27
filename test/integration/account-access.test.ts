@@ -10,8 +10,7 @@ import {
 } from "#src/accounts/account-access.ts";
 import { importFeedrSessionKey } from "#src/accounts/feedr-session-encryption.ts";
 import { openDatabase } from "#src/database/postgres.ts";
-import { signInToSampleFeedr } from "#src/sample-feedr-data/account.ts";
-import { createSampleLunchPlan } from "#src/sample-feedr-data/lunch-plan.ts";
+import { createSampleLunchPlan } from "../sample-lunch-plan.ts";
 import { createTestDatabase } from "./database.ts";
 
 const member = { workspaceId: "T1", userId: "U1" } satisfies SlackMember;
@@ -26,22 +25,7 @@ function newFeedrSessionKey() {
 	return importFeedrSessionKey(randomBytes(32).toString("hex"));
 }
 
-test("a sample member keeps the same fictional Feedr identity across sign-ins", () => {
-	const alexSignIn = signInToSampleFeedr(member);
-	const alexRepeatSignIn = signInToSampleFeedr(member);
-	assert.equal(alexSignIn.userId, alexRepeatSignIn.userId);
-	assert.equal(alexSignIn.companyId, alexRepeatSignIn.companyId);
-	assert.notEqual(alexSignIn.feedrSession, alexRepeatSignIn.feedrSession);
-	assert.notEqual(signInToSampleFeedr(colleague).userId, alexSignIn.userId);
-	const samSignIn = signInToSampleFeedr(member, "sam");
-	assert.notEqual(samSignIn.userId, alexSignIn.userId);
-	assert.notEqual(
-		signInToSampleFeedr(colleague, "sam").userId,
-		samSignIn.userId,
-	);
-});
-
-test("two members racing to connect the same Feedr account cannot replace the winning session", async (testContext) => {
+test("if two Slack members try to connect the same Feedr account at once, only one can see its lunch plan", async (testContext) => {
 	await using database = await openDatabase(
 		await createTestDatabase(testContext),
 	);
@@ -74,7 +58,7 @@ test("two members racing to connect the same Feedr account cannot replace the wi
 	);
 });
 
-test("one Slack member can claim only one account, even during simultaneous sign-ins", async (testContext) => {
+test("if a Slack member signs in to Feedr for two companies at the same time, fuelr connects only one account", async (testContext) => {
 	await using database = await openDatabase(
 		await createTestDatabase(testContext),
 	);
@@ -85,7 +69,7 @@ test("one Slack member can claim only one account, even during simultaneous sign
 	);
 	const otherAccount = {
 		...verifiedFeedrAccount,
-		userId: "F2",
+		companyId: "C2",
 		feedrSession: "other-session",
 	};
 	const results = await Promise.all([
@@ -95,19 +79,19 @@ test("one Slack member can claim only one account, even during simultaneous sign
 	assert.deepEqual(results.toSorted(), ["connected", "superseded"]);
 	const rows = await database
 		.selectFrom("account")
-		.select("feedr_user_id")
+		.select("feedr_company_id")
 		.execute();
 	assert.deepEqual(rows, [
 		{
-			feedr_user_id:
+			feedr_company_id:
 				results[0] === "connected"
-					? verifiedFeedrAccount.userId
-					: otherAccount.userId,
+					? verifiedFeedrAccount.companyId
+					: otherAccount.companyId,
 		},
 	]);
 });
 
-test("when one Slack member signs in to the same Feedr account twice at once, only one sign-in succeeds", async (testContext) => {
+test("if a Slack member starts two sign-ins to the same Feedr account at once, only one succeeds", async (testContext) => {
 	await using database = await openDatabase(
 		await createTestDatabase(testContext),
 	);
@@ -123,7 +107,7 @@ test("when one Slack member signs in to the same Feedr account twice at once, on
 	assert.deepEqual(results.toSorted(), ["connected", "superseded"]);
 });
 
-test("the same user IDs in different workspaces and companies have independent links and sessions", async (testContext) => {
+test("fuelr keeps accounts separate when different Slack workspaces and Feedr companies reuse the same user IDs", async (testContext) => {
 	await using database = await openDatabase(
 		await createTestDatabase(testContext),
 	);
@@ -147,7 +131,7 @@ test("the same user IDs in different workspaces and companies have independent l
 		"signed-out",
 	);
 	assert.equal(await accounts.connect(otherMember, otherAccount), "connected");
-	const firstLink = await accounts.currentLinkId(member);
+	const firstLink = (await accounts.currentLink(member))?.linkId;
 	assert(firstLink);
 	assert.equal(
 		(await accounts.getMemberPlan(otherMember, firstLink)).status,
@@ -161,7 +145,7 @@ test("the same user IDs in different workspaces and companies have independent l
 	);
 });
 
-test("a stored Feedr session is encrypted, bound to its link, and unreadable with a different key", async (testContext) => {
+test("fuelr cannot decrypt a Feedr session with the wrong key or use it for another account", async (testContext) => {
 	testContext.mock.method(console, "error", () => {});
 	await using database = await openDatabase(
 		await createTestDatabase(testContext),
@@ -203,7 +187,7 @@ test("a stored Feedr session is encrypted, bound to its link, and unreadable wit
 	assert.equal(loadPlan.mock.callCount(), 0);
 });
 
-test("disconnecting Feedr removes Slack access and keeps the Feedr account available to reconnect", async (testContext) => {
+test("when the user disconnects Feedr, fuelr deletes the saved session and another Slack member can link the account", async (testContext) => {
 	await using database = await openDatabase(
 		await createTestDatabase(testContext),
 	);
@@ -235,7 +219,10 @@ test("disconnecting Feedr removes Slack access and keeps the Feedr account avail
 		encrypted_feedr_session: null,
 	});
 	assert.equal(
-		await accounts.connect(member, verifiedFeedrAccount, linkId),
+		await accounts.connect(member, verifiedFeedrAccount, {
+			linkId,
+			sessionExpired: false,
+		}),
 		"superseded",
 	);
 	assert.equal(
@@ -251,7 +238,7 @@ test("disconnecting Feedr removes Slack access and keeps the Feedr account avail
 	assert.equal((await accounts.getMemberPlan(colleague)).status, "ready");
 });
 
-test("PostgreSQL rejects a partial Slack link or a Feedr session without a link", async (testContext) => {
+test("PostgreSQL rejects incomplete Slack connections and Feedr sessions with no linked Slack account", async (testContext) => {
 	await using database = await openDatabase(
 		await createTestDatabase(testContext),
 	);
@@ -292,7 +279,7 @@ test("if PostgreSQL rejects a switch to another Feedr account, the original acco
 		loadLunchPlan,
 	);
 	await accounts.connect(member, verifiedFeedrAccount);
-	const originalLinkId = await accounts.currentLinkId(member);
+	const originalLinkId = (await accounts.currentLink(member))?.linkId;
 	assert(originalLinkId);
 	const newFeedrAccount = {
 		...verifiedFeedrAccount,
@@ -305,7 +292,10 @@ test("if PostgreSQL rejects a switch to another Feedr account, the original acco
 		foreign key (slack_link_id) references account (id)
 		deferrable initially deferred not valid`.execute(database);
 	await assert.rejects(
-		accounts.connect(member, newFeedrAccount, originalLinkId),
+		accounts.connect(member, newFeedrAccount, {
+			linkId: originalLinkId,
+			sessionExpired: false,
+		}),
 		{ constraint: "reject_feedr_account_switch" },
 	);
 	assert.equal(
@@ -318,7 +308,7 @@ test("if PostgreSQL rejects a switch to another Feedr account, the original acco
 	);
 });
 
-test("when two Slack members switch to the same Feedr account, only one connects and the other keeps their original account", async (testContext) => {
+test("if two Slack members try to switch to the same Feedr account at once, only one switches and the other keeps their original account", async (testContext) => {
 	await using database = await openDatabase(
 		await createTestDatabase(testContext),
 	);
@@ -337,8 +327,8 @@ test("when two Slack members switch to the same Feedr account, only one connects
 	};
 	await accounts.connect(member, verifiedFeedrAccount);
 	await accounts.connect(colleague, colleagueAccount);
-	const memberLinkId = await accounts.currentLinkId(member);
-	const colleagueLinkId = await accounts.currentLinkId(colleague);
+	const memberLinkId = (await accounts.currentLink(member))?.linkId;
+	const colleagueLinkId = (await accounts.currentLink(colleague))?.linkId;
 	assert(memberLinkId && colleagueLinkId);
 	const requestedFeedrAccount = {
 		...verifiedFeedrAccount,
@@ -346,8 +336,14 @@ test("when two Slack members switch to the same Feedr account, only one connects
 		feedrSession: "third-session",
 	};
 	const results = await Promise.all([
-		accounts.connect(member, requestedFeedrAccount, memberLinkId),
-		accounts.connect(colleague, requestedFeedrAccount, colleagueLinkId),
+		accounts.connect(member, requestedFeedrAccount, {
+			linkId: memberLinkId,
+			sessionExpired: false,
+		}),
+		accounts.connect(colleague, requestedFeedrAccount, {
+			linkId: colleagueLinkId,
+			sessionExpired: false,
+		}),
 	]);
 	assert.deepEqual(results.toSorted(), ["already-linked", "connected"]);
 	const memberConnectedFirst = results[0] === "connected";
@@ -377,7 +373,7 @@ test("when two Slack members switch to the same Feedr account, only one connects
 	assert.equal(disconnectedAccounts[0]?.encrypted_feedr_session, null);
 });
 
-test("a Slack member can switch to only one Feedr account at a time", async (testContext) => {
+test("if a Slack member tries to switch to two different Feedr accounts at once, only one switch succeeds", async (testContext) => {
 	await using database = await openDatabase(
 		await createTestDatabase(testContext),
 	);
@@ -387,14 +383,14 @@ test("a Slack member can switch to only one Feedr account at a time", async (tes
 		async () => createSampleLunchPlan(),
 	);
 	await accounts.connect(member, verifiedFeedrAccount);
-	const originalLinkId = await accounts.currentLinkId(member);
+	const originalLinkId = (await accounts.currentLink(member))?.linkId;
 	assert(originalLinkId);
 	const results = await Promise.all(
 		["F2", "F3"].map((userId) =>
 			accounts.connect(
 				member,
 				{ ...verifiedFeedrAccount, userId },
-				originalLinkId,
+				{ linkId: originalLinkId, sessionExpired: false },
 			),
 		),
 	);
@@ -405,4 +401,68 @@ test("a Slack member can switch to only one Feedr account at a time", async (tes
 		"stale",
 	);
 	assert.equal((await accounts.getMemberPlan(member)).status, "ready");
+});
+
+test("if the user opens Home on two devices at the same time, fuelr renews their Feedr session only once", async (testContext) => {
+	await using database = await openDatabase(
+		await createTestDatabase(testContext),
+	);
+	await database.connection().execute(async (connection) => {
+		const sessionRenewal = Promise.withResolvers<string>();
+		let renewals = 0;
+		const accounts = createAccountAccess(
+			connection,
+			await newFeedrSessionKey(),
+			async (account, saveFeedrSession) => {
+				if (account.feedrSession === verifiedFeedrAccount.feedrSession) {
+					renewals++;
+					await saveFeedrSession(await sessionRenewal.promise);
+				}
+				return createSampleLunchPlan();
+			},
+		);
+		await accounts.connect(member, verifiedFeedrAccount);
+		const laptop = accounts.getMemberPlan(member);
+		const phone = accounts.getMemberPlan(member);
+		// Queue a read on the same PostgreSQL connection so both requests have
+		// seen the old session before the first renewal can complete.
+		await accounts.currentLink(member);
+		sessionRenewal.resolve("renewed-session");
+		assert.equal((await laptop).status, "ready");
+		assert.equal((await phone).status, "ready");
+		assert.equal((await accounts.getMemberPlan(member)).status, "ready");
+		assert.equal(renewals, 1);
+	});
+});
+
+test("if the user disconnects Feedr while fuelr is renewing their sign-in session, the account stays disconnected", async (testContext) => {
+	testContext.mock.method(console, "error", () => {});
+	await using database = await openDatabase(
+		await createTestDatabase(testContext),
+	);
+	const renewalStarted = Promise.withResolvers<void>();
+	const renewedSession = Promise.withResolvers<string>();
+	const accounts = createAccountAccess(
+		database,
+		await newFeedrSessionKey(),
+		async (_account, saveFeedrSession) => {
+			renewalStarted.resolve();
+			await saveFeedrSession(await renewedSession.promise);
+			return createSampleLunchPlan();
+		},
+	);
+	await accounts.connect(member, verifiedFeedrAccount);
+	const link = await accounts.currentLink(member);
+	assert(link);
+	const pendingPlan = accounts.getMemberPlan(member);
+	await renewalStarted.promise;
+	await accounts.disconnect(member, link.linkId);
+	renewedSession.resolve("renewed-session");
+	assert.equal((await pendingPlan).status, "stale");
+	const account = await database
+		.selectFrom("account")
+		.selectAll()
+		.executeTakeFirstOrThrow();
+	assert.equal(account.slack_link_id, null);
+	assert.equal(account.encrypted_feedr_session, null);
 });

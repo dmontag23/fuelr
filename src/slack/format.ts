@@ -1,7 +1,5 @@
 import type { ContextBlock } from "@slack/types";
 
-export type PlanMode = "sample" | "live";
-
 export const optionList = new Intl.ListFormat("en");
 
 export function formatItemDescription(
@@ -13,8 +11,7 @@ export function formatItemDescription(
 	return `${title}\nwith ${choices}`;
 }
 
-export function planContext(label: string, mode: PlanMode): ContextBlock {
-	const text = mode === "sample" ? `${label} · Sample data` : label;
+export function planContext(text: string): ContextBlock {
 	return { type: "context", elements: [{ type: "plain_text", text }] };
 }
 

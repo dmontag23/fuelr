@@ -1,10 +1,19 @@
 import type { LunchPlan } from "#src/lunch-plan.ts";
-import { sampleFeedrAccounts } from "./account.ts";
+import {
+	alexFeedrUser,
+	samFeedrUser,
+} from "./simulated-feedr-api-responses.ts";
 
 export function createSampleLunchPlan(feedrUserId?: string): LunchPlan {
-	if (feedrUserId?.startsWith(sampleFeedrAccounts.sam.userIdPrefix)) {
+	const user = feedrUserId === samFeedrUser.id ? samFeedrUser : alexFeedrUser;
+	const account = {
+		name: user.fullName,
+		company: user.account.name,
+		office: user.accountLocation.label,
+	};
+	if (user === samFeedrUser) {
 		return {
-			account: sampleFeedrAccounts.sam.details,
+			account,
 			days: [
 				{
 					date: Temporal.PlainDate.from("2026-12-21"),
@@ -26,7 +35,7 @@ export function createSampleLunchPlan(feedrUserId?: string): LunchPlan {
 		};
 	}
 	return {
-		account: sampleFeedrAccounts.alex.details,
+		account,
 		days: [
 			{
 				date: Temporal.PlainDate.from("2026-12-21"),

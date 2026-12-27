@@ -1,9 +1,11 @@
 import { randomBytes, randomInt } from "node:crypto";
+import { type FeedrSignInFailure, signInToFeedr } from "#src/feedr/account.ts";
 import type {
 	AccountAccess,
+	FeedrLink,
 	SignInResult,
 	SlackMember,
-	VerifiedFeedrAccount,
+	VerifiedFeedrUser,
 } from "./account-access.ts";
 
 export interface SlackHomeTarget {
@@ -13,7 +15,7 @@ export interface SlackHomeTarget {
 
 interface PendingSignIn {
 	target: SlackHomeTarget;
-	expectedLinkId?: string;
+	expectedLink?: FeedrLink;
 	linkToken: string;
 	expiresAt: number;
 	step:
@@ -27,16 +29,23 @@ function hasExpired(signIn: PendingSignIn) {
 }
 
 type SignInFailure =
+	| FeedrSignInFailure
+	| Exclude<SignInResult, "connected" | "superseded">
 	| "cancelled"
 	| "expired"
 	| "too-many-attempts"
-	| "already-linked"
 	| "save-failed";
+
+export function signInPurpose(link?: FeedrLink) {
+	if (!link) return "connect";
+	return link.sessionExpired ? "reconnect" : "switch";
+}
 
 export interface SignInUpdate {
 	target: SlackHomeTarget;
-	expectedLinkId?: string;
+	expectedLink?: FeedrLink;
 	status: SignInResult | SignInFailure | "awaiting-feedr";
+	verifiedUser?: VerifiedFeedrUser;
 }
 
 export type SignInPrompt =
@@ -56,7 +65,8 @@ export type SignInSubmission =
 	| {
 			action: "sign-in";
 			browserToken: string;
-			verifyAccount: (member: SlackMember) => VerifiedFeedrAccount;
+			email: string;
+			password: string;
 	  };
 
 // Each installation serves one workspace. Only pending attempts and retry prompts live here.
@@ -69,23 +79,27 @@ export class SignIns {
 		this.#connect = connect;
 	}
 
-	pendingFeedrAccountSwitchLinkId(slackUserId: string) {
-		return this.#statesBySlackUser.get(slackUserId)?.expectedLinkId;
+	pendingFeedrLink(slackUserId: string) {
+		return this.#statesBySlackUser.get(slackUserId)?.expectedLink;
 	}
 
 	// Home needs a working link before Slack delivers the button click. Reopening
 	// Home on a second device must leave the first browser's code and deadline intact.
-	getPrompt(target: SlackHomeTarget, expectedLinkId?: string): SignInPrompt {
+	getPrompt(target: SlackHomeTarget, expectedLink?: FeedrLink): SignInPrompt {
 		let state = this.#statesBySlackUser.get(target.member.userId);
-		if (!state || state.expectedLinkId !== expectedLinkId) {
+		if (
+			!state ||
+			state.expectedLink?.linkId !== expectedLink?.linkId ||
+			state.expectedLink?.sessionExpired !== expectedLink?.sessionExpired
+		) {
 			if (state) this.#pendingByLinkToken.delete(state.linkToken);
-			state = this.#issueLink(target, expectedLinkId);
+			state = this.#issueLink(target, expectedLink);
 		}
 		if ("savingFeedrConnection" in state.step)
 			return { status: "saving-feedr-connection" };
 		if (hasExpired(state)) {
 			this.#pendingByLinkToken.delete(state.linkToken);
-			state = this.#issueLink(target, expectedLinkId, "expired");
+			state = this.#issueLink(target, expectedLink, "expired");
 		}
 
 		// Slack never receives the token that completes the browser sign-in.
@@ -103,12 +117,12 @@ export class SignIns {
 
 	#issueLink(
 		target: SlackHomeTarget,
-		expectedLinkId?: string,
+		expectedLink?: FeedrLink,
 		retryReason?: SignInFailure,
 	) {
 		const signIn: PendingSignIn = {
 			target,
-			expectedLinkId,
+			expectedLink,
 			linkToken: randomBytes(32).toString("base64url"),
 			expiresAt: Date.now() + 10 * 60_000,
 			step: {
@@ -155,11 +169,22 @@ export class SignIns {
 			signIn.step = { savingFeedrConnection: true };
 			try {
 				const { member } = signIn.target;
-				const account = submission.verifyAccount(member);
-				return this.#finish(
-					signIn,
-					await this.#connect(member, account, signIn.expectedLinkId),
+				const account = await signInToFeedr(
+					submission.email,
+					submission.password,
 				);
+				if (this.#statesBySlackUser.get(member.userId) !== signIn)
+					return this.#finish(signIn, "superseded");
+				if (hasExpired(signIn)) return this.#finish(signIn, "expired");
+				if (typeof account === "string") return this.#finish(signIn, account);
+				const { verifiedUser, feedrSession } = account;
+				const { userId, companyId } = verifiedUser;
+				const status = await this.#connect(
+					member,
+					{ userId, companyId, feedrSession },
+					signIn.expectedLink,
+				);
+				return this.#finish(signIn, status, verifiedUser);
 			} catch {
 				console.error("Could not save the Feedr account.");
 				return this.#finish(signIn, "save-failed");
@@ -185,27 +210,36 @@ export class SignIns {
 		return {
 			status: "awaiting-feedr",
 			target: signIn.target,
-			expectedLinkId: signIn.expectedLinkId,
+			expectedLink: signIn.expectedLink,
 			browserToken,
 		} as const;
 	}
 
-	#finish(signIn: PendingSignIn, status: SignInResult | SignInFailure) {
+	#finish(
+		signIn: PendingSignIn,
+		status: SignInResult | SignInFailure,
+		verifiedUser?: VerifiedFeedrUser,
+	) {
 		this.#pendingByLinkToken.delete(signIn.linkToken);
 		const slackUserId = signIn.target.member.userId;
-		const { target, expectedLinkId } = signIn;
+		const { target, expectedLink } = signIn;
 		if (this.#statesBySlackUser.get(slackUserId) !== signIn) {
-			return { status: "superseded", target, expectedLinkId } as const;
+			return { status: "superseded", target, expectedLink } as const;
 		}
 		if (
 			status === "connected" ||
 			status === "superseded" ||
-			(status === "cancelled" && expectedLinkId)
+			(status === "cancelled" && expectedLink)
 		) {
 			this.#statesBySlackUser.delete(slackUserId);
 		} else {
-			this.#issueLink(target, expectedLinkId, status);
+			this.#issueLink(target, expectedLink, status);
 		}
-		return { status, target, expectedLinkId };
+		return {
+			status,
+			target,
+			expectedLink,
+			verifiedUser: status === "connected" ? verifiedUser : undefined,
+		};
 	}
 }

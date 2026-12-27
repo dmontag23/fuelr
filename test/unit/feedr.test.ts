@@ -1,0 +1,219 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import type { ConnectedAccount } from "#src/accounts/account-access.ts";
+import { loadFeedrLunchPlan, signInToFeedr } from "#src/feedr/account.ts";
+import type { FeedrSession } from "#src/feedr/authentication.ts";
+import {
+	alexFeedrUser,
+	cognitoTokenResponse,
+	cognitoTokens,
+	feedrAccountResponse,
+	feedrCredentials,
+	simulateFeedrApiResponses,
+} from "../simulated-feedr-api-responses.ts";
+
+test("fuelr sends the password only to Cognito, then checks the user, company, and office in one Feedr request", async (testContext) => {
+	const requests = simulateFeedrApiResponses(
+		testContext,
+		cognitoTokenResponse(),
+		feedrAccountResponse(),
+	);
+	const account = await signInToFeedr(
+		feedrCredentials.email,
+		feedrCredentials.password,
+	);
+	assert.equal(requests.length, 2);
+	const [signIn, profile] = requests;
+	assert(signIn && profile);
+	for (const request of requests) {
+		assert.equal(request.method, "POST");
+		assert.equal(request.redirect, "error");
+	}
+	assert.equal(signIn.url, "https://cognito-idp.eu-west-1.amazonaws.com/");
+	assert.equal(
+		signIn.headers.get("X-Amz-Target"),
+		"AWSCognitoIdentityProviderService.InitiateAuth",
+	);
+	assert.equal(
+		signIn.headers.get("Content-Type"),
+		"application/x-amz-json-1.1",
+	);
+	assert.deepEqual(await signIn.json(), {
+		ClientId: "5kva6s5oi7lma6342v6o9ql9il",
+		AuthFlow: "USER_PASSWORD_AUTH",
+		AuthParameters: {
+			USERNAME: feedrCredentials.email,
+			PASSWORD: feedrCredentials.password,
+		},
+	});
+	assert.equal(profile.url, "https://feedr.co/api/graphql");
+	assert.equal(
+		profile.headers.get("Cookie"),
+		"cognitoIdTokenProd=test-id-token; cognitoAccessTokenProd=test-access-token",
+	);
+	const requestBody = await profile.text();
+	assert(!requestBody.includes(feedrCredentials.password));
+	assert(!requestBody.includes(feedrCredentials.email));
+	assert(!requestBody.includes(cognitoTokens.RefreshToken));
+	const { query } = JSON.parse(requestBody);
+	assert(typeof query === "string");
+	assert.match(
+		query.replace(/\s+/g, " "),
+		/me\s*{ id fullName account { id name } accountLocation { id label timezone } }/,
+	);
+	assert(typeof account === "object");
+	assert.deepEqual(account.verifiedUser, {
+		userId: "91",
+		name: "Alex Morgan",
+		companyId: "25",
+		company: "Example Company",
+		officeId: "44",
+		office: "London office",
+		timeZone: "Europe/London",
+	});
+	assert(!account.feedrSession.includes(feedrCredentials.password));
+	assert(!account.feedrSession.includes(feedrCredentials.email));
+});
+
+test("fuelr stops sign-in if Feedr requires another step or returns invalid session or account details", async (testContext) => {
+	const office = alexFeedrUser.accountLocation;
+	const invalidSessions = [
+		{ ...cognitoTokens, RefreshToken: undefined },
+		{ ...cognitoTokens, RefreshToken: " " },
+		{ ...cognitoTokens, IdToken: "invalid;cookie" },
+	];
+	const incompleteProfiles = [
+		{ data: { me: { ...alexFeedrUser, id: "" } } },
+		{ data: { me: { ...alexFeedrUser, fullName: " " } } },
+		{
+			data: { me: { ...alexFeedrUser, account: { name: "Example Company" } } },
+		},
+		{ data: { me: { ...alexFeedrUser, accountLocation: null } } },
+		{
+			data: {
+				me: { ...alexFeedrUser, accountLocation: { ...office, id: null } },
+			},
+		},
+		{
+			data: {
+				me: { ...alexFeedrUser, accountLocation: { ...office, label: "" } },
+			},
+		},
+		{
+			data: {
+				me: {
+					...alexFeedrUser,
+					accountLocation: { ...office, timezone: "+01:00" },
+				},
+			},
+		},
+		{
+			data: {
+				me: {
+					...alexFeedrUser,
+					accountLocation: { ...office, timezone: "Not/AZone" },
+				},
+			},
+		},
+		{ data: { me: alexFeedrUser }, errors: [{ message: "Partial response" }] },
+	];
+	const requests = simulateFeedrApiResponses(
+		testContext,
+		Response.json({ ChallengeName: "SOFTWARE_TOKEN_MFA" }),
+		...invalidSessions.map(cognitoTokenResponse),
+		...incompleteProfiles.flatMap((profile) => [
+			cognitoTokenResponse(),
+			Response.json(profile),
+		]),
+	);
+	const signIn = () =>
+		signInToFeedr(feedrCredentials.email, feedrCredentials.password);
+	assert.equal(await signIn(), "additional-step");
+	for (const session of invalidSessions) {
+		assert.equal(await signIn(), "feedr-unavailable", JSON.stringify(session));
+	}
+	assert.equal(requests.length, 1 + invalidSessions.length);
+	for (const profile of incompleteProfiles) {
+		assert.equal(await signIn(), "feedr-unavailable", JSON.stringify(profile));
+	}
+	assert.equal(
+		requests.length,
+		1 + invalidSessions.length + 2 * incompleteProfiles.length,
+	);
+});
+
+function connectedAccount(expiresAt: number): ConnectedAccount {
+	return {
+		accountId: "local-account",
+		companyId: alexFeedrUser.account.id,
+		userId: alexFeedrUser.id,
+		feedrSession: JSON.stringify({
+			accessToken: cognitoTokens.AccessToken,
+			idToken: cognitoTokens.IdToken,
+			refreshToken: cognitoTokens.RefreshToken,
+			expiresAt,
+		} satisfies FeedrSession),
+	};
+}
+
+test("when fuelr renews an expired access token, it keeps the existing refresh token if Cognito sends no replacement", async (testContext) => {
+	const requests = simulateFeedrApiResponses(
+		testContext,
+		cognitoTokenResponse({
+			AccessToken: "renewed-access",
+			IdToken: "renewed-id",
+			ExpiresIn: 3600,
+		}),
+		feedrAccountResponse(),
+	);
+	const saveFeedrSession = testContext.mock.fn(async (_session: string) => {});
+	const plan = await loadFeedrLunchPlan(
+		connectedAccount(Date.now() - 1),
+		saveFeedrSession,
+	);
+	assert(
+		typeof plan === "object" && plan.account.name === alexFeedrUser.fullName,
+	);
+	assert.equal(requests.length, 2);
+	const [refresh, profile] = requests;
+	assert(refresh && profile);
+	assert.equal(
+		refresh.headers.get("X-Amz-Target"),
+		"AWSCognitoIdentityProviderService.GetTokensFromRefreshToken",
+	);
+	assert.deepEqual(await refresh.json(), {
+		ClientId: "5kva6s5oi7lma6342v6o9ql9il",
+		RefreshToken: cognitoTokens.RefreshToken,
+	});
+	assert.equal(
+		profile.headers.get("cookie"),
+		"cognitoIdTokenProd=renewed-id; cognitoAccessTokenProd=renewed-access",
+	);
+	const savedSession = saveFeedrSession.mock.calls[0]?.arguments[0];
+	assert(savedSession);
+	assert.equal(
+		JSON.parse(savedSession).refreshToken,
+		cognitoTokens.RefreshToken,
+	);
+});
+
+test("fuelr treats the sign-in session as expired if Feedr returns a different user ID or company ID", async (testContext) => {
+	const requests = simulateFeedrApiResponses(
+		testContext,
+		feedrAccountResponse({ ...alexFeedrUser, id: "92" }),
+		Response.json({ errors: [{ extensions: { code: "UNAUTHENTICATED" } }] }),
+		cognitoTokenResponse(),
+		feedrAccountResponse({
+			...alexFeedrUser,
+			account: { ...alexFeedrUser.account, id: "26" },
+		}),
+	);
+	const account = connectedAccount(Date.now() + 60_000);
+	for (let attempt = 0; attempt < 2; attempt++) {
+		assert.equal(
+			await loadFeedrLunchPlan(account, async () => {}),
+			"session-expired",
+		);
+	}
+	assert.equal(requests.length, 4);
+});

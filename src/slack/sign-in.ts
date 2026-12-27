@@ -1,11 +1,19 @@
 import type { Button, HomeView, RichTextBlock } from "@slack/types";
-import type { SignInPrompt } from "#src/accounts/sign-in.ts";
+import type { FeedrLink } from "#src/accounts/account-access.ts";
+import { type SignInPrompt, signInPurpose } from "#src/accounts/sign-in.ts";
 import { formatSlackTime } from "./format.ts";
+import { disconnectFeedrButton } from "./settings.ts";
 
 export const connectFeedrAction = "connect_feedr";
 export const cancelSignInAction = "cancel_sign_in";
 
 const retryMessages = {
+	"invalid-credentials": "Feedr didn’t accept that email and password.",
+	"additional-step":
+		"Feedr requires another sign-in step that fuelr doesn’t support.",
+	"feedr-unavailable": "Couldn’t verify your Feedr account. Try again later.",
+	"different-account":
+		"That’s a different Feedr account. Your original account is still linked.",
 	cancelled: "Sign-in cancelled. No account was connected.",
 	expired: "The previous code expired.",
 	"save-failed": "Couldn’t save your Feedr connection.",
@@ -17,24 +25,35 @@ const retryMessages = {
 export function signInView(
 	prompt: SignInPrompt,
 	publicOrigin: string,
-	isSwitchingFeedrAccounts: boolean,
+	expectedLink?: FeedrLink,
 ): HomeView {
-	let heading = isSwitchingFeedrAccounts
-		? "Switch Feedr accounts"
-		: "Connect Feedr";
-	let instructions = isSwitchingFeedrAccounts
-		? "Switching Feedr accounts…"
-		: "Saving your Feedr connection…";
-	let context = "Sample data";
+	const purpose = signInPurpose(expectedLink);
+	let heading = {
+		connect: "Connect Feedr",
+		switch: "Switch Feedr accounts",
+		reconnect: "Reconnect Feedr",
+	}[purpose];
+	let instructions =
+		purpose === "switch"
+			? "Switching Feedr accounts…"
+			: "Saving your Feedr connection…";
+	let deadline: string | undefined;
 	const buttons: Button[] = [];
 
 	if (prompt.status === "awaiting-code") {
 		const { retryReason } = prompt;
-		if (isSwitchingFeedrAccounts) {
+		if (purpose === "reconnect") {
+			const reason = retryReason
+				? retryMessages[retryReason]
+				: "Your Feedr sign-in expired. Daily meal drafts are paused.";
+			instructions =
+				reason +
+				"\n\nEnter this code in your browser, then sign in to the same Feedr account.";
+		} else if (purpose === "switch") {
 			instructions = [
 				retryReason && retryMessages[retryReason],
 				"When you complete the switch, fuelr will disconnect the Feedr account you’re leaving and turn off its daily meal drafts and notifications.",
-				"Enter this code in your browser to confirm it’s you, then choose another Feedr account.",
+				"Enter this code in your browser, then enter the email and password for another Feedr account.",
 			]
 				.filter(Boolean)
 				.join("\n\n");
@@ -45,10 +64,12 @@ export function signInView(
 			instructions =
 				"Plan office lunches on Feedr. You’ll review each order before it’s placed.\n\nWhen you connect Feedr, your browser will ask for a code to confirm this Slack account is yours.";
 		}
-		context += ` · Code expires at ${formatSlackTime(new Date(prompt.expiresAt))}`;
-		const buttonLabel = isSwitchingFeedrAccounts
-			? "Switch in browser"
-			: "Connect Feedr";
+		deadline = `Code expires at ${formatSlackTime(new Date(prompt.expiresAt))}`;
+		const buttonLabel = {
+			connect: "Connect Feedr",
+			switch: "Switch in browser",
+			reconnect: "Reconnect Feedr",
+		}[purpose];
 		buttons.push({
 			type: "button",
 			action_id: connectFeedrAction,
@@ -60,23 +81,25 @@ export function signInView(
 			url: `${publicOrigin}/connect/${prompt.linkToken}`,
 			value: prompt.linkToken,
 		});
+		if (purpose === "reconnect") buttons.push(disconnectFeedrButton);
 	} else if (prompt.status === "awaiting-feedr") {
-		instructions = isSwitchingFeedrAccounts
-			? "Choose another Feedr account in your browser."
-			: "Finish signing in to Feedr in your browser.";
+		instructions =
+			purpose === "switch"
+				? "Enter the other Feedr account’s email and password in your browser."
+				: "Finish signing in to Feedr in your browser.";
 		instructions += " If you closed the tab, cancel and try again.";
-		context += ` · Finish by ${formatSlackTime(new Date(prompt.expiresAt))}`;
+		deadline = `Finish by ${formatSlackTime(new Date(prompt.expiresAt))}`;
 	}
 	if (
 		prompt.status !== "saving-feedr-connection" &&
-		(isSwitchingFeedrAccounts || prompt.status === "awaiting-feedr")
+		(purpose === "switch" || prompt.status === "awaiting-feedr")
 	) {
 		buttons.push({
 			type: "button",
 			action_id: cancelSignInAction,
 			text: {
 				type: "plain_text",
-				text: isSwitchingFeedrAccounts ? "Cancel switch" : "Cancel",
+				text: purpose === "switch" ? "Cancel switch" : "Cancel",
 			},
 			value: prompt.linkToken,
 		});
@@ -107,9 +130,10 @@ export function signInView(
 		} satisfies RichTextBlock);
 	}
 	if (buttons.length) view.blocks.push({ type: "actions", elements: buttons });
-	view.blocks.push({
-		type: "context",
-		elements: [{ type: "mrkdwn", text: context }],
-	});
+	if (deadline)
+		view.blocks.push({
+			type: "context",
+			elements: [{ type: "mrkdwn", text: deadline }],
+		});
 	return view;
 }

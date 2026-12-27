@@ -123,7 +123,7 @@ Names are the web app's own.
 
 `getMe`, `authGm`, `PageInit`, and `canteenUserData` all read `me`. Fields seen:
 
-- `id`, `firstName`, `account { name }`, `accountLocation { label, timezone }`
+- `id`, `firstName`, `fullName`, `account { id, name }`, `accountLocation { id, label, timezone }`
 - `allergens`: fourteen true/false flags. `celery`, `cereals`, `crustaceans`, `eggs`, `fish`, `lupin`, `milk`, `molluscs`, `mustard`, `nuts`, `peanuts`, `sesame`, `soybeans`, `sulphur`
 - `dietaryPreferences`: five true/false flags. `vegan`, `vegetarian`, `halal`, `kosher`, and `refinedSugar`. The web app asks for `refinedSugar` under the alias `noRefinedSugar`, so fuelr asks for `refinedSugar` in `LunchDays`
 - `upcomingCcMenus`: one entry per day with `date` and `lunch { menuIsPublished, openTime, closeTime, orderedItems { orderPlaced }, timeslots }`

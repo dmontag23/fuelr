@@ -8,7 +8,6 @@ services:
       postgres:
         condition: service_healthy
     environment:
-      - FUELR_MODE
       - FUELR_PUBLIC_URL
       - FUELR_SESSION_KEY
       - SLACK_BOT_TOKEN

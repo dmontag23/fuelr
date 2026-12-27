@@ -19,7 +19,7 @@ docker compose up -d --wait postgres
 npm run check
 ```
 
-`npm run check` runs Biome, the TypeScript compiler, and all tests. Use `npm run fix` to apply Biome’s automatic fixes.
+`npm run check` runs Biome, the TypeScript compiler, and all tests. Tests use fictional accounts and lunches. They simulate Slack and Feedr responses and exercise the same sign-in form and database schema as the running app. Use `npm run fix` to apply Biome’s automatic fixes.
 
 | Command                    | Test files                      | Requires PostgreSQL |
 | -------------------------- | ------------------------------- | ------------------- |
@@ -45,13 +45,13 @@ On `SIGTERM` or `SIGINT`, fuelr stops accepting new requests and waits for activ
 
 ## Slack app setup
 
-To test fuelr in a real Slack workspace without a Feedr account, set `FUELR_MODE=sample` in `.env`. In **sample mode**, each Slack member has a private copy of two [fictional Feedr accounts](src/sample-feedr-data/account.ts) with different [lunch plans](src/sample-feedr-data/lunch-plan.ts). fuelr labels these plans **Sample data** and never contacts Feedr or places an order.
+Use a Slack workspace where you can install a development app, or [create a test workspace](https://slack.com/help/articles/206845317-Create-a-Slack-workspace).
 
-Use a Slack workspace where you can install apps, or [create a test workspace](https://slack.com/help/articles/206845317-Create-a-Slack-workspace).
+**Signing in from Slack connects a real Feedr account.** Use an authorised account with email and password sign-in. fuelr sends the password to Feedr’s sign-in service and stores the encrypted session. It reads the company and user IDs from Feedr. Never put a Feedr password in Slack or `.env`.
 
 ### Expose the local server over HTTPS
 
-Slack sends events and button clicks to `/slack/events`. Browsers use `/connect/` links on the same host to open and submit the sign-in form. Forward an HTTPS address to `http://127.0.0.1:3000`. If you set `PORT` in `.env`, use that port instead.
+Slack sends events and button clicks to `/slack/events`. Browsers submit the sign-in form to `/connect/` on the same host. Use a company-approved HTTPS endpoint and disable request and response body capture on the tunnel, proxy, and any logging tools. Forward the endpoint to `http://127.0.0.1:3000`. If you set `PORT` in `.env`, use that port instead.
 
 For example, install `cloudflared` (`brew install cloudflared` on macOS) and run a [Cloudflare Quick Tunnel](https://developers.cloudflare.com/tunnel/get-started/quick-tunnels/) in a separate terminal. Check that the port is free first. The tunnel makes the service on that port publicly accessible.
 
@@ -79,7 +79,6 @@ Under **Basic Information → Display Information**, upload [`assets/slack-icon.
 Create `.env` in the repository root. Git ignores this file. The database credentials below are for local development only.
 
 ```dotenv
-FUELR_MODE=sample
 FUELR_PUBLIC_URL=<PUBLIC_HTTPS_URL>
 DATABASE_URL=postgresql://fuelr:local-only@127.0.0.1:5432/fuelr
 FUELR_SESSION_KEY=<SESSION_KEY_HEX>
@@ -113,7 +112,7 @@ Compose sets the database host to `postgres` inside Docker and forwards the loca
 
 Once fuelr is listening, return to **App Manifest** in the Slack app settings and [verify the event request URL](https://docs.slack.dev/reference/app-manifest/#settings). Retry if Slack attempted verification before the server started.
 
-Open **Apps → fuelr → Home** in Slack. Choose **Connect Feedr**, type or paste the private code from Home into the browser, and sign in with a sample account. If Slack doesn’t open automatically, choose **Back to Slack**. Check the account details above the lunches in **Home**.
+Open **Apps → fuelr → Home** in Slack. Choose **Connect Feedr**, type or paste the private code from Home into the browser, and sign in to Feedr. If Slack doesn’t open automatically, choose **Back to Slack**. Check the name, company, and office in **Home**.
 
 The connection applies to all devices signed in to the same Slack account and survives a restart. Use **Home → Settings** to switch accounts or disconnect.
 

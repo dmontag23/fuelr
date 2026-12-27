@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-test("the server rejects a different Node.js patch and explains how to switch", async (testContext) => {
+test("if the Node.js patch version differs from .nvmrc, fuelr refuses to start and suggests running nvm use", async (testContext) => {
 	const installedNodeVersion = process.versions.node;
 	const nextPatchVersion = installedNodeVersion.replace(/\d+$/, (patch) =>
 		String(Number(patch) + 1),

@@ -6,13 +6,16 @@ import {
 	type Receiver,
 	webApi,
 } from "@slack/bolt";
-import type { AccountAccess } from "#src/accounts/account-access.ts";
+import type {
+	AccountAccess,
+	FeedrLink,
+	VerifiedFeedrUser,
+} from "#src/accounts/account-access.ts";
 import type {
 	SignIns,
 	SignInUpdate,
 	SlackHomeTarget,
 } from "#src/accounts/sign-in.ts";
-import type { PlanMode } from "./format.ts";
 import {
 	homeHelp,
 	homeHelpAction,
@@ -37,11 +40,7 @@ import {
 interface SlackOptions {
 	receiver: Receiver;
 	botToken: string;
-	mode: PlanMode;
-	accounts: Pick<
-		AccountAccess,
-		"getMemberPlan" | "currentLinkId" | "disconnect"
-	>;
+	accounts: Pick<AccountAccess, "getMemberPlan" | "currentLink" | "disconnect">;
 	signIns: SignIns;
 	publicOrigin: string;
 }
@@ -49,7 +48,6 @@ interface SlackOptions {
 export async function createSlackApp({
 	receiver,
 	botToken,
-	mode,
 	accounts,
 	signIns,
 	publicOrigin,
@@ -113,38 +111,50 @@ export async function createSlackApp({
 		return { member: { workspaceId, userId }, appId };
 	}
 
-	function publishSignIn(target: SlackHomeTarget, expectedLinkId?: string) {
-		const prompt = signIns.getPrompt(target, expectedLinkId);
-		const isSwitchingFeedrAccounts = expectedLinkId !== undefined;
+	function publishSignIn(target: SlackHomeTarget, expectedLink?: FeedrLink) {
+		const prompt = signIns.getPrompt(target, expectedLink);
 		return client.views.publish({
 			user_id: target.member.userId,
 			view: {
-				...signInView(prompt, publicOrigin, isSwitchingFeedrAccounts),
-				private_metadata: expectedLinkId,
+				...signInView(prompt, publicOrigin, expectedLink),
+				private_metadata: expectedLink?.linkId,
 			},
 		});
 	}
 
 	// A delayed click or browser response must not restart a cancelled Feedr account switch.
 	async function refreshSignIn(target: SlackHomeTarget) {
-		const linkId = await accounts.currentLinkId(target.member);
+		const link = await accounts.currentLink(target.member);
+		const pendingLink = signIns.pendingFeedrLink(target.member.userId);
 		if (
-			linkId &&
-			linkId !== signIns.pendingFeedrAccountSwitchLinkId(target.member.userId)
+			link &&
+			!link.sessionExpired &&
+			(link.linkId !== pendingLink?.linkId || pendingLink.sessionExpired)
 		) {
 			return false;
 		}
-		await publishSignIn(target, linkId);
+		await publishSignIn(target, link);
 		return true;
 	}
 
 	async function loadCurrentPlan(
 		target: SlackHomeTarget,
 		expectedLinkId?: string,
+		verifiedUser?: VerifiedFeedrUser,
 	) {
-		const result = await accounts.getMemberPlan(target.member, expectedLinkId);
+		const result = await accounts.getMemberPlan(
+			target.member,
+			expectedLinkId,
+			verifiedUser,
+		);
 		if (result.status === "ready") return result;
 		if (result.status === "signed-out") await publishSignIn(target);
+		if (result.status === "session-expired") {
+			await publishSignIn(target, {
+				linkId: result.linkId,
+				sessionExpired: true,
+			});
+		}
 		if (result.status === "unavailable") {
 			await client.views.publish({
 				user_id: target.member.userId,
@@ -160,21 +170,33 @@ export async function createSlackApp({
 
 	async function getConnectionForButton(body: BlockButtonAction) {
 		const target = homeTarget(body.user.id, body.api_app_id);
-		const linkId = await accounts.currentLinkId(target.member);
-		if (!linkId) {
+		const link = await accounts.currentLink(target.member);
+		if (!link) {
 			await publishSignIn(target);
 			return;
 		}
-		if (buttonLinkId(body) === linkId) return { target, linkId };
+		if (buttonLinkId(body) !== link.linkId) return;
+		if (
+			link.sessionExpired &&
+			body.actions[0]?.action_id !== disconnectFeedrAction
+		) {
+			await publishSignIn(target, link);
+			return;
+		}
+		return { target, feedrLink: link };
 	}
 
-	async function publishHome(target: SlackHomeTarget, expectedLinkId?: string) {
-		const result = await loadCurrentPlan(target, expectedLinkId);
+	async function publishHome(
+		target: SlackHomeTarget,
+		expectedLinkId?: string,
+		verifiedUser?: VerifiedFeedrUser,
+	) {
+		const result = await loadCurrentPlan(target, expectedLinkId, verifiedUser);
 		if (!result) return;
 		await client.views.publish({
 			user_id: target.member.userId,
 			view: {
-				...homeView(result.plan, mode, new Date()),
+				...homeView(result.plan, new Date()),
 				private_metadata: result.linkId,
 			},
 		});
@@ -183,12 +205,13 @@ export async function createSlackApp({
 	async function updateSignInHome({
 		target,
 		status,
-		expectedLinkId,
+		expectedLink,
+		verifiedUser,
 	}: SignInUpdate) {
 		if (status === "connected") {
-			await publishHome(target);
-		} else if (status === "cancelled" && expectedLinkId) {
-			await publishHome(target, expectedLinkId);
+			await publishHome(target, undefined, verifiedUser);
+		} else if (status === "cancelled" && expectedLink) {
+			await publishHome(target, expectedLink.linkId);
 		} else {
 			await refreshSignIn(target);
 		}
@@ -197,10 +220,7 @@ export async function createSlackApp({
 	app.event("app_home_opened", async ({ event, body }) => {
 		if (event.tab !== "home") return;
 		const target = homeTarget(event.user, body.api_app_id);
-		if (
-			signIns.pendingFeedrAccountSwitchLinkId(event.user) &&
-			(await refreshSignIn(target))
-		)
+		if (signIns.pendingFeedrLink(event.user) && (await refreshSignIn(target)))
 			return;
 		await publishHome(target);
 	});
@@ -226,28 +246,26 @@ export async function createSlackApp({
 		},
 	);
 
-	app.action<BlockButtonAction>(
-		settingsAction,
-		async ({ ack, action, body }) => {
-			await ack();
-			const connection = await getConnectionForButton(body);
-			if (!connection) return;
-			await client.views.publish({
-				user_id: body.user.id,
-				view: {
-					...settingsView(mode, action.value),
-					private_metadata: connection.linkId,
-				},
-			});
-		},
-	);
+	app.action<BlockButtonAction>(settingsAction, async ({ ack, body }) => {
+		await ack();
+		const connection = await getConnectionForButton(body);
+		if (!connection) return;
+		await client.views.publish({
+			user_id: body.user.id,
+			view: {
+				...settingsView,
+				private_metadata: connection.feedrLink.linkId,
+			},
+		});
+	});
 
 	app.action<BlockButtonAction>(
 		switchFeedrAccountAction,
 		async ({ ack, body }) => {
 			await ack();
 			const connection = await getConnectionForButton(body);
-			if (connection) await publishSignIn(connection.target, connection.linkId);
+			if (connection)
+				await publishSignIn(connection.target, connection.feedrLink);
 		},
 	);
 
@@ -258,7 +276,10 @@ export async function createSlackApp({
 			const connection = await getConnectionForButton(body);
 			if (
 				connection &&
-				(await accounts.disconnect(connection.target.member, connection.linkId))
+				(await accounts.disconnect(
+					connection.target.member,
+					connection.feedrLink.linkId,
+				))
 			) {
 				await refreshSignIn(connection.target);
 			}
@@ -284,7 +305,7 @@ export async function createSlackApp({
 			if (!result) return;
 			await client.views.open({
 				trigger_id: body.trigger_id,
-				view: orderReviewView(result.plan, action.value, mode),
+				view: orderReviewView(result.plan, action.value),
 			});
 		},
 	);

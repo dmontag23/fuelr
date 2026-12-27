@@ -2,7 +2,7 @@
 
 **Technology stack · 23 December 2026** · [Architecture](architecture.md) · [User stories](user-stories.md#review-index)
 
-One installation serves one Slack workspace and one company. It needs an HTTPS address, an always-on application process, PostgreSQL, and a place to store secrets. Users need only Slack and a browser for sign-in.
+Each company runs its own installation for one Slack workspace. It needs an HTTPS address, an always-on application process, PostgreSQL, and a place to store secrets. Users need only Slack and a browser for sign-in.
 
 [Ownership](#ownership) · [Technology choices](#choices) · [Slack integration](#slack) · [Office time](#office-time) · [Stored data](#data) · [Checks](#proof) · [Checkout](#checkout)
 
@@ -10,7 +10,9 @@ One installation serves one Slack workspace and one company. It needs an HTTPS a
 
 ## Who operates each installation?
 
-Each company creates an internal app from the same [Slack manifest]. Use separate installations for development, test, and production. Test uses fictional Feedr accounts.
+Each company creates an internal app from the same [Slack manifest]. Keep development, test, and production installations separate. Automated tests simulate Feedr responses. A manual sign-in through Slack connects an authorised Feedr account in the selected installation.
+
+A member can link a Feedr account from a different company. The workspace’s installation stores the encrypted session for whichever account the member connects.
 
 | Reuse at both companies                                               | Keep separate at each company                                       |
 | --------------------------------------------------------------------- | ------------------------------------------------------------------- |

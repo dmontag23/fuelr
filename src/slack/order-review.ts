@@ -16,7 +16,6 @@ import {
 	formatItemDescription,
 	formatPrice,
 	optionList,
-	type PlanMode,
 	planContext,
 } from "./format.ts";
 
@@ -125,11 +124,7 @@ function reviewItem({ quantity, name, costPence, options }: PricedLunchItem) {
 	);
 }
 
-function reviewBlocks(
-	draft: DraftLunch,
-	office: string,
-	mode: PlanMode,
-): KnownBlock[] {
+function reviewBlocks(draft: DraftLunch, office: string): KnownBlock[] {
 	const { lines, totalPence } = priceLunch(draft.items);
 	const date = `${formatDeliveryDate(draft.date)} ${draft.date.year}`;
 	const start = draft.deliveryStart.toString({ smallestUnit: "minute" });
@@ -139,7 +134,7 @@ function reviewBlocks(
 			type: "section",
 			text: { type: "mrkdwn", text: `*${date}* · ${start}–${end}` },
 		},
-		planContext(`${draft.vendor} → ${office}`, mode),
+		planContext(`${draft.vendor} → ${office}`),
 		...lines.map(reviewItem),
 		reviewSummary(draft, totalPence),
 	];
@@ -156,7 +151,6 @@ const draftUnavailable: SectionBlock = {
 export function orderReviewView(
 	plan: LunchPlan,
 	deliveryDate: string | undefined,
-	mode: PlanMode,
 ): ModalView {
 	const day = plan.days.find((lunch) => lunch.date.toString() === deliveryDate);
 	return {
@@ -165,7 +159,7 @@ export function orderReviewView(
 		close: { type: "plain_text", text: "Close" },
 		blocks:
 			day?.status === "draft"
-				? reviewBlocks(day, plan.account.office, mode)
+				? reviewBlocks(day, plan.account.office)
 				: [draftUnavailable],
 	};
 }

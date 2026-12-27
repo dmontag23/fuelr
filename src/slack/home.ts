@@ -15,7 +15,6 @@ import {
 	formatItemDescription,
 	formatPrice,
 	formatSlackTime,
-	type PlanMode,
 	planContext,
 } from "./format.ts";
 
@@ -171,7 +170,7 @@ function lunchRow(days: readonly LunchDay[]): LayoutBlock {
 	};
 }
 
-export function homeView(plan: LunchPlan, mode: PlanMode, refreshedAt: Date) {
+export function homeView(plan: LunchPlan, refreshedAt: Date) {
 	// TODO: Remove `& { level: 1 }` when @slack/types declares HeaderBlock.level.
 	// https://docs.slack.dev/tools/node-slack-sdk/reference/types/interfaces/HeaderBlock/
 	const heading = {
@@ -182,8 +181,15 @@ export function homeView(plan: LunchPlan, mode: PlanMode, refreshedAt: Date) {
 	const { name, company, office } = plan.account;
 	const blocks: KnownBlock[] = [
 		heading,
-		planContext(`✅ Connected as ${name} · ${company} · ${office}`, mode),
+		planContext(`✅ Connected as ${name} · ${company} · ${office}`),
 	];
+
+	if (!plan.days.length) {
+		blocks.push({
+			type: "section",
+			text: { type: "plain_text", text: "No lunches to show yet." },
+		});
+	}
 
 	// Slack fits up to three items per row and stacks them on mobile.
 	for (let index = 0; index < plan.days.length; index += 3) {
@@ -199,7 +205,7 @@ export function homeView(plan: LunchPlan, mode: PlanMode, refreshedAt: Date) {
 				action_id: refreshPlanAction,
 				text: { type: "plain_text", text: "Refresh" },
 			},
-			{ ...settingsButton, value: office },
+			settingsButton,
 			{
 				type: "button",
 				action_id: homeHelpAction,

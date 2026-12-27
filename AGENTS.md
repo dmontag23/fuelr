@@ -18,7 +18,9 @@ Group related files in `src/` by responsibility. Introduce directories when the 
 
 Prefer clarity over brevity when naming variables, functions, and callbacks, including in tests. Name what a value represents (`appHomeOpenedPayload`) or what a function does (`getHomeViewForUser`). Avoid trailing prepositions such as `For`, `With`, or `By`. Name the subject and expected behaviour in each test title.
 
-Read each changed name, comment, and test title in isolation. If a reader could ask “switching what?” or “saving what?”, name the object explicitly (`isSwitchingFeedrAccounts`, `savingFeedrConnection`). Read test titles as they appear in a failure report, without the file name or setup. When explaining a safeguard, describe the situation that triggers it and the problem it prevents.
+Read each changed name, comment, and test title in isolation. If a reader could ask “switching what?” or “saving what?”, name the object explicitly (`isSwitchingFeedrAccounts`, `savingFeedrConnection`). A test title should make sense in a failure report without the file name or setup.
+
+Write replies, documentation, app messages, comments, and test titles in plain language. Say who does what and what happens as a result. When timing matters, spell out which events happen together or in sequence. For example, “If the user disconnects Feedr while fuelr is renewing their sign-in session, the account stays disconnected.” When explaining a safeguard, describe the situation that triggers it and the problem it prevents.
 
 Check configuration, API payloads, and test fixtures against the types owned by the code or SDK that consumes them. Use `satisfies` for object literals when inference alone would let a mistake through. Validate external input at runtime. During review, ask whether a missing field, a misspelled key, or an invalid value would be caught, and avoid casts that hide these errors.
 

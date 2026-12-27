@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { LunchDay } from "#src/lunch-plan.ts";
-import { createSampleLunchPlan } from "#src/sample-feedr-data/lunch-plan.ts";
 import { homeHelp, homeView } from "#src/slack/home.ts";
+import { createSampleLunchPlan } from "../sample-lunch-plan.ts";
 
 const planLoadedAt = new Date("2026-12-18T09:00:00Z");
 
-test("Home groups each delivery date with its lunch and offers review only for drafts", () => {
-	const view = homeView(createSampleLunchPlan(), "live", planLoadedAt);
+test("Home shows each day’s lunch status and offers “Review order” only for drafts", () => {
+	const view = homeView(createSampleLunchPlan(), planLoadedAt);
 	assert.partialDeepStrictEqual(view.blocks, [
 		{
 			type: "header",
@@ -60,14 +60,10 @@ test("Home groups each delivery date with its lunch and offers review only for d
 	]);
 });
 
-test("Home updates the time below Help without moving the buttons or divider", () => {
+test("when the lunch plan stays the same, refreshing Home changes only the time shown below Help", () => {
 	const plan = createSampleLunchPlan();
-	const initial = homeView(plan, "sample", planLoadedAt).blocks;
-	const refreshed = homeView(
-		plan,
-		"sample",
-		new Date("2026-12-18T09:05:00Z"),
-	).blocks;
+	const initial = homeView(plan, planLoadedAt).blocks;
+	const refreshed = homeView(plan, new Date("2026-12-18T09:05:00Z")).blocks;
 
 	assert.partialDeepStrictEqual(initial.slice(-3), [
 		{ type: "divider" },
@@ -91,8 +87,8 @@ test("Home updates the time below Help without moving the buttons or divider", (
 	assert.notDeepEqual(refreshed.at(-1), initial.at(-1));
 });
 
-test("Help explains the same status names and emojis people see on Home", () => {
-	const home = homeView(createSampleLunchPlan(), "sample", planLoadedAt);
+test("Help explains each lunch status using the same wording and emoji as Home", () => {
+	const home = homeView(createSampleLunchPlan(), planLoadedAt);
 	const helpText = homeHelp.blocks.map((block) => block.text.text).join("\n");
 	const layout = home.blocks.find((block) => block.type === "layout");
 	assert(layout);
@@ -102,29 +98,23 @@ test("Help explains the same status names and emojis people see on Home", () => 
 	}
 });
 
-test("Home identifies the connected Feedr account and labels only sample plans as sample data", () => {
-	const plan = createSampleLunchPlan();
-	const sample = homeView(plan, "sample", planLoadedAt);
-	const live = homeView(plan, "live", planLoadedAt);
-
-	const accountDetails =
-		"✅ Connected as Alex Morgan · Example Company · London office";
-	for (const [view, label] of [
-		[sample, `${accountDetails} · Sample data`],
-		[live, accountDetails],
-	] as const) {
-		assert.partialDeepStrictEqual(view.blocks, [
-			{ type: "context", elements: [{ type: "plain_text", text: label }] },
-			{ type: "layout" },
-		]);
-	}
-	assert.deepStrictEqual(
-		sample.blocks.filter((block) => block.type === "layout"),
-		live.blocks.filter((block) => block.type === "layout"),
-	);
+test("Home shows the user’s name, company, and office above the lunch plan", () => {
+	const view = homeView(createSampleLunchPlan(), planLoadedAt);
+	assert.partialDeepStrictEqual(view.blocks, [
+		{
+			type: "context",
+			elements: [
+				{
+					type: "plain_text",
+					text: "✅ Connected as Alex Morgan · Example Company · London office",
+				},
+			],
+		},
+		{ type: "layout" },
+	]);
 });
 
-test("Home keeps later dates visible when the first row is full", () => {
+test("Home starts a second row when the lunch plan has more than three days", () => {
 	const plan = createSampleLunchPlan();
 	const thursday = {
 		date: Temporal.PlainDate.from("2026-12-24"),
@@ -137,7 +127,6 @@ test("Home keeps later dates visible when the first row is full", () => {
 	} satisfies LunchDay;
 	const view = homeView(
 		{ ...plan, days: [...plan.days, thursday] },
-		"live",
 		planLoadedAt,
 	);
 	const rows = view.blocks
@@ -156,13 +145,13 @@ test("Home keeps later dates visible when the first row is full", () => {
 	});
 });
 
-test("Home counts drafts and celebrates only when every lunch is ordered", () => {
+test("Home counts the days with drafts and shows “All ordered” only when every lunch has been ordered", () => {
 	const plan = createSampleLunchPlan();
 	const [monday, tuesday, wednesday] = plan.days;
 	assert(monday?.status === "draft" && tuesday && wednesday);
 	const thursday = { ...monday, date: Temporal.PlainDate.from("2026-12-24") };
 	function heading(days: LunchDay[]) {
-		const { blocks } = homeView({ ...plan, days }, "live", planLoadedAt);
+		const { blocks } = homeView({ ...plan, days }, planLoadedAt);
 		return blocks.find((block) => block.type === "header")?.text.text;
 	}
 	assert.equal(

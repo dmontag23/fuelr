@@ -1,15 +1,13 @@
 import { hash } from "node:crypto";
 import { type ErrorRequestHandler, Router, urlencoded } from "express";
-import type {
-	SignInSubmission,
-	SignIns,
-	SignInUpdate,
-} from "#src/accounts/sign-in.ts";
+import { z } from "zod";
+import type { FeedrLink } from "#src/accounts/account-access.ts";
 import {
-	type SampleAccountName,
-	sampleFeedrAccounts,
-	signInToSampleFeedr,
-} from "#src/sample-feedr-data/account.ts";
+	type SignInSubmission,
+	type SignIns,
+	type SignInUpdate,
+	signInPurpose,
+} from "#src/accounts/sign-in.ts";
 
 function page(heading: string, content: string) {
 	return `<!doctype html>
@@ -22,17 +20,15 @@ function page(heading: string, content: string) {
 * { box-sizing: border-box }
 body { margin: 0; background: #f4f7f4; color: #192d27; font: 1rem/1.5 system-ui, sans-serif }
 main { max-width: 26rem; margin: 10vh auto 0; padding: 2rem; border: 1px solid #dce5df; border-radius: 1rem; background: white }
-header { display: flex; align-items: center; justify-content: space-between; color: #10654d }
+header { color: #10654d }
 strong { font-size: 1.35rem; letter-spacing: -.05em }
-small { background: #edf6ef; padding: .2rem .6rem; border-radius: .5rem }
 h1 { margin: 1.6rem 0 .4rem; font-size: 1.55rem; letter-spacing: -.03em; text-wrap: balance }
 p { margin: 0 0 1.25rem; color: #465852 }
 label { font-weight: 600 }
-input, select, button, a { display: block; width: 100%; padding: .75rem; border-radius: .55rem; font: inherit; text-align: center }
-input, select { border: 1px solid #647d73; margin: .45rem 0 1.2rem }
-select { text-align: left; background: white; color: inherit }
+input, button, a { display: block; width: 100%; padding: .75rem; border-radius: .55rem; font: inherit; text-align: center }
+input { border: 1px solid #647d73; margin: .45rem 0 1.2rem }
+input[type=email], input[type=password] { text-align: left; background: white; color: inherit }
 input[name=code] { font-size: 1.4rem; letter-spacing: .3em }
-input:disabled { text-align: left; color: #465852; background: #f4f7f4; border-color: #dce5df; opacity: 1 }
 button, a { border: 0; background: #10654d; color: white; cursor: pointer; text-decoration: none; font-weight: 600 }
 button:hover, a:hover { background: #0c513e }
 button[value=cancel] { margin-top: .35rem; color: #10654d; background: white }
@@ -42,7 +38,7 @@ button[hidden] { display: none }
 </style>
 </head>
 <body><main>
-<header><strong>fuelr</strong><small>Sample data</small></header>
+<header><strong>fuelr</strong></header>
 <h1>${heading}</h1>
 ${content}
 </main></body></html>`;
@@ -90,39 +86,51 @@ ${wrongCode ? '<p id="error" role="alert">That code didn’t match. Check the co
 	);
 }
 
-function sampleFeedrAccountForm(
-	browserToken: string,
-	isSwitchingFeedrAccounts: boolean,
-) {
-	const sampleAccountOptions = Object.entries(sampleFeedrAccounts).map(
-		([accountName, account]) =>
-			`<option value="${accountName}">${account.email}</option>`,
-	);
+function feedrAccountForm(browserToken: string, expectedLink?: FeedrLink) {
+	const purpose = signInPurpose(expectedLink);
+	const { heading, submitLabel } = {
+		connect: { heading: "Sign in to Feedr", submitLabel: "Sign in" },
+		switch: { heading: "Switch Feedr accounts", submitLabel: "Switch account" },
+		reconnect: { heading: "Reconnect Feedr", submitLabel: "Reconnect Feedr" },
+	}[purpose];
+	const tokenField = `<input type="hidden" name="browserToken" value="${browserToken}">`;
 	return page(
-		isSwitchingFeedrAccounts ? "Switch Feedr accounts" : "Sign in to Feedr",
+		heading,
 		`
-<p>Choose a sample account. Nothing will be sent to Feedr.</p>
-<form method="post" autocomplete="off">
-<input type="hidden" name="browserToken" value="${browserToken}">
-<label for="sampleAccount">Email</label>
-<select id="sampleAccount" name="sampleAccount" required>
-${isSwitchingFeedrAccounts ? '<option value="" disabled selected>Choose an account</option>' : ""}
-${sampleAccountOptions.join("\n")}
-</select>
-<label for="password">Password</label>
-<input id="password" type="password" placeholder="••••••••" disabled>
-<button name="action" value="sign-in">${isSwitchingFeedrAccounts ? "Switch account" : "Sign in"}</button>
-<button name="action" value="cancel" formnovalidate>${isSwitchingFeedrAccounts ? "Cancel switch" : "Cancel"}</button>
+${purpose === "reconnect" ? "<p>Use the same Feedr account you connected in Slack.</p>" : ""}
+<p>fuelr keeps an encrypted session to prepare lunches and place orders you confirm. It sends your password to Feedr’s sign-in service. Fuelr never stores your password.</p>
+<form method="post">
+${tokenField}
+<label for="email">Feedr email</label>
+<input id="email" name="email" type="email" autocomplete="username" required autofocus>
+<label for="password">Feedr password</label>
+<input id="password" name="password" type="password" autocomplete="current-password" required>
+<button name="action" value="sign-in">${submitLabel}</button>
+</form>
+<form method="post">
+${tokenField}
+<button name="action" value="cancel">${purpose === "switch" ? "Cancel switch" : "Cancel"}</button>
 </form>`,
 	);
 }
 
-const unavailable = page(
-	"This link is no longer active",
-	"<p>If you already entered your code, return to the original tab to finish. Otherwise, open fuelr’s Home tab in Slack to start again.</p>",
-);
-
 const signInFailures = {
+	"invalid-credentials": {
+		status: 401,
+		heading: "Feedr didn’t accept that email and password",
+	},
+	"additional-step": {
+		status: 403,
+		heading: "Feedr requires an extra sign-in step",
+	},
+	"feedr-unavailable": {
+		status: 503,
+		heading: "Couldn’t verify your Feedr account",
+	},
+	"different-account": {
+		status: 409,
+		heading: "Reconnect with your original Feedr account",
+	},
 	cancelled: { status: 200, heading: "Sign-in cancelled" },
 	expired: { status: 410, heading: "This link expired" },
 	"too-many-attempts": { status: 429, heading: "Too many incorrect codes" },
@@ -133,55 +141,40 @@ const signInFailures = {
 	},
 };
 
-export type SampleSignInSubmission =
-	| Exclude<SignInSubmission, { action: "sign-in" }>
-	| {
-			action: "sign-in";
-			browserToken: string;
-			sampleAccount: SampleAccountName;
-	  };
+const browserToken = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
+const browserSubmission = z.discriminatedUnion("action", [
+	z.strictObject({
+		action: z.literal("verify"),
+		code: z
+			.string()
+			.regex(slackCodePattern)
+			.transform((code) => code.trim().replace(" ", "")),
+	}),
+	z.object({
+		action: z.literal("cancel"),
+		browserToken: browserToken.optional(),
+	}),
+	z.strictObject({
+		action: z.literal("sign-in"),
+		browserToken,
+		email: z
+			.string()
+			.trim()
+			.pipe(z.email({ pattern: z.regexes.html5Email })),
+		password: z.string().min(1),
+	}),
+]) satisfies z.ZodType<SignInSubmission>;
 
-function parseSubmission(body: unknown): SampleSignInSubmission | undefined {
-	if (!body || typeof body !== "object" || !("action" in body)) return;
-	if ("browserToken" in body) {
-		if (
-			typeof body.browserToken !== "string" ||
-			!/^[A-Za-z0-9_-]{43}$/.test(body.browserToken)
-		)
-			return;
-		if (body.action === "cancel") {
-			return { action: body.action, browserToken: body.browserToken };
-		}
-		if (
-			body.action === "sign-in" &&
-			"sampleAccount" in body &&
-			(body.sampleAccount === "alex" || body.sampleAccount === "sam")
-		) {
-			return {
-				action: body.action,
-				browserToken: body.browserToken,
-				sampleAccount: body.sampleAccount,
-			};
-		}
-		return;
-	}
-	if (body.action === "cancel") return { action: "cancel" };
-	if (
-		body.action === "verify" &&
-		"code" in body &&
-		typeof body.code === "string" &&
-		slackCodePattern.test(body.code)
-	) {
-		return { action: "verify", code: body.code.trim().replace(" ", "") };
-	}
-}
-
-export function sampleFeedrSignInRouter(
+export function feedrSignInRouter(
 	signIns: SignIns,
 	publicOrigin: string,
 	updateSignInHome: (update: SignInUpdate) => Promise<void>,
 ) {
 	const router = Router();
+	const unavailable = page(
+		"This link is no longer active",
+		"<p>If you already entered your code, return to the original tab to finish. Otherwise, open fuelr’s Home tab in Slack to start again.</p>",
+	);
 	router.use((_request, response, next) => {
 		response.set({
 			"Cache-Control": "no-store",
@@ -200,27 +193,21 @@ export function sampleFeedrSignInRouter(
 	});
 	router.post(
 		"/:linkToken",
-		urlencoded({ extended: false, limit: "1kb", parameterLimit: 3 }),
+		urlencoded({ extended: false, limit: "8kb", parameterLimit: 4 }),
 		async (request, response) => {
 			if (request.get("origin") !== publicOrigin) {
 				response.sendStatus(403);
 				return;
 			}
-			const submission = parseSubmission(request.body);
-			if (!submission) {
+			const submission = browserSubmission.safeParse(request.body);
+			if (!submission.success) {
 				response.sendStatus(400);
 				return;
 			}
 
 			const result = await signIns.submit(
 				request.params.linkToken,
-				submission.action === "sign-in"
-					? {
-							...submission,
-							verifyAccount: (member) =>
-								signInToSampleFeedr(member, submission.sampleAccount),
-						}
-					: submission,
+				submission.data,
 			);
 			if (result.status === "unavailable") {
 				response.status(410).send(unavailable);
@@ -246,10 +233,10 @@ export function sampleFeedrSignInRouter(
 			await updateSignInHome(result).catch(() => {
 				console.error("Could not update Slack Home during sign-in.");
 			});
-			const isSwitchingFeedrAccounts = result.expectedLinkId !== undefined;
+			const purpose = signInPurpose(result.expectedLink);
 			if (result.status === "awaiting-feedr") {
 				response.send(
-					sampleFeedrAccountForm(result.browserToken, isSwitchingFeedrAccounts),
+					feedrAccountForm(result.browserToken, result.expectedLink),
 				);
 				return;
 			}
@@ -275,7 +262,7 @@ ${returnLink}
 				);
 				return;
 			}
-			if (isSwitchingFeedrAccounts && result.status === "cancelled") {
+			if (purpose === "switch" && result.status === "cancelled") {
 				response.send(
 					page(
 						"Switch cancelled",
@@ -284,11 +271,22 @@ ${returnLink}
 				);
 				return;
 			}
+			if (purpose === "reconnect" && result.status === "cancelled") {
+				response.send(
+					page(
+						"Reconnection cancelled",
+						`<p>Open fuelr’s Home tab in Slack when you’re ready to reconnect.</p>${returnLink}`,
+					),
+				);
+				return;
+			}
 			const failure = signInFailures[result.status];
 			const nextStep =
 				result.status === "already-linked"
 					? "Disconnect it in the original Slack account first. If you can’t access that account, contact your workspace administrator."
-					: "Return to fuelr’s Home tab in Slack for a new code, then choose <b>Try again</b>.";
+					: result.status === "additional-step"
+						? "fuelr supports email and password sign-in only. Open Feedr directly to continue."
+						: "Return to fuelr’s Home tab in Slack for a new code, then choose <b>Try again</b>.";
 			response
 				.status(failure.status)
 				.send(page(failure.heading, `<p>${nextStep}</p>${returnLink}`));

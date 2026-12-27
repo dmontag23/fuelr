@@ -7,15 +7,14 @@ import {
 } from "#src/accounts/account-access.ts";
 import { importFeedrSessionKey } from "#src/accounts/feedr-session-encryption.ts";
 import { SignIns } from "#src/accounts/sign-in.ts";
-import { sampleFeedrSignInRouter } from "#src/browser/sample-feedr-sign-in.ts";
+import { feedrSignInRouter } from "#src/browser/feedr-sign-in.ts";
 import { openDatabase } from "#src/database/postgres.ts";
-import { createSampleLunchPlan } from "#src/sample-feedr-data/lunch-plan.ts";
+import { loadFeedrLunchPlan } from "#src/feedr/account.ts";
 import { createSlackApp } from "#src/slack/app.ts";
 
 export interface ServerEnvironment {
 	DATABASE_URL: string;
 	FUELR_SESSION_KEY: string;
-	FUELR_MODE: "sample";
 	FUELR_PUBLIC_URL: string;
 	SLACK_BOT_TOKEN: string;
 	SLACK_SIGNING_SECRET: string;
@@ -25,13 +24,8 @@ type RawServerEnvironment = { [Key in keyof ServerEnvironment]?: string };
 
 export async function createService(
 	env: RawServerEnvironment,
-	loadLunchPlan: LoadLunchPlan = async (account) =>
-		createSampleLunchPlan(account.userId),
+	loadLunchPlan: LoadLunchPlan = loadFeedrLunchPlan,
 ) {
-	const mode = env.FUELR_MODE;
-	if (mode !== "sample") {
-		throw new Error("Set FUELR_MODE=sample to run fuelr with example lunches.");
-	}
 	const botToken = env.SLACK_BOT_TOKEN?.trim();
 	const signingSecret = env.SLACK_SIGNING_SECRET?.trim();
 	if (!botToken) throw new Error("SLACK_BOT_TOKEN is required.");
@@ -65,7 +59,6 @@ export async function createService(
 	const slack = await createSlackApp({
 		receiver,
 		botToken,
-		mode,
 		accounts,
 		signIns,
 		publicOrigin: publicUrl.origin,
@@ -75,7 +68,7 @@ export async function createService(
 	});
 	receiver.router.use(
 		"/connect",
-		sampleFeedrSignInRouter(signIns, publicUrl.origin, slack.updateSignInHome),
+		feedrSignInRouter(signIns, publicUrl.origin, slack.updateSignInHome),
 	);
 	return {
 		start: slack.start,
