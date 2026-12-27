@@ -70,11 +70,16 @@ test("when it’s still Sunday in New York, Home starts with Monday’s lunch in
 		title: { text: "Mon 20 Jul" },
 		subtitle: { text: "🔵 Open for orders" },
 		child_blocks: [
-			{ text: { text: "12:30–13:00" } },
-			{ elements: [{ text: "Order by 10:00\n£18 credit left" }] },
+			{ text: { text: "Order by 10:00" } },
+			{ elements: [{ text: "Example Kitchen · £18 credit left" }] },
 			{ elements: [{ text: { text: "View details" }, value: "2026-07-20" }] },
 		],
 	});
+	assert.doesNotMatch(JSON.stringify(home), /12:30–13:00/);
+	assert.match(
+		JSON.stringify(lunchDetailsView({ account, days }, "2026-07-20")),
+		/12:30–13:00/,
+	);
 });
 
 const { lunch } = wednesdayMenu;
@@ -109,6 +114,7 @@ const unavailableLunches = [
 	},
 	{
 		condition: "Feedr isn’t taking orders and gives no reason",
+		canBrowseMenu: true,
 		lunch: changeWednesdayDelivery({
 			ordersAreOpen: false,
 			ordersCloseTime: null,
@@ -118,6 +124,7 @@ const unavailableLunches = [
 	},
 	{
 		condition: "the ordering deadline has passed",
+		canBrowseMenu: true,
 		lunch: changeWednesdayDelivery({
 			ordersAreOpen: false,
 			ordersCloseTime: "2026-12-22T17:00:00Z",
@@ -130,6 +137,7 @@ const unavailableLunches = [
 	lunch: FeedrLunchCalendar[number]["lunch"];
 	explanation: string;
 	expectNoOrderMessage?: boolean;
+	canBrowseMenu?: boolean;
 }[];
 
 for (const scenario of unavailableLunches) {
@@ -138,6 +146,10 @@ for (const scenario of unavailableLunches) {
 		const details = JSON.stringify(lunchDetailsView(plan, "2026-12-23"));
 		assert(details.includes(scenario.explanation));
 		assert.doesNotMatch(details, /Review order/);
+		assert.equal(
+			details.includes("Full menu"),
+			scenario.canBrowseMenu ?? false,
+		);
 		assert.equal(
 			details.includes("You have no order on Feedr."),
 			scenario.expectNoOrderMessage ?? false,
@@ -167,9 +179,57 @@ test("when one delivery closes, fuelr still shows the other delivery as open wit
 	const details = JSON.stringify(lunchDetailsView(plan, "2026-12-23"));
 	assert.match(
 		details,
-		/12:30–13:00.*has ended.*Deadline 09:00.*13:30–14:00.*accepting orders/,
+		/12:30–13:00.*has ended.*Deadline 09:00.*Open for orders.*Delivery 13:30–14:00/,
 	);
 	assert.doesNotMatch(details, /Order by/);
+});
+
+test("Lunch details highlights each vendor and its ordering deadline separately from the delivery time", () => {
+	const plan = wednesdayPlan(
+		{
+			...lunch,
+			timeslots: [
+				wednesdayDelivery,
+				{
+					...wednesdayDelivery,
+					startTime: "2026-12-23T13:30:00Z",
+					endTime: "2026-12-23T14:00:00Z",
+					ordersCloseTime: "2026-12-22T17:00:00Z",
+					vendorMenus: [
+						{
+							vendor: { id: "park", companyName: "Park Deli" },
+							menuItems: { pageInfo: { count: 1 } },
+						},
+					],
+				},
+			],
+		},
+		Temporal.Instant.from("2026-12-21T09:00:00Z"),
+	);
+	const details = lunchDetailsView(plan, "2026-12-23");
+	const deliveries = details.blocks
+		.flatMap((block) =>
+			block.type === "rich_text" && "elements" in block ? block.elements : [],
+		)
+		.filter((section) => section.type === "rich_text_section")
+		.map((section) =>
+			section.elements
+				.filter((element) => element.type === "text")
+				.map(({ text, style }) => [text.trim(), style?.bold === true]),
+		);
+	assert.deepEqual(deliveries, [
+		[
+			["Example Kitchen", true],
+			["Order by 10:00", true],
+			["· Delivery 12:30–13:00", false],
+		],
+		[
+			["Park Deli", true],
+			["Order by Tue 22 Dec at 17:00", true],
+			["· Delivery 13:30–14:00", false],
+		],
+	]);
+	assert.doesNotMatch(JSON.stringify(details), /Feedr is accepting orders/);
 });
 
 test("when Feedr closes ordering the day before lunch, Home shows the deadline’s date and time", () => {
@@ -183,6 +243,52 @@ test("when Feedr closes ordering the day before lunch, Home shows the deadline�
 		JSON.stringify(home),
 		/Wed 23 Dec.*Order by Tue 22 Dec at 17:00/,
 	);
+});
+
+test("when Feedr gives no cutoff, Home shows the delivery time and how many other vendors have a menu", () => {
+	const plan = wednesdayPlan(
+		changeWednesdayDelivery({
+			ordersCloseTime: null,
+			vendorMenus: [
+				...wednesdayDelivery.vendorMenus,
+				{
+					vendor: { id: "park", companyName: "Park Deli" },
+					menuItems: { pageInfo: { count: 1 } },
+				},
+			],
+		}),
+	);
+	const home = JSON.stringify(
+		homeView(plan, new Date(wednesdayMorning.epochMilliseconds)),
+	);
+	assert.match(
+		home,
+		/12:30–13:00.*Example Kitchen \+ 1 more · £18 credit left/,
+	);
+	assert.doesNotMatch(home, /Order by/);
+});
+
+test("Home pairs each delivery with its own cutoff when a day has two deliveries", () => {
+	const plan = wednesdayPlan({
+		...lunch,
+		timeslots: [
+			wednesdayDelivery,
+			{
+				...wednesdayDelivery,
+				startTime: "2026-12-23T13:30:00Z",
+				endTime: "2026-12-23T14:00:00Z",
+				ordersCloseTime: "2026-12-23T11:00:00Z",
+			},
+		],
+	});
+	const home = JSON.stringify(
+		homeView(plan, new Date(wednesdayMorning.epochMilliseconds)),
+	);
+	assert.match(
+		home,
+		/12:30–13:00 · Order by 10:00.*13:30–14:00 · Order by 11:00/,
+	);
+	assert.doesNotMatch(home, /1 more/);
 });
 
 test("when Feedr omits item counts or ordering status, fuelr can’t confirm that the delivery is open or empty", () => {

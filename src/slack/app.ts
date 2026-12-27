@@ -30,6 +30,7 @@ import {
 	settingsAction,
 } from "./home.ts";
 import { lunchDetailsView } from "./lunch-availability.ts";
+import { registerMenuActions } from "./menu-actions.ts";
 import { orderReviewView } from "./order-review.ts";
 import {
 	disconnectFeedrAction,
@@ -45,7 +46,10 @@ import {
 interface SlackOptions {
 	receiver: Receiver;
 	botToken: string;
-	accounts: Pick<AccountAccess, "getMemberPlan" | "currentLink" | "disconnect">;
+	accounts: Pick<
+		AccountAccess,
+		"getMemberPlan" | "getMemberMenu" | "currentLink" | "disconnect"
+	>;
 	signIns: SignIns;
 	publicOrigin: string;
 }
@@ -161,7 +165,8 @@ export async function createSlackApp({
 			expectedLinkId,
 			verifiedUser,
 		);
-		if (result.status === "ready") return result;
+		if (result.status === "ready")
+			return { plan: result.data, linkId: result.linkId };
 		if (result.status === "signed-out") await publishSignIn(target);
 		if (result.status === "session-expired") {
 			await publishSignIn(target, {
@@ -235,6 +240,8 @@ export async function createSlackApp({
 			await refreshSignIn(target);
 		}
 	}
+
+	registerMenuActions(app, accounts, workspaceId);
 
 	app.event("app_home_opened", async ({ event, body }) => {
 		if (event.tab !== "home") return;
@@ -337,7 +344,10 @@ export async function createSlackApp({
 					await client.views.update({
 						view_id: view.id,
 						view: result
-							? renderLunch(result.plan, action.value)
+							? {
+									...renderLunch(result.plan, action.value),
+									private_metadata: result.linkId,
+								}
 							: lunchDialogMessage(
 									"Couldn’t check this lunch. Close this dialog and return to Home.",
 								),

@@ -101,6 +101,6 @@ export function createLunchPlanLoader(
 			}
 			return days;
 		});
-		return { account: { name, company, office }, days };
+		return { account: { name, company, office, officeId }, days };
 	};
 }

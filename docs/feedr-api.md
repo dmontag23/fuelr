@@ -300,6 +300,14 @@ On 27 December 2026, a single query for `me.ccOrders(input: $orders)` and `me.up
 
 This order had no options. Two portions with different options, multiple vendors, and multiple delivery windows still need live examples.
 
+### Browsing a full menu
+
+On 27 December 2026, one `me.ccMenu(input: {date: $date, meal: $meal})` query per published date returned 258 items and 100 option groups across six dates. Each date had one delivery and one vendor. Use the calendar’s timestamp for `$date`, set `$meal` to `lunch`, and read every entry in `mealServiceData.timeslots[].vendorMenus`.
+
+- **Menu order.** Request `menuItems` three times in the same query with separate filters for mains, sides, and drinks. On the first date the results matched three separate reads, including item order. With a limit of four, an offset of four returned items five to eight in each category.
+- **Item details.** Ask for ingredients, descriptions, labels, and options directly on `liveMenuItem`. The options and item details for one dish matched a separate vendor lookup. A blank ingredient list gives no information. Optional groups sometimes have a null `maxQty`. The menus included the `kosher` label.
+- **Prices.** Both `liveVariation.priceCustomerFacing` and the option’s `price` are whole pence. Zero means the choice is included. [Accepted order prices](#accepted-orders-and-quantities) use pounds.
+
 ### Earlier checks
 
 Step 1, on 12 December 2026: the maintainer ran `fuelr login` on his Mac and reported that it works. `login` prints its success line only after all three of its requests succeed, so the check confirms these points:
@@ -431,7 +439,6 @@ On 14 December 2026, the request of step 6 that answers a message about one day 
 - Whether the recorded account has `topUpEnabled`, and what the wallet balance of the recorded account is.
 - Which values of `orderSource` Feedr accepts other than `WEB`.
 - What the `date` of an order looks like outside winter time.
-- Whether a kosher item has the label `kosher`.
 - What `date` looks like outside winter time. The recordings are from December, when London is on UTC. fuelr takes the delivery day from the start of the timeslot in the office's timezone, so the answer does not change the day that fuelr shows.
 - What Feedr returns for a day with several delivery slots or several vendors.
 - What Feedr returns when a day's menu has more than 200 items, the `limit` of the one list of `menuItems`. The largest menu so far had 137 items.

@@ -4,10 +4,17 @@ import { type TestContext, test } from "node:test";
 import { format } from "node:util";
 import {
 	type BlockButtonAction,
+	type BlockStaticSelectAction,
 	type EnvelopedEvent,
 	webApi,
 } from "@slack/bolt";
-import type { AppHomeOpenedEvent, Button, HomeView } from "@slack/types";
+import type {
+	AnyBlock,
+	AppHomeOpenedEvent,
+	Button,
+	HomeView,
+	ModalView,
+} from "@slack/types";
 import { sql } from "kysely";
 import {
 	type ConnectedAccount,
@@ -38,6 +45,13 @@ import {
 	wednesdayMenu,
 	wednesdayOrders,
 } from "../simulated-feedr-api-responses.ts";
+import {
+	categoryPage,
+	feedrMenuData,
+	feedrMenuResponse,
+	menuDelivery,
+	parkDeli,
+} from "../simulated-feedr-menu.ts";
 import { createTestDatabase } from "./database.ts";
 
 type SlackRequestPayload =
@@ -46,13 +60,13 @@ type SlackRequestPayload =
 			"type" | "team_id" | "api_app_id" | "event" | "authorizations"
 	  >
 	| (Pick<
-			BlockButtonAction,
+			BlockButtonAction | BlockStaticSelectAction,
 			"type" | "team" | "user" | "trigger_id" | "actions" | "api_app_id"
 	  > & {
 			view?: Pick<
 				NonNullable<BlockButtonAction["view"]>,
 				"private_metadata" | "hash"
-			>;
+			> & { id?: string };
 	  })
 	| { type: "url_verification"; challenge: string };
 
@@ -85,20 +99,26 @@ const appHomeOpenedPayload = {
 	},
 } satisfies SlackRequestPayload;
 
-function homeButtons(view: HomeView): Button[] {
-	const lunches = view.blocks
-		.filter((block) => block.type === "layout" && "rows" in block)
-		.flatMap((layout) => layout.rows)
-		.flatMap((row) => row.items)
-		.flatMap(({ block }) =>
-			block.type === "container" ? block.child_blocks : [],
+function buttonsInBlock(block: AnyBlock): Button[] {
+	if (block.type === "layout" && "rows" in block)
+		return block.rows.flatMap((row) =>
+			row.items.flatMap((item) => buttonsInBlock(item.block)),
 		);
-	return view.blocks
-		.concat(lunches)
-		.flatMap((block) =>
-			block.type === "actions" && "elements" in block ? block.elements : [],
-		)
-		.filter((element) => element.type === "button");
+	if (block.type === "container" && "child_blocks" in block)
+		return block.child_blocks.flatMap(buttonsInBlock);
+	if (block.type === "actions" && "elements" in block)
+		return block.elements.filter((element) => element.type === "button");
+	if (
+		block.type === "section" &&
+		"accessory" in block &&
+		block.accessory?.type === "button"
+	)
+		return [block.accessory];
+	return [];
+}
+
+function homeButtons(view: HomeView) {
+	return view.blocks.flatMap(buttonsInBlock);
 }
 
 function homeButton(view: HomeView, label: string): Button {
@@ -156,6 +176,53 @@ function homeButtonClick(
 	} satisfies SlackRequestPayload;
 }
 
+function dialogButtonClick(view: ModalView, label: string) {
+	const button = view.blocks
+		.flatMap(buttonsInBlock)
+		.find(
+			(button) =>
+				button.text.text === label || button.accessibility_label === label,
+		);
+	assert(button, `The Slack dialog needs a ${label} button.`);
+	return {
+		...buttonClick(button, "U1", "dialog-trigger"),
+		view: {
+			id: label === "Full menu" ? "V1" : "menu-dialog",
+			hash: "current-dialog",
+			private_metadata: view.private_metadata ?? "",
+		},
+	} satisfies SlackRequestPayload;
+}
+
+function selectMenuVendor(view: ModalView, vendor: string) {
+	const picker = view.blocks
+		.flatMap((block) =>
+			block.type === "actions" && "elements" in block ? block.elements : [],
+		)
+		.find((element) => element.type === "static_select");
+	const option = picker?.options?.find((option) =>
+		option.text.text.startsWith(vendor),
+	);
+	assert(picker?.action_id && option?.value);
+	return {
+		type: "block_actions",
+		api_app_id: "A1",
+		user: { id: "U1", username: "test-user" },
+		team: { id: "T1", domain: "test-workspace" },
+		trigger_id: "vendor-picker",
+		view: { id: "menu-dialog", hash: "current-dialog", private_metadata: "" },
+		actions: [
+			{
+				type: "static_select",
+				action_id: picker.action_id,
+				action_ts: "1797843601.000001",
+				block_id: "vendors",
+				selected_option: { text: option.text, value: option.value },
+			},
+		],
+	} satisfies SlackRequestPayload;
+}
+
 function feedrSignInFields(form: string) {
 	const browserToken = form.match(/name="browserToken" value="([^"]+)"/)?.[1];
 	assert(
@@ -197,6 +264,7 @@ async function startTestServer(
 		method: string;
 		args:
 			| webApi.ViewsPublishArguments
+			| webApi.ViewsPushArguments
 			| webApi.ViewsOpenArguments
 			| webApi.ViewsUpdateArguments;
 	}[] = [];
@@ -209,6 +277,7 @@ async function startTestServer(
 				| ["auth.test", webApi.AuthTestArguments?]
 				| ["views.publish", webApi.ViewsPublishArguments]
 				| ["views.open", webApi.ViewsOpenArguments]
+				| ["views.push", webApi.ViewsPushArguments]
 				| ["views.update", webApi.ViewsUpdateArguments]
 		) {
 			assert.equal(this.token, testEnvironment.SLACK_BOT_TOKEN);
@@ -221,6 +290,11 @@ async function startTestServer(
 				} satisfies webApi.AuthTestResponse;
 			}
 			slackApiCalls.push({ method, args });
+			if (method === "views.push")
+				return {
+					ok: true,
+					view: { id: "menu-dialog", hash: "loading-menu" },
+				} satisfies webApi.ViewsPushResponse;
 			if (method === "views.open")
 				return {
 					ok: true,
@@ -331,6 +405,43 @@ async function startTestServer(
 		return { dialog: details.args.view, home: refreshedHome.args.view };
 	}
 
+	async function nextDialog(
+		payload: SlackRequestPayload,
+		method: "views.push" | "views.update",
+		afterLoadingMenu = false,
+	) {
+		const nextCall = slackApiCalls.length;
+		assert.equal((await postSignedRequest(payload)).status, 200);
+		const index = afterLoadingMenu ? nextCall + 1 : nextCall;
+		await testContext.waitFor(() => assert(slackApiCalls[index]));
+		if (afterLoadingMenu) {
+			assert.equal(slackApiCalls[nextCall]?.method, "views.push");
+			assert.match(
+				JSON.stringify(slackApiCalls[nextCall]?.args.view),
+				/Getting the menu/,
+			);
+		}
+		const dialog = slackApiCalls[index];
+		assert(dialog?.method === method && dialog.args.view.type === "modal");
+		if (method === "views.update") {
+			assert("view_id" in dialog.args);
+			assert.equal(dialog.args.view_id, "menu-dialog");
+			assert.equal(
+				dialog.args.hash,
+				afterLoadingMenu ? "loading-menu" : "current-dialog",
+			);
+		}
+		return dialog.args.view;
+	}
+
+	function openMenu(dialog: ModalView) {
+		return nextDialog(
+			dialogButtonClick(dialog, "Full menu"),
+			"views.update",
+			true,
+		);
+	}
+
 	function signInFromHome(prompt: HomeView, label: string) {
 		const openBrowser = homeButton(prompt, label);
 		assert(openBrowser.url, `${label} should open the browser directly`);
@@ -421,6 +532,8 @@ async function startTestServer(
 		nextHome,
 		openHome,
 		openLunchDialog,
+		openMenu,
+		nextDialog,
 		startSignIn,
 		connectMember,
 		startFeedrAccountSwitch,
@@ -1495,7 +1608,7 @@ test("Home checks Feedr at sign-in and on Refresh, and View details checks the s
 	);
 	assert.match(
 		JSON.stringify(refreshed),
-		/Open for orders.*12:30–13:00.*£18 credit left/,
+		/Open for orders.*Order by 10:00.*Example Kitchen · £18 credit left/,
 	);
 	assert.doesNotMatch(
 		JSON.stringify(refreshed),
@@ -1510,6 +1623,252 @@ test("Home checks Feedr at sign-in and on Refresh, and View details checks the s
 		/Wed 23 Dec · London office.*£1\.55 credit left.*isn’t accepting orders/,
 	);
 	assert.equal(server.feedrRequests.length, 4);
+});
+
+test("a Slack member can compare both vendors’ £1 Waters and the bowl’s options without changing the order or rereading the menu", async (testContext) => {
+	testContext.mock.timers.enable({ apis: ["Date"], now: planLoadedAt });
+	const user = {
+		...alexFeedrUser,
+		upcomingCcMenus: [wednesdayMenu],
+		ccOrders: wednesdayOrders(orderedChickenBowl),
+	};
+	const server = await startTestServer(testContext, {
+		feedrResponses: [
+			cognitoTokenResponse(),
+			feedrAccountResponse(user),
+			feedrAccountResponse(user),
+			feedrMenuResponse(menuDelivery),
+		],
+	});
+	const home = await server.connectMember("U1");
+	const { dialog } = await server.openLunchDialog(home, "View order");
+	await using database = await openDatabase(server.databaseUrl);
+	const savedLunch = () =>
+		database.selectFrom("lunch").selectAll().executeTakeFirstOrThrow();
+	const originalLunch = await savedLunch();
+	const mains = await server.openMenu(dialog);
+	assert.match(
+		JSON.stringify(mains),
+		/Wed 23 Dec.*Example Kitchen · 12:30–13:00.*Chicken bowl · £13/,
+	);
+	assert.equal(mains.close?.text, "Back to lunch");
+	assert.equal(mains.submit, undefined);
+	const bowl = await server.nextDialog(
+		dialogButtonClick(mains, "Details for Chicken bowl"),
+		"views.push",
+	);
+	assert.equal(bowl.close?.text, "Back to menu");
+	const description = JSON.stringify(bowl);
+	assert.match(
+		description,
+		/Grilled chicken.*Soybeans.*Base · Choose 1.*Rice.*Included.*Sesame.*Greens.*Included/,
+	);
+	assert.match(
+		description,
+		/Extras · Optional.*Extra chicken.*\+£2.*Cheese.*\+£1.*Milk.*Ingredients.*Chicken and soy sauce/,
+	);
+	const drinks = await server.nextDialog(
+		dialogButtonClick(mains, "Drinks (2)"),
+		"views.update",
+	);
+	assert.match(JSON.stringify(drinks), /Orange juice · £2.*Water · £1/);
+	const deliDrinks = await server.nextDialog(
+		selectMenuVendor(drinks, "Park Deli"),
+		"views.update",
+	);
+	assert.match(JSON.stringify(deliDrinks), /Water · £1/);
+	assert.doesNotMatch(JSON.stringify(deliDrinks), /Orange juice|Chicken bowl/);
+	const water = await server.nextDialog(
+		dialogButtonClick(deliDrinks, "Details for Water"),
+		"views.push",
+	);
+	assert.match(JSON.stringify(water), /Park Deli · 12:30–13:00.*Water · £1/);
+	assert.equal(server.feedrRequests.length, 4);
+	assert.deepEqual(await savedLunch(), originalLunch);
+});
+
+const wednesdayLunchAccount = {
+	...alexFeedrUser,
+	upcomingCcMenus: [wednesdayMenu],
+};
+
+async function openWednesdayLunchDetails(
+	testContext: TestContext,
+	...subsequentFeedrResponses: (Response | Promise<Response>)[]
+) {
+	testContext.mock.timers.enable({ apis: ["Date"], now: planLoadedAt });
+	const server = await startTestServer(testContext, {
+		feedrResponses: [
+			cognitoTokenResponse(),
+			feedrAccountResponse(wednesdayLunchAccount),
+			feedrAccountResponse(wednesdayLunchAccount),
+			...subsequentFeedrResponses,
+		],
+	});
+	const home = await server.connectMember("U1");
+	const { dialog } = await server.openLunchDialog(home, "View details");
+	return { server, dialog };
+}
+
+test("Full menu separates page controls from item details and lets the user browse without another Feedr request", async (testContext) => {
+	const water = parkDeli.drink.items[0];
+	assert(water);
+	const drinks = Array.from({ length: 21 }, (_, index) => ({
+		...water,
+		id: String(index),
+		liveMenuItem: { ...water.liveMenuItem, name: `Water ${index + 1}` },
+	}));
+	const delivery = {
+		...menuDelivery,
+		vendorMenus: [
+			{ ...parkDeli, main: categoryPage([]), drink: categoryPage(drinks) },
+		],
+	};
+	const { server, dialog } = await openWednesdayLunchDetails(
+		testContext,
+		feedrMenuResponse(delivery),
+	);
+	const firstPage = await server.openMenu(dialog);
+	assert.match(JSON.stringify(firstPage), /Water 10.*Drinks · 1–10 of 21/);
+	assert.doesNotMatch(
+		JSON.stringify(firstPage),
+		/Menu categories|Water 11|Previous page/,
+	);
+	const secondPage = await server.nextDialog(
+		dialogButtonClick(firstPage, "Next page →"),
+		"views.update",
+	);
+	assert.partialDeepStrictEqual(secondPage.blocks.slice(-4), [
+		{
+			type: "section",
+			accessory: { accessibility_label: "Details for Water 20" },
+		},
+		{ type: "divider" },
+		{ type: "context", elements: [{ text: "Drinks · 11–20 of 21" }] },
+		{
+			type: "actions",
+			elements: [
+				{ text: { text: "← Previous page" } },
+				{ text: { text: "Next page →" } },
+			],
+		},
+	]);
+	const lastPage = await server.nextDialog(
+		dialogButtonClick(secondPage, "Next page →"),
+		"views.update",
+	);
+	assert.match(JSON.stringify(lastPage), /Water 21.*Drinks · 21 of 21/);
+	assert.doesNotMatch(JSON.stringify(lastPage), /Next page/);
+	const waterDetails = await server.nextDialog(
+		dialogButtonClick(lastPage, "Details for Water 21"),
+		"views.push",
+	);
+	assert.match(JSON.stringify(waterDetails), /Water 21 · £1/);
+	const previousPage = await server.nextDialog(
+		dialogButtonClick(lastPage, "← Previous page"),
+		"views.update",
+	);
+	assert.deepEqual(previousPage, secondPage);
+	assert.equal(server.feedrRequests.length, 4);
+});
+
+test("when Full menu renews a Feedr sign-in, Home uses the new session without renewing it again", async (testContext) => {
+	const renewal = Promise.withResolvers<Response>();
+	const { server, dialog } = await openWednesdayLunchDetails(
+		testContext,
+		new Response(null, { status: 401 }),
+		renewal.promise,
+		feedrMenuResponse(menuDelivery),
+		feedrAccountResponse(wednesdayLunchAccount),
+	);
+	const pendingMenu = server.openMenu(dialog);
+	await testContext.waitFor(() => assert.equal(server.feedrRequests.length, 5));
+	const response = await server.postSignedRequest(appHomeOpenedPayload);
+	assert.equal(response.status, 200);
+	renewal.resolve(
+		cognitoTokenResponse({
+			...cognitoTokens,
+			IdToken: "renewed-id",
+			AccessToken: "renewed-access",
+		}),
+	);
+	const menu = await pendingMenu;
+	assert.match(JSON.stringify(menu), /Chicken bowl/);
+	await testContext.waitFor(() =>
+		assert.equal(server.slackApiCalls.at(-1)?.method, "views.publish"),
+	);
+	assert.match(
+		JSON.stringify(server.slackApiCalls.at(-1)?.args.view),
+		/Example Kitchen/,
+	);
+	assert.equal(server.feedrRequests.length, 7);
+	for (const request of server.feedrRequests.slice(-2)) {
+		assert.equal(
+			request.headers.get("cookie"),
+			"cognitoIdTokenProd=renewed-id; cognitoAccessTokenProd=renewed-access",
+		);
+	}
+});
+
+test("if Feedr returns a partial menu, the user can go back to the lunch and try again", async (testContext) => {
+	const readLog = captureErrorLog(testContext);
+	const { server, dialog } = await openWednesdayLunchDetails(
+		testContext,
+		Response.json({
+			data: { me: feedrMenuData(menuDelivery) },
+			errors: [{ message: "private menu error", path: ["me", "ccMenu"] }],
+		}),
+		feedrMenuResponse(menuDelivery),
+	);
+	const unavailable = await server.openMenu(dialog);
+	assert.equal(unavailable.close?.text, "Back to lunch");
+	assert.match(
+		JSON.stringify(unavailable),
+		/Couldn’t load the menu.*Full menu again/,
+	);
+	assert.doesNotMatch(
+		JSON.stringify(unavailable) + readLog(),
+		/Chicken bowl|private menu error/,
+	);
+	assert.match(JSON.stringify(await server.openMenu(dialog)), /Chicken bowl/);
+});
+
+test("if the Feedr sign-in expires while opening Full menu, the user can reconnect from Home", async (testContext) => {
+	const { server, dialog } = await openWednesdayLunchDetails(
+		testContext,
+		new Response(null, { status: 401 }),
+		Response.json({ __type: "NotAuthorizedException" }, { status: 400 }),
+	);
+	assert.match(
+		JSON.stringify(await server.openMenu(dialog)),
+		/expired.*Refresh.*reconnect/,
+	);
+	homeButton(await server.openHome("U1"), "Reconnect Feedr");
+	assert.equal(server.feedrRequests.length, 5);
+});
+
+test("an open menu stops showing item details if the Slack member disconnects Feedr on another device", async (testContext) => {
+	const server = await startConnectedServer(testContext, "U1", undefined, [
+		feedrMenuResponse({
+			...menuDelivery,
+			startTime: "2026-12-22T12:30:00Z",
+			endTime: "2026-12-22T13:00:00Z",
+		}),
+	]);
+	const { dialog } = await server.openLunchDialog(server.home, "View order");
+	const menu = await server.openMenu(dialog);
+	const settings = await server.nextHome(
+		"U1",
+		homeButtonClick(server.home, "Settings"),
+	);
+	await server.nextHome("U1", homeButtonClick(settings, "Disconnect Feedr"));
+	const expired = await server.nextDialog(
+		dialogButtonClick(menu, "Details for Chicken bowl"),
+		"views.update",
+	);
+	assert.match(JSON.stringify(expired), /Feedr connection has changed/);
+	assert.doesNotMatch(JSON.stringify(expired), /Chicken bowl/);
+	assert.equal(server.feedrRequests.length, 3);
 });
 
 test("Home finds an order missing from the calendar and View order confirms the bowl is still ordered after it sells out", async (testContext) => {
@@ -1934,8 +2293,13 @@ test("fuelr opens the review while Feedr is responding, then shows the latest dr
 	const loadPlan = testContext.mock.fn(
 		(_account: ConnectedAccount) => pendingPlan.promise,
 	);
-	const { postSignedRequest, slackApiCalls, planButtonClick, accountId } =
-		await startConnectedServer(testContext, "U2", loadPlan);
+	const {
+		postSignedRequest,
+		slackApiCalls,
+		planButtonClick,
+		accountId,
+		linkId,
+	} = await startConnectedServer(testContext, "U2", loadPlan);
 	const click = planButtonClick("Review order", "review-trigger");
 	assert.equal((await postSignedRequest(click)).status, 200);
 	await testContext.waitFor(() =>
@@ -1970,7 +2334,10 @@ test("fuelr opens the review while Feedr is responding, then shows the latest dr
 		method: "views.update",
 		args: {
 			view_id: "V1",
-			view: orderReviewView(updatedPlan, "2026-12-21"),
+			view: {
+				...orderReviewView(updatedPlan, "2026-12-21"),
+				private_metadata: linkId,
+			},
 		},
 	});
 });

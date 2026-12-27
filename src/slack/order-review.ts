@@ -19,6 +19,7 @@ import {
 	optionList,
 	planContext,
 } from "./format.ts";
+import { fullMenuButton } from "./lunch-menu.ts";
 
 // Slack stacks these columns on phones. Keep each pair together in one frame.
 function reviewRow(
@@ -159,7 +160,10 @@ export function orderReviewView(
 		close: { type: "plain_text", text: "Close" },
 		blocks:
 			day?.status === "draft"
-				? reviewBlocks(day, plan.account.office)
+				? [
+						...reviewBlocks(day, plan.account.office),
+						fullMenuButton(plan.account.officeId, day.feedrMenuDate),
+					]
 				: [draftUnavailable],
 	};
 }

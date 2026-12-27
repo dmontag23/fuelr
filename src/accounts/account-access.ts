@@ -2,7 +2,9 @@ import { randomUUID } from "node:crypto";
 import { type Kysely, type Selectable, sql, type Updateable } from "kysely";
 import { DatabaseError } from "pg";
 import type { Database } from "#src/database/postgres.ts";
+import { readConnectedMenu } from "#src/feedr/lunch-menu.ts";
 import type { LunchAvailability } from "#src/lunch/availability.ts";
+import type { MenuRequest } from "#src/lunch/menu.ts";
 import type { LunchOrderHistory } from "#src/lunch/orders.ts";
 import type { LunchPlan } from "#src/lunch/plan.ts";
 import {
@@ -29,7 +31,6 @@ export interface FeedrLink {
 export type VerifiedFeedrUser = LunchPlan["account"] & {
 	companyId: string;
 	userId: string;
-	officeId: string;
 	timeZone: string;
 	lunchCalendar: readonly LunchAvailability[] | undefined;
 	lunchOrders: LunchOrderHistory | undefined;
@@ -39,6 +40,11 @@ export interface ConnectedAccount extends VerifiedFeedrAccount {
 	accountId: string;
 	linkId: string;
 }
+
+type ReadConnectedAccount<T> = (
+	account: ConnectedAccount,
+	saveFeedrSession: (session: string) => Promise<void>,
+) => Promise<T | "session-expired">;
 
 export type LoadLunchPlan = (
 	account: ConnectedAccount,
@@ -201,12 +207,12 @@ export function createAccountAccess(
 		}
 	}
 
-	async function loadConnectedPlan(
+	async function loadConnectedLunchData<T>(
 		account: Selectable<Database["account"]>,
 		member: SlackMember,
 		linkId: string,
 		encryptedSession: Buffer,
-		verifiedUser?: VerifiedFeedrUser,
+		readLunchData: ReadConnectedAccount<T>,
 	) {
 		const identities = {
 			feedr_company_id: account.feedr_company_id,
@@ -232,14 +238,14 @@ export function createAccountAccess(
 				throw new Error("The Feedr session changed.");
 			if (replacement) currentSession = replacement;
 		}
-		let plan: LunchPlan | "session-expired" | undefined;
+		let data: T | "session-expired" | undefined;
 		try {
 			const feedrSession = await decryptFeedrSession(
 				feedrSessionKey,
 				identities,
 				encryptedSession,
 			);
-			plan = await loadLunchPlan(
+			data = await readLunchData(
 				{
 					accountId: account.id,
 					linkId,
@@ -248,61 +254,103 @@ export function createAccountAccess(
 					feedrSession,
 				},
 				replaceSession,
-				verifiedUser,
 			);
-			if (plan === "session-expired") await replaceSession(null);
+			if (data === "session-expired") await replaceSession(null);
 		} catch {
 			// The underlying error can include the session or private lunch details.
-			plan = undefined;
+			data = undefined;
 		}
 		const link = await currentLink(member);
 		if (link?.linkId !== linkId) return { status: "stale" } as const;
 		if (link.sessionExpired)
 			return { status: "session-expired", linkId } as const;
-		if (!plan || plan === "session-expired") {
-			console.error("Could not load the connected account’s lunch plan.");
+		if (!data || data === "session-expired") {
+			console.error(
+				"Could not load lunch data from the connected Feedr account.",
+			);
 			return { status: "unavailable", linkId } as const;
 		}
-		return { status: "ready", linkId, plan } as const;
+		return { status: "ready", linkId, data } as const;
 	}
 
-	// Two devices opening Home together must not try to rotate the same refresh token twice.
-	const pendingPlans = new Map<string, ReturnType<typeof loadConnectedPlan>>();
+	// A menu and Home can open together. Re-read the session after the first
+	// request finishes so only one of them tries to renew an expired token.
+	const pendingLunchReads = new Map<string, Promise<unknown>>();
+	type LunchRead<T> = ReturnType<typeof loadConnectedLunchData<T>>;
+	const pendingPlans = new Map<string, LunchRead<LunchPlan>>();
 
-	async function getMemberPlan(
+	async function readMemberLunchData<T>(
+		member: SlackMember,
+		expectedLinkId: string | undefined,
+		readLunchData: ReadConnectedAccount<T>,
+		verifiedUser?: VerifiedFeedrUser,
+		sharedReads?: Map<string, LunchRead<T>>,
+	) {
+		while (true) {
+			const account = await memberAccount(member)
+				.selectAll()
+				.executeTakeFirst();
+			if (!account?.slack_link_id) return { status: "signed-out" } as const;
+			const linkId = account.slack_link_id;
+			if (
+				(expectedLinkId !== undefined && expectedLinkId !== linkId) ||
+				(verifiedUser &&
+					(verifiedUser.userId !== account.feedr_user_id ||
+						verifiedUser.companyId !== account.feedr_company_id))
+			)
+				return { status: "stale" } as const;
+			if (!account.encrypted_feedr_session)
+				return { status: "session-expired", linkId } as const;
+			const sameRead = sharedReads?.get(linkId);
+			if (sameRead) return sameRead;
+			const pendingLunchRead = pendingLunchReads.get(linkId);
+			if (pendingLunchRead) {
+				await pendingLunchRead;
+				expectedLinkId = linkId;
+				continue;
+			}
+			const loadingLunchData = loadConnectedLunchData(
+				account,
+				member,
+				linkId,
+				account.encrypted_feedr_session,
+				readLunchData,
+			);
+			pendingLunchReads.set(linkId, loadingLunchData);
+			sharedReads?.set(linkId, loadingLunchData);
+			try {
+				return await loadingLunchData;
+			} finally {
+				pendingLunchReads.delete(linkId);
+				sharedReads?.delete(linkId);
+			}
+		}
+	}
+
+	function getMemberPlan(
 		member: SlackMember,
 		expectedLinkId?: string,
 		verifiedUser?: VerifiedFeedrUser,
 	) {
-		const account = await memberAccount(member).selectAll().executeTakeFirst();
-		if (!account?.slack_link_id) return { status: "signed-out" } as const;
-		const linkId = account.slack_link_id;
-		if (
-			(expectedLinkId !== undefined && expectedLinkId !== linkId) ||
-			(verifiedUser &&
-				(verifiedUser.userId !== account.feedr_user_id ||
-					verifiedUser.companyId !== account.feedr_company_id))
-		) {
-			return { status: "stale" } as const;
-		}
-		if (!account.encrypted_feedr_session)
-			return { status: "session-expired", linkId } as const;
-		const pendingPlan = pendingPlans.get(linkId);
-		if (pendingPlan) return pendingPlan;
-		const loadingPlan = loadConnectedPlan(
-			account,
+		return readMemberLunchData(
 			member,
-			linkId,
-			account.encrypted_feedr_session,
+			expectedLinkId,
+			(account, saveSession) =>
+				loadLunchPlan(account, saveSession, verifiedUser),
 			verifiedUser,
+			pendingPlans,
 		);
-		pendingPlans.set(linkId, loadingPlan);
-		try {
-			return await loadingPlan;
-		} finally {
-			pendingPlans.delete(linkId);
-		}
 	}
 
-	return { connect, disconnect, currentLink, getMemberPlan };
+	function getMemberMenu(
+		member: SlackMember,
+		expectedLinkId: string,
+		request: MenuRequest,
+	) {
+		return readMemberLunchData(member, expectedLinkId, (account, saveSession) =>
+			readConnectedMenu(account, saveSession, request),
+		);
+	}
+
+	return { connect, disconnect, currentLink, getMemberPlan, getMemberMenu };
 }

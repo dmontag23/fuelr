@@ -28,6 +28,7 @@ interface NutritionTotal {
 export interface DraftLunch {
 	status: "draft";
 	date: Temporal.PlainDate;
+	feedrMenuDate: Temporal.Instant;
 	vendor: string;
 	items: readonly LunchItem[];
 	deliveryStart: Temporal.PlainTime;
@@ -45,6 +46,7 @@ export interface LunchPlan {
 		name: string;
 		company: string;
 		office: string;
+		officeId: string;
 	};
 	days: readonly LunchDay[];
 }

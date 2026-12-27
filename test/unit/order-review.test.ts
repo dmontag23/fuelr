@@ -47,7 +47,16 @@ test("the order review lists the main, base, and extras together and shows what 
 		/place an order|cover the full cost/i,
 	);
 	assert.equal(review.submit, undefined);
-	assert(!review.blocks.some((block) => block.type === "actions"));
+	assert.deepEqual(
+		review.blocks
+			.flatMap((block) =>
+				block.type === "actions" && "elements" in block ? block.elements : [],
+			)
+			.flatMap((element) =>
+				element.type === "button" ? [element.text.text] : [],
+			),
+		["Full menu"],
+	);
 });
 
 test("if Slack cannot display columns, the order review still shows the meal, prices, and totals in the same order", () => {
@@ -107,6 +116,7 @@ test("if the user has no nutrition goals, the order review shows the cost of all
 	const thursday = {
 		status: "draft",
 		date: Temporal.PlainDate.from("2026-12-24"),
+		feedrMenuDate: Temporal.Instant.from("2026-12-24T00:00:00Z"),
 		deliveryStart: Temporal.PlainTime.from("13:00"),
 		deliveryEnd: Temporal.PlainTime.from("13:30"),
 		vendor: "Example Kitchen",

@@ -1,15 +1,18 @@
-import type { ModalView, SectionBlock } from "@slack/types";
+import type { ModalView, RichTextText, SectionBlock } from "@slack/types";
 import type {
 	LunchAvailability,
 	LunchDelivery,
 } from "#src/lunch/availability.ts";
 import type { LunchPlan } from "#src/lunch/plan.ts";
 import {
+	boldText,
 	creditSummary,
 	formatDeliveryDate,
 	formatDeliveryWindow,
 	planContext,
+	richTextBlock,
 } from "./format.ts";
+import { fullMenuButton } from "./lunch-menu.ts";
 import { lunchOrderView, showsOrderStatus } from "./lunch-order.ts";
 
 export const availabilityLabels = {
@@ -58,7 +61,7 @@ function orderingExplanation(delivery: LunchDelivery, weekday: string) {
 	const start = delivery.start.toString({ smallestUnit: "minute" });
 	switch (delivery.status) {
 		case "open":
-			return "Feedr is accepting orders.";
+			return "Open for orders";
 		case "empty-menu":
 			return `The ${start} menu has no items yet.`;
 		case "not-accepting-orders":
@@ -81,20 +84,29 @@ export function availabilitySummary(day: LunchAvailability) {
 		day.deliveries.length === 1 ? day.deliveries[0] : undefined;
 	const status = availabilityLabels[singleDelivery?.status ?? "scheduled"];
 	const times = day.deliveries.map((delivery) => {
-		const deliveryWindow = formatDeliveryWindow(delivery.start, delivery.end);
-		return singleDelivery
-			? deliveryWindow
-			: `${deliveryWindow} · ${availabilityLabels[delivery.status]}`;
+		const window = formatDeliveryWindow(delivery.start, delivery.end);
+		const deadline =
+			delivery.status === "open"
+				? orderDeadline(day.date, delivery)
+				: undefined;
+		if (singleDelivery) return deadline ?? window;
+		return `${window} · ${deadline ?? availabilityLabels[delivery.status]}`;
 	});
-	const deadline =
-		singleDelivery?.status === "open" &&
-		orderDeadline(day.date, singleDelivery);
+	const vendors = [
+		...new Set(day.deliveries.flatMap((delivery) => delivery.vendorNames)),
+	];
+	const vendorSummary =
+		vendors.length > 1
+			? `${vendors[0]} + ${vendors.length - 1} more`
+			: vendors[0];
 	const details = [
 		{
 			type: "section",
 			text: { type: "plain_text", text: times.join("\n") },
 		} satisfies SectionBlock,
-		planContext([deadline, creditSummary(day)].filter(Boolean).join("\n")),
+		planContext(
+			[vendorSummary, creditSummary(day)].filter(Boolean).join(" · "),
+		),
 	];
 	return { status, details };
 }
@@ -104,8 +116,14 @@ export function lunchDetailsView(
 	deliveryDate: string | undefined,
 ): ModalView {
 	const day = plan.days.find((lunch) => lunch.date.toString() === deliveryDate);
-	if (day && showsOrderStatus(day))
-		return lunchOrderView(day, plan.account.office);
+	if (day && showsOrderStatus(day)) {
+		const view = lunchOrderView(day, plan.account.office);
+		if (day.feedrMenuDate)
+			view.blocks.push(
+				fullMenuButton(plan.account.officeId, day.feedrMenuDate),
+			);
+		return view;
+	}
 	const view: ModalView = {
 		type: "modal",
 		title: { type: "plain_text", text: "Lunch details" },
@@ -120,15 +138,9 @@ export function lunchDetailsView(
 		);
 		return view;
 	}
-	view.blocks.push({
-		type: "section",
-		text: {
-			type: "plain_text",
-			text: `${formatDeliveryDate(day.date)} · ${plan.account.office}`,
-		},
-	});
-	if (day.status !== "no-service")
-		view.blocks.push(planContext(creditSummary(day)));
+	const lunchContext = [formatDeliveryDate(day.date), plan.account.office];
+	if (day.status !== "no-service") lunchContext.push(creditSummary(day));
+	view.blocks.push(planContext(lunchContext.join(" · ")));
 	if (day.status !== "scheduled") {
 		view.blocks.push({
 			type: "section",
@@ -139,17 +151,28 @@ export function lunchDetailsView(
 	const weekday = day.date.toLocaleString("en-GB", { weekday: "long" });
 	for (const delivery of day.deliveries) {
 		const deliveryWindow = formatDeliveryWindow(delivery.start, delivery.end);
-		view.blocks.push({
-			type: "section",
-			text: {
-				type: "mrkdwn",
-				text: `*${deliveryWindow}*\n${orderingExplanation(delivery, weekday)}`,
-			},
-		});
 		const deadline = orderDeadline(day.date, delivery);
-		if (deadline) view.blocks.push(planContext(deadline));
+		const deliveryDetails: RichTextText[] = [];
+		if (delivery.vendorNames.length)
+			deliveryDetails.push(boldText(`${delivery.vendorNames.join(" · ")}\n`));
+		if (delivery.status === "open") {
+			deliveryDetails.push(
+				boldText(deadline ?? orderingExplanation(delivery, weekday)),
+				{ type: "text", text: ` · Delivery ${deliveryWindow}` },
+			);
+		} else {
+			deliveryDetails.push({
+				type: "text",
+				text: `Delivery ${deliveryWindow}\n${orderingExplanation(delivery, weekday)}`,
+			});
+		}
+		view.blocks.push(richTextBlock(deliveryDetails));
+		if (deadline && delivery.status !== "open")
+			view.blocks.push(planContext(deadline));
 	}
 	if (day.deliveries.every((delivery) => delivery.status === "ended"))
 		view.blocks.push(planContext("You have no order on Feedr."));
+	if (day.deliveries.some((delivery) => delivery.status !== "empty-menu"))
+		view.blocks.push(fullMenuButton(plan.account.officeId, day.feedrMenuDate));
 	return view;
 }

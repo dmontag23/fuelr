@@ -21,6 +21,7 @@ export function createSampleLunchPlan(feedrUserId?: string): LunchPlan {
 		name: user.fullName,
 		company: user.account.name,
 		office: user.accountLocation.label,
+		officeId: user.accountLocation.id,
 	};
 	if (user === samFeedrUser) {
 		return {
@@ -28,6 +29,7 @@ export function createSampleLunchPlan(feedrUserId?: string): LunchPlan {
 			days: [
 				{
 					date: Temporal.PlainDate.from("2026-12-21"),
+					feedrMenuDate: Temporal.Instant.from("2026-12-21T00:00:00Z"),
 					status: "draft",
 					vendor: "Park Deli",
 					deliveryStart: Temporal.PlainTime.from("12:30"),
@@ -50,6 +52,7 @@ export function createSampleLunchPlan(feedrUserId?: string): LunchPlan {
 		days: [
 			{
 				date: Temporal.PlainDate.from("2026-12-21"),
+				feedrMenuDate: Temporal.Instant.from("2026-12-21T00:00:00Z"),
 				status: "draft",
 				vendor: "Example Kitchen",
 				deliveryStart: Temporal.PlainTime.from("12:30"),
@@ -76,6 +79,7 @@ export function createSampleLunchPlan(feedrUserId?: string): LunchPlan {
 			},
 			{
 				date: Temporal.PlainDate.from("2026-12-22"),
+				feedrMenuDate: Temporal.Instant.from("2026-12-22T00:00:00Z"),
 				status: "ordered",
 				items: [orderedSalad],
 				creditPence: 700,

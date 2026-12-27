@@ -5,6 +5,21 @@ import {
 	orderingStatus,
 } from "#src/lunch/availability.ts";
 
+export const officeTimeZone = z
+	.string()
+	.trim()
+	.min(1)
+	.refine((timeZone) => {
+		// An offset such as +01:00 can’t tell us when the office changes its clocks.
+		if (/^[+-]/.test(timeZone)) return false;
+		try {
+			new Intl.DateTimeFormat("en", { timeZone });
+			return true;
+		} catch {
+			return false;
+		}
+	});
+
 export const feedrDateTime = z.string().transform((timestamp, context) => {
 	try {
 		return Temporal.Instant.from(timestamp);
@@ -14,7 +29,12 @@ export const feedrDateTime = z.string().transform((timestamp, context) => {
 	}
 });
 const vendorMenu = z.object({
-	vendor: z.object({ id: z.string().trim().min(1) }).nullish(),
+	vendor: z
+		.object({
+			id: z.string().trim().min(1),
+			companyName: z.string().trim().nullish().catch(undefined),
+		})
+		.nullish(),
 	menuItems: z.object({
 		pageInfo: z.object({ count: z.int().nonnegative() }),
 		items: z
@@ -69,10 +89,11 @@ export function readLunchCalendar(
 ) {
 	const today = now.toZonedDateTimeISO(timeZone).toPlainDate();
 
-	function lunchOnDate(
-		date: Temporal.PlainDate,
-		lunch: z.output<typeof lunchService> | null | undefined,
-	): LunchAvailability {
+	function lunchOnDate({
+		date: feedrMenuDate,
+		lunch,
+	}: z.output<typeof feedrLunchCalendar>[number]): LunchAvailability {
+		const date = feedrMenuDate.toZonedDateTimeISO(timeZone).toPlainDate();
 		if (lunch === null) return { date, status: "no-service" };
 		if (!lunch) return { date, status: "unknown" };
 		const day = { date, creditPence: poundsToPence(lunch.availableSubsidy) };
@@ -94,6 +115,12 @@ export function readLunchCalendar(
 				start: start.toPlainTime(),
 				end: end?.toPlainTime(),
 				deadline,
+				vendorNames: (slot.vendorMenus ?? []).flatMap(
+					({ vendor, menuItems }) =>
+						vendor?.companyName && menuItems.pageInfo.count > 0
+							? [vendor.companyName]
+							: [],
+				),
 				status: orderingStatus(now, {
 					deadline,
 					ordersAreOpen: slot.ordersAreOpen ?? undefined,
@@ -104,14 +131,11 @@ export function readLunchCalendar(
 			});
 		}
 		if (!deliveries.length) return { ...day, status: "waiting-for-time" };
-		return { ...day, status: "scheduled", deliveries };
+		return { ...day, status: "scheduled", deliveries, feedrMenuDate };
 	}
 
-	const days: LunchAvailability[] = [];
-	for (const entry of calendar) {
-		const date = entry.date.toZonedDateTimeISO(timeZone).toPlainDate();
-		if (Temporal.PlainDate.compare(date, today) >= 0)
-			days.push(lunchOnDate(date, entry.lunch));
-	}
-	return days.sort((a, b) => Temporal.PlainDate.compare(a.date, b.date));
+	return calendar
+		.map(lunchOnDate)
+		.filter((day) => Temporal.PlainDate.compare(day.date, today) >= 0)
+		.sort((a, b) => Temporal.PlainDate.compare(a.date, b.date));
 }

@@ -36,6 +36,7 @@ interface OrderCheck {
 
 export type LunchOrderDay = {
 	date: Temporal.PlainDate;
+	feedrMenuDate?: Temporal.Instant;
 	creditPence?: number;
 } & (
 	| (AcceptedOrder & {
@@ -73,6 +74,10 @@ export function reconcileLunchOrders(
 		const day = {
 			date: Temporal.PlainDate.from(date),
 			creditPence: availability?.creditPence,
+			feedrMenuDate:
+				availability?.status === "scheduled"
+					? availability.feedrMenuDate
+					: undefined,
 		};
 		const lastCheck = previousChecks.get(date);
 		const items = history?.itemsByDate.get(date);

@@ -403,17 +403,19 @@ test("if a Slack member tries to switch to two different Feedr accounts at once,
 	assert.equal((await accounts.getMemberPlan(member)).status, "ready");
 });
 
-test("if the user opens Home on two devices at the same time, fuelr renews their Feedr session only once", async (testContext) => {
+test("if the user opens Home on two devices at the same time, fuelr renews their session and reads their lunch plan only once", async (testContext) => {
 	await using database = await openDatabase(
 		await createTestDatabase(testContext),
 	);
 	await database.connection().execute(async (connection) => {
 		const sessionRenewal = Promise.withResolvers<string>();
 		let renewals = 0;
+		let planReads = 0;
 		const accounts = createAccountAccess(
 			connection,
 			await newFeedrSessionKey(),
 			async (account, saveFeedrSession) => {
+				planReads++;
 				if (account.feedrSession === verifiedFeedrAccount.feedrSession) {
 					renewals++;
 					await saveFeedrSession(await sessionRenewal.promise);
@@ -430,6 +432,7 @@ test("if the user opens Home on two devices at the same time, fuelr renews their
 		sessionRenewal.resolve("renewed-session");
 		assert.equal((await laptop).status, "ready");
 		assert.equal((await phone).status, "ready");
+		assert.equal(planReads, 1);
 		assert.equal((await accounts.getMemberPlan(member)).status, "ready");
 		assert.equal(renewals, 1);
 	});

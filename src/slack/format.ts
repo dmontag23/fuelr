@@ -1,4 +1,4 @@
-import type { ContextBlock } from "@slack/types";
+import type { ContextBlock, RichTextBlock, RichTextText } from "@slack/types";
 
 export const optionList = new Intl.ListFormat("en");
 
@@ -13,6 +13,17 @@ export function formatItemDescription(
 
 export function planContext(text: string): ContextBlock {
 	return { type: "context", elements: [{ type: "plain_text", text }] };
+}
+
+export function boldText(text: string): RichTextText {
+	return { type: "text", text, style: { bold: true } };
+}
+
+export function richTextBlock(elements: RichTextText[]): RichTextBlock {
+	return {
+		type: "rich_text",
+		elements: [{ type: "rich_text_section", elements }],
+	};
 }
 
 const pounds = new Intl.NumberFormat("en-GB", {

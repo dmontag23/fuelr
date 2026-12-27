@@ -9,13 +9,18 @@ export type LunchAvailability = {
 				| "waiting-for-time"
 				| "unknown";
 	  }
-	| { status: "scheduled"; deliveries: readonly LunchDelivery[] }
+	| {
+			status: "scheduled";
+			deliveries: readonly LunchDelivery[];
+			feedrMenuDate: Temporal.Instant;
+	  }
 );
 
 export interface LunchDelivery {
 	start: Temporal.PlainTime;
 	end?: Temporal.PlainTime;
 	deadline?: Temporal.ZonedDateTime;
+	vendorNames: readonly string[];
 	status: "open" | "empty-menu" | "not-accepting-orders" | "ended" | "unknown";
 }
 

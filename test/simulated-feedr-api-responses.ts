@@ -17,7 +17,12 @@ export const wednesdayDelivery = {
 	endTime: "2026-12-23T13:00:00.000Z",
 	ordersCloseTime: "2026-12-23T10:00:00.000Z",
 	ordersAreOpen: true,
-	vendorMenus: [{ menuItems: { pageInfo: { count: 2 } } }],
+	vendorMenus: [
+		{
+			vendor: { id: "kitchen", companyName: "Example Kitchen" },
+			menuItems: { pageInfo: { count: 2 } },
+		},
+	],
 } satisfies FeedrTimeSlot;
 
 export const wednesdayMenu = {
