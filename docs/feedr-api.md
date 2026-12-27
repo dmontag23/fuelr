@@ -284,6 +284,14 @@ On the recorded account the cut-off was 10:00 on the delivery day, ordering open
 
 ## Confirmed by live checks
 
+### Lunch availability in one request
+
+On 27 December 2026, one read of `me.upcomingCcMenus` returned the same eight dates and publication flags as a separate calendar read. For all six published dates, `lunch.availableSubsidy` and each delivery’s `startTime`, `endTime`, `ordersAreOpen`, and `ordersCloseTime` matched the separate `ccMenu` reads. The two unpublished dates had empty `timeslots` lists. Check `menuIsPublished` before interpreting an empty list.
+
+For each vendor, `menuItems(limit: 1, filters: $filters) { pageInfo { count } }` correctly indicated whether the full list contained any mains, sides, or drinks. The check covered one vendor and one delivery per published date. It did not verify item order or multiple deliveries.
+
+### Earlier checks
+
 Step 1, on 12 December 2026: the maintainer ran `fuelr login` on his Mac and reported that it works. `login` prints its success line only after all three of its requests succeed, so the check confirms these points:
 
 - Feedr, and Cloudflare in front of it, accepted requests from a client that is not a browser. fuelr sent the User-Agent `fuelr/0.1.0`.

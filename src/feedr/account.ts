@@ -9,6 +9,7 @@ import {
 	refreshFeedrSession,
 	signInWithPassword,
 } from "./authentication.ts";
+import { feedrLunchCalendar, readLunchCalendar } from "./lunch-calendar.ts";
 
 const requiredText = z.string().trim().min(1);
 const officeTimeZone = requiredText.refine((timeZone) => {
@@ -31,9 +32,10 @@ const feedrUser = z.object({
 		label: requiredText,
 		timezone: officeTimeZone,
 	}),
+	upcomingCcMenus: feedrLunchCalendar.optional().catch(undefined),
 });
 
-export type FeedrAccountData = z.infer<typeof feedrUser>;
+export type FeedrAccountData = z.input<typeof feedrUser>;
 
 const accountResponse = z.object({
 	data: z.object({ me: feedrUser.nullish() }).nullish(),
@@ -41,6 +43,7 @@ const accountResponse = z.object({
 		.array(
 			z.object({
 				extensions: z.object({ code: z.string().optional() }).optional(),
+				path: z.array(z.union([z.string(), z.int()])).optional(),
 			}),
 		)
 		.optional(),
@@ -54,11 +57,31 @@ async function readFeedrAccount(session: FeedrSession) {
 			Cookie: `cognitoIdTokenProd=${session.idToken}; cognitoAccessTokenProd=${session.accessToken}`,
 		},
 		body: JSON.stringify({
-			operationName: "FuelrAccount",
-			query: `query FuelrAccount {
-				me { id fullName account { id name } accountLocation { id label timezone } }
+			operationName: "FuelrLunchPlan",
+			query: `query FuelrLunchPlan($filters: CCMenuItemFilters!) {
+				me {
+					id fullName account { id name } accountLocation { id label timezone }
+					upcomingCcMenus {
+						date
+						lunch {
+							menuIsPublished availableSubsidy
+							timeslots {
+								startTime endTime ordersAreOpen ordersCloseTime
+								vendorMenus(input: {}) {
+									menuItems(limit: 1, filters: $filters) { pageInfo { count } }
+								}
+							}
+						}
+					}
+				}
 			}`,
-			variables: {},
+			variables: {
+				filters: {
+					menuItemType: ["main", "side", "drink"],
+					dietaries: [],
+					allergens: [],
+				},
+			},
 		}),
 		redirect: "error",
 		signal: AbortSignal.timeout(10_000),
@@ -68,9 +91,18 @@ async function readFeedrAccount(session: FeedrSession) {
 	const { data, errors } = accountResponse.parse(await response.json());
 	if (errors?.some((error) => error.extensions?.code === "UNAUTHENTICATED"))
 		return "unauthenticated";
-	if (errors?.length || !data?.me)
-		throw new Error("Feedr did not confirm the account.");
+	if (!data?.me) throw new Error("Feedr did not confirm the account.");
 	const user = data.me;
+	// A calendar error must not prevent sign-in or turn a failed read into “no service”.
+	let calendar = user.upcomingCcMenus;
+	for (const { path } of errors ?? []) {
+		if (path?.[0] !== "me" || path[1] !== "upcomingCcMenus")
+			throw new Error("Feedr did not confirm the account.");
+		const day = typeof path[2] === "number" ? calendar?.[path[2]] : undefined;
+		if (!day) calendar = undefined;
+		else if (day.lunch === null) day.lunch = undefined;
+	}
+	const timeZone = user.accountLocation.timezone;
 	return {
 		userId: user.id,
 		name: user.fullName,
@@ -78,7 +110,14 @@ async function readFeedrAccount(session: FeedrSession) {
 		company: user.account.name,
 		officeId: user.accountLocation.id,
 		office: user.accountLocation.label,
-		timeZone: user.accountLocation.timezone,
+		timeZone,
+		lunchCalendar:
+			calendar &&
+			readLunchCalendar(
+				calendar,
+				timeZone,
+				Temporal.Instant.fromEpochMilliseconds(Date.now()),
+			),
 	} satisfies VerifiedFeedrUser;
 }
 
@@ -129,6 +168,7 @@ export const loadFeedrLunchPlan: LoadLunchPlan = async (
 		user.companyId !== account.companyId
 	)
 		return "session-expired";
-	const { name, company, office } = user;
-	return { account: { name, company, office }, days: [] };
+	const { name, company, office, lunchCalendar } = user;
+	if (!lunchCalendar) throw new Error("Feedr did not return a lunch calendar.");
+	return { account: { name, company, office }, days: lunchCalendar };
 };

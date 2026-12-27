@@ -37,3 +37,13 @@ export function formatDeliveryDate(date: Temporal.PlainDate) {
 		month: "short",
 	});
 }
+
+export function formatDeliveryWindow(
+	start: Temporal.PlainTime,
+	end?: Temporal.PlainTime,
+) {
+	const startTime = start.toString({ smallestUnit: "minute" });
+	return end
+		? `${startTime}–${end.toString({ smallestUnit: "minute" })}`
+		: startTime;
+}

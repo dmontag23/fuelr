@@ -2,7 +2,8 @@ import { randomUUID } from "node:crypto";
 import { type Kysely, type Selectable, sql, type Updateable } from "kysely";
 import { DatabaseError } from "pg";
 import type { Database } from "#src/database/postgres.ts";
-import type { LunchPlan } from "#src/lunch-plan.ts";
+import type { LunchAvailability } from "#src/lunch/availability.ts";
+import type { LunchPlan } from "#src/lunch/plan.ts";
 import {
 	decryptFeedrSession,
 	encryptFeedrSession,
@@ -29,6 +30,7 @@ export type VerifiedFeedrUser = LunchPlan["account"] & {
 	userId: string;
 	officeId: string;
 	timeZone: string;
+	lunchCalendar: readonly LunchAvailability[] | undefined;
 };
 
 export interface ConnectedAccount extends VerifiedFeedrAccount {

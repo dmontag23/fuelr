@@ -2,6 +2,27 @@ import assert from "node:assert/strict";
 import type { TestContext } from "node:test";
 import type { FeedrAccountData } from "#src/feedr/account.ts";
 import type { CognitoTokens } from "#src/feedr/authentication.ts";
+import type {
+	FeedrLunchCalendar,
+	FeedrTimeSlot,
+} from "#src/feedr/lunch-calendar.ts";
+
+export const wednesdayDelivery = {
+	startTime: "2026-12-23T12:30:00.000Z",
+	endTime: "2026-12-23T13:00:00.000Z",
+	ordersCloseTime: "2026-12-23T10:00:00.000Z",
+	ordersAreOpen: true,
+	vendorMenus: [{ menuItems: { pageInfo: { count: 2 } } }],
+} satisfies FeedrTimeSlot;
+
+export const wednesdayMenu = {
+	date: "2026-12-23T00:00:00.000Z",
+	lunch: {
+		menuIsPublished: true,
+		availableSubsidy: 18,
+		timeslots: [wednesdayDelivery],
+	},
+} satisfies FeedrLunchCalendar[number];
 
 export const alexFeedrUser = {
 	id: "91",
@@ -12,6 +33,7 @@ export const alexFeedrUser = {
 		label: "London office",
 		timezone: "Europe/London",
 	},
+	upcomingCcMenus: [],
 } satisfies FeedrAccountData;
 
 export const samFeedrUser = {

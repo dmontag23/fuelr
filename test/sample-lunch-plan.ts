@@ -1,4 +1,4 @@
-import type { LunchPlan } from "#src/lunch-plan.ts";
+import type { LunchPlan } from "#src/lunch/plan.ts";
 import {
 	alexFeedrUser,
 	samFeedrUser,

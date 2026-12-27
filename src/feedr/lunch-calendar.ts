@@ -1,0 +1,104 @@
+import { z } from "zod";
+import {
+	type LunchAvailability,
+	type LunchDelivery,
+	orderingStatus,
+} from "#src/lunch/availability.ts";
+
+const feedrDateTime = z.string().transform((timestamp, context) => {
+	try {
+		return Temporal.Instant.from(timestamp);
+	} catch {
+		context.addIssue({ code: "custom", message: "Invalid Feedr timestamp." });
+		return z.NEVER;
+	}
+});
+const vendorMenu = z.object({
+	menuItems: z.object({
+		pageInfo: z.object({ count: z.int().nonnegative() }),
+	}),
+});
+const timeSlot = z.object({
+	startTime: feedrDateTime.nullable(),
+	endTime: feedrDateTime.nullish(),
+	ordersAreOpen: z.boolean().nullish(),
+	ordersCloseTime: feedrDateTime.nullish(),
+	vendorMenus: z.array(vendorMenu).nullish().catch(undefined),
+});
+const lunchService = z.object({
+	menuIsPublished: z.boolean(),
+	availableSubsidy: z.number().nonnegative().nullish().catch(undefined),
+	timeslots: z.array(timeSlot).nullish().catch(undefined),
+});
+
+export const feedrLunchCalendar = z.array(
+	z.object({
+		date: feedrDateTime,
+		// An explicit null means no service. An unreadable lunch is still unknown.
+		lunch: lunchService.nullish().catch(undefined),
+	}),
+);
+
+export type FeedrTimeSlot = z.input<typeof timeSlot>;
+export type FeedrLunchCalendar = z.input<typeof feedrLunchCalendar>;
+
+// Feedr quotes remaining employer credit in pounds and item prices in pence.
+function creditInPence(pounds: number | null | undefined) {
+	if (pounds == null) return;
+	const pence = Math.round(pounds * 100);
+	if (Number.isSafeInteger(pence) && pence / 100 === pounds) return pence;
+}
+
+export function readLunchCalendar(
+	calendar: z.output<typeof feedrLunchCalendar>,
+	timeZone: string,
+	now: Temporal.Instant,
+) {
+	const today = now.toZonedDateTimeISO(timeZone).toPlainDate();
+
+	function lunchOnDate(
+		date: Temporal.PlainDate,
+		lunch: z.output<typeof lunchService> | null | undefined,
+	): LunchAvailability {
+		if (lunch === null) return { date, status: "no-service" };
+		if (!lunch) return { date, status: "unknown" };
+		const day = { date, creditPence: creditInPence(lunch.availableSubsidy) };
+		if (!lunch.menuIsPublished) return { ...day, status: "waiting-for-menu" };
+		if (!lunch.timeslots) return { ...day, status: "unknown" };
+
+		const deliveries: LunchDelivery[] = [];
+		for (const slot of lunch.timeslots) {
+			if (!slot.startTime) continue;
+			const start = slot.startTime.toZonedDateTimeISO(timeZone);
+			const end = slot.endTime?.toZonedDateTimeISO(timeZone);
+			if (
+				!start.toPlainDate().equals(date) ||
+				(end && Temporal.ZonedDateTime.compare(end, start) <= 0)
+			)
+				return { ...day, status: "unknown" };
+			const deadline = slot.ordersCloseTime?.toZonedDateTimeISO(timeZone);
+			deliveries.push({
+				start: start.toPlainTime(),
+				end: end?.toPlainTime(),
+				deadline,
+				status: orderingStatus(now, {
+					deadline,
+					ordersAreOpen: slot.ordersAreOpen ?? undefined,
+					hasMenuItems: slot.vendorMenus?.some(
+						(vendor) => vendor.menuItems.pageInfo.count > 0,
+					),
+				}),
+			});
+		}
+		if (!deliveries.length) return { ...day, status: "waiting-for-time" };
+		return { ...day, status: "scheduled", deliveries };
+	}
+
+	const days: LunchAvailability[] = [];
+	for (const entry of calendar) {
+		const date = entry.date.toZonedDateTimeISO(timeZone).toPlainDate();
+		if (Temporal.PlainDate.compare(date, today) >= 0)
+			days.push(lunchOnDate(date, entry.lunch));
+	}
+	return days.sort((a, b) => Temporal.PlainDate.compare(a.date, b.date));
+}

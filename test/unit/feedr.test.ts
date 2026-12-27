@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { ConnectedAccount } from "#src/accounts/account-access.ts";
-import { loadFeedrLunchPlan, signInToFeedr } from "#src/feedr/account.ts";
+import {
+	type FeedrAccountData,
+	loadFeedrLunchPlan,
+	signInToFeedr,
+} from "#src/feedr/account.ts";
 import type { FeedrSession } from "#src/feedr/authentication.ts";
 import {
 	alexFeedrUser,
@@ -10,9 +14,10 @@ import {
 	feedrAccountResponse,
 	feedrCredentials,
 	simulateFeedrApiResponses,
+	wednesdayMenu,
 } from "../simulated-feedr-api-responses.ts";
 
-test("fuelr sends the password only to Cognito, then checks the user, company, and office in one Feedr request", async (testContext) => {
+test("fuelr sends the password only to Cognito, then checks the user, office, and lunch calendar in one Feedr request", async (testContext) => {
 	const requests = simulateFeedrApiResponses(
 		testContext,
 		cognitoTokenResponse(),
@@ -55,12 +60,36 @@ test("fuelr sends the password only to Cognito, then checks the user, company, a
 	assert(!requestBody.includes(feedrCredentials.password));
 	assert(!requestBody.includes(feedrCredentials.email));
 	assert(!requestBody.includes(cognitoTokens.RefreshToken));
-	const { query } = JSON.parse(requestBody);
+	const { query, variables } = JSON.parse(requestBody);
 	assert(typeof query === "string");
 	assert.match(
 		query.replace(/\s+/g, " "),
-		/me\s*{ id fullName account { id name } accountLocation { id label timezone } }/,
+		/me\s*{ id fullName account { id name } accountLocation { id label timezone }/,
 	);
+	const calendarFields = new Set(query.match(/\w+/g));
+	for (const field of [
+		"upcomingCcMenus",
+		"date",
+		"lunch",
+		"menuIsPublished",
+		"availableSubsidy",
+		"timeslots",
+		"startTime",
+		"endTime",
+		"ordersAreOpen",
+		"ordersCloseTime",
+		"vendorMenus",
+		"menuItems",
+		"pageInfo",
+		"count",
+	]) {
+		assert(calendarFields.has(field), `Feedr needs to return ${field}`);
+	}
+	assert.deepEqual(variables.filters, {
+		menuItemType: ["main", "side", "drink"],
+		dietaries: [],
+		allergens: [],
+	});
 	assert(typeof account === "object");
 	assert.deepEqual(account.verifiedUser, {
 		userId: "91",
@@ -70,6 +99,7 @@ test("fuelr sends the password only to Cognito, then checks the user, company, a
 		officeId: "44",
 		office: "London office",
 		timeZone: "Europe/London",
+		lunchCalendar: [],
 	});
 	assert(!account.feedrSession.includes(feedrCredentials.password));
 	assert(!account.feedrSession.includes(feedrCredentials.email));
@@ -155,6 +185,47 @@ function connectedAccount(expiresAt: number): ConnectedAccount {
 		} satisfies FeedrSession),
 	};
 }
+
+test("when Feedr can’t confirm Monday’s lunch or Wednesday’s credit, fuelr still shows Wednesday’s delivery", async (testContext) => {
+	testContext.mock.timers.enable({
+		apis: ["Date"],
+		now: new Date("2026-12-21T08:00:00Z"),
+	});
+	const me = {
+		...alexFeedrUser,
+		upcomingCcMenus: [
+			{ date: "2026-12-21T00:00:00Z", lunch: null },
+			{ date: "2026-12-22T00:00:00Z", lunch: null },
+			{
+				...wednesdayMenu,
+				lunch: { ...wednesdayMenu.lunch, availableSubsidy: null },
+			},
+		],
+	} satisfies FeedrAccountData;
+	simulateFeedrApiResponses(
+		testContext,
+		Response.json({
+			data: { me },
+			errors: [
+				{ path: ["me", "upcomingCcMenus", 0, "lunch"] },
+				{ path: ["me", "upcomingCcMenus", 2, "lunch", "availableSubsidy"] },
+			],
+		}),
+	);
+	const plan = await loadFeedrLunchPlan(
+		connectedAccount(Date.now() + 60_000),
+		async () => {},
+	);
+	assert(typeof plan === "object");
+	assert.deepEqual(
+		plan.days.map((day) => day.status),
+		["unknown", "no-service", "scheduled"],
+	);
+	const wednesday = plan.days[2];
+	assert(wednesday?.status === "scheduled");
+	assert.equal(wednesday.creditPence, undefined);
+	assert.equal(wednesday.deliveries[0]?.status, "open");
+});
 
 test("when fuelr renews an expired access token, it keeps the existing refresh token if Cognito sends no replacement", async (testContext) => {
 	const requests = simulateFeedrApiResponses(

@@ -1,3 +1,5 @@
+import type { LunchAvailability } from "./availability.ts";
+
 interface PricedItem {
 	name: string;
 	optionGroup?: string;
@@ -39,9 +41,7 @@ export interface DraftLunch extends Lunch {
 }
 
 export type LunchDay =
-	| DraftLunch
-	| (Lunch & { status: "ordered" })
-	| { date: Temporal.PlainDate; status: "waiting-for-menu" };
+	DraftLunch | (Lunch & { status: "ordered" }) | LunchAvailability;
 
 export interface LunchPlan {
 	account: {

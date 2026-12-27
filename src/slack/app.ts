@@ -6,6 +6,7 @@ import {
 	type Receiver,
 	webApi,
 } from "@slack/bolt";
+import type { ModalView } from "@slack/types";
 import type {
 	AccountAccess,
 	FeedrLink,
@@ -16,15 +17,18 @@ import type {
 	SignInUpdate,
 	SlackHomeTarget,
 } from "#src/accounts/sign-in.ts";
+import { planContext } from "./format.ts";
 import {
 	homeHelp,
 	homeHelpAction,
 	homeView,
+	lunchDetailsAction,
 	planUnavailableView,
 	refreshPlanAction,
 	reviewOrderAction,
 	settingsAction,
 } from "./home.ts";
+import { lunchDetailsView } from "./lunch-availability.ts";
 import { orderReviewView } from "./order-review.ts";
 import {
 	disconnectFeedrAction,
@@ -43,6 +47,15 @@ interface SlackOptions {
 	accounts: Pick<AccountAccess, "getMemberPlan" | "currentLink" | "disconnect">;
 	signIns: SignIns;
 	publicOrigin: string;
+}
+
+function lunchDialogMessage(text: string): ModalView {
+	return {
+		type: "modal",
+		title: { type: "plain_text", text: "Lunch plan" },
+		close: { type: "plain_text", text: "Close" },
+		blocks: [planContext(text)],
+	};
 }
 
 export async function createSlackApp({
@@ -294,21 +307,47 @@ export async function createSlackApp({
 		);
 	});
 
-	app.action<BlockButtonAction>(
-		reviewOrderAction,
-		async ({ ack, action, body, client }) => {
-			await ack();
-			const result = await loadCurrentPlan(
-				homeTarget(body.user.id, body.api_app_id),
-				buttonLinkId(body),
-			);
-			if (!result) return;
-			await client.views.open({
-				trigger_id: body.trigger_id,
-				view: orderReviewView(result.plan, action.value),
-			});
-		},
-	);
+	for (const [actionId, renderLunch] of [
+		[reviewOrderAction, orderReviewView],
+		[lunchDetailsAction, lunchDetailsView],
+	] as const) {
+		app.action<BlockButtonAction>(
+			actionId,
+			async ({ ack, action, body, client }) => {
+				await ack();
+				const connection = await getConnectionForButton(body);
+				if (!connection) return;
+				// Slack gives the app three seconds to open the dialog. Feedr can take longer.
+				const { view } = await client.views.open({
+					trigger_id: body.trigger_id,
+					view: lunchDialogMessage("Checking Feedr…"),
+				});
+				if (!view?.id) throw new Error("Slack didn’t return a dialog ID.");
+				const result = await loadCurrentPlan(
+					connection.target,
+					connection.feedrLink.linkId,
+				);
+				try {
+					await client.views.update({
+						view_id: view.id,
+						view: result
+							? renderLunch(result.plan, action.value)
+							: lunchDialogMessage(
+									"Couldn’t check this lunch. Close this dialog and return to Home.",
+								),
+					});
+				} catch (error) {
+					// The user can close the dialog while Feedr is responding.
+					if (
+						error instanceof webApi.WebAPIPlatformError &&
+						error.data.error === "not_found"
+					)
+						return;
+					throw error;
+				}
+			},
+		);
+	}
 
 	app.action<BlockButtonAction>(
 		homeHelpAction,

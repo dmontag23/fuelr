@@ -9,7 +9,7 @@ import type {
 	ModalView,
 	SectionBlock,
 } from "@slack/types";
-import { type LunchDay, type LunchPlan, priceLunch } from "#src/lunch-plan.ts";
+import { type LunchDay, type LunchPlan, priceLunch } from "#src/lunch/plan.ts";
 import {
 	formatDeliveryDate,
 	formatItemDescription,
@@ -17,10 +17,15 @@ import {
 	formatSlackTime,
 	planContext,
 } from "./format.ts";
+import {
+	availabilityLabels,
+	availabilitySummary,
+} from "./lunch-availability.ts";
 
 export const homeHelpAction = "home_help";
 export const refreshPlanAction = "refresh_plan";
 export const reviewOrderAction = "review_order";
+export const lunchDetailsAction = "lunch_details";
 export const settingsAction = "settings";
 
 const settingsButton = {
@@ -56,7 +61,7 @@ export const planUnavailableView = {
 const statusLabels = {
 	draft: "📝 Draft order",
 	ordered: "✅ Ordered on Feedr",
-	"waiting-for-menu": "⏳ Waiting for menu",
+	...availabilityLabels,
 } satisfies Record<LunchDay["status"], string>;
 
 export const homeHelp = {
@@ -68,7 +73,7 @@ export const homeHelp = {
 			type: "section",
 			text: {
 				type: "plain_text",
-				text: "fuelr helps you plan lunches on Feedr. Each date shows when lunch will arrive at your office.",
+				text: "fuelr helps you plan office lunches on Feedr. Delivery times and ordering deadlines use your office’s time zone.",
 			},
 		},
 		{
@@ -78,7 +83,15 @@ export const homeHelp = {
 				text: [
 					`*${statusLabels.draft}*\nThis is a suggestion. You haven’t ordered it yet.`,
 					`*${statusLabels.ordered}*\nFeedr has confirmed your order for this date.`,
-					`*${statusLabels["waiting-for-menu"]}*\nFeedr hasn’t shared the menu for this date yet.`,
+					`*${statusLabels.open}*\nFeedr is taking orders for this delivery.`,
+					`*${statusLabels.scheduled}*\nChoose View details to check each delivery’s deadline.`,
+					`*${statusLabels["no-service"]}*\nYour office has no lunch delivery that day.`,
+					`*${statusLabels["waiting-for-menu"]}*\nFeedr hasn’t published the menu yet.`,
+					`*${statusLabels["waiting-for-time"]}*\nThe menu is published, but there’s no delivery time yet.`,
+					`*${statusLabels["empty-menu"]}*\nFeedr lists a delivery without any dishes.`,
+					`*${statusLabels["not-accepting-orders"]}*\nFeedr isn’t taking orders for this delivery right now.`,
+					`*${statusLabels.ended}*\nThe ordering deadline has passed.`,
+					`*${statusLabels.unknown}*\nChoose Refresh to check Feedr again.`,
 				].join("\n\n"),
 			},
 		},
@@ -95,37 +108,24 @@ function planHeading(days: readonly LunchDay[]) {
 	return "🍱 Lunch plan";
 }
 
-function lunchDetails(day: LunchDay): (SectionBlock | ContextBlock)[] {
-	if (day.status === "waiting-for-menu") {
-		return [
-			{
-				type: "context",
-				elements: [
-					{ type: "plain_text", text: "Feedr hasn’t posted the menu yet." },
-				],
-			},
-		];
-	}
+function lunchSummary(day: LunchDay) {
+	if (day.status !== "draft" && day.status !== "ordered")
+		return availabilitySummary(day);
 	const items = day.items.map(({ name, quantity, options }) => {
 		const item = quantity === 1 ? name : `${quantity} × ${name}`;
 		return formatItemDescription(item, options);
 	});
 	const { totalPence } = priceLunch(day.items);
-	return [
-		{
-			type: "section",
-			text: { type: "plain_text", text: items.join("\n") },
-		},
-		{
-			type: "context",
-			elements: [
-				{
-					type: "plain_text",
-					text: `${day.vendor} · ${formatPrice(totalPence)}`,
-				},
-			],
-		},
-	];
+	return {
+		status: statusLabels[day.status],
+		details: [
+			{
+				type: "section",
+				text: { type: "plain_text", text: items.join("\n") },
+			} satisfies SectionBlock,
+			planContext(`${day.vendor} · ${formatPrice(totalPence)}`),
+		],
+	};
 }
 
 function lunchRow(days: readonly LunchDay[]): LayoutBlock {
@@ -133,8 +133,7 @@ function lunchRow(days: readonly LunchDay[]): LayoutBlock {
 	const fallback: (SectionBlock | ContextBlock)[] = [];
 	for (const day of days) {
 		const date = formatDeliveryDate(day.date);
-		const status = statusLabels[day.status];
-		const details = lunchDetails(day);
+		const { status, details } = lunchSummary(day);
 		const card: ContainerBlock = {
 			type: "container",
 			width: "full",
@@ -147,17 +146,19 @@ function lunchRow(days: readonly LunchDay[]): LayoutBlock {
 			type: "section",
 			text: { type: "mrkdwn", text: `*${date}* · ${status}` },
 		};
-		if (day.status === "draft") {
-			const reviewButton: Button = {
+		if (day.status !== "ordered") {
+			const isDraft = day.status === "draft";
+			const label = isDraft ? "Review order" : "View details";
+			const button: Button = {
 				type: "button",
-				action_id: reviewOrderAction,
-				text: { type: "plain_text", text: "Review order" },
-				accessibility_label: `Review order for ${date}`,
+				action_id: isDraft ? reviewOrderAction : lunchDetailsAction,
+				text: { type: "plain_text", text: label },
+				accessibility_label: `${label} for ${date}`,
 				value: day.date.toString(),
-				style: "primary",
+				style: isDraft ? "primary" : undefined,
 			};
-			card.child_blocks.push({ type: "actions", elements: [reviewButton] });
-			heading.accessory = reviewButton;
+			card.child_blocks.push({ type: "actions", elements: [button] });
+			heading.accessory = button;
 		}
 		cards.push(card);
 		fallback.push(heading, ...details);

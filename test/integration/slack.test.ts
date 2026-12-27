@@ -17,7 +17,7 @@ import {
 import { importFeedrSessionKey } from "#src/accounts/feedr-session-encryption.ts";
 import type { SignInSubmission } from "#src/accounts/sign-in.ts";
 import { openDatabase } from "#src/database/postgres.ts";
-import type { LunchPlan } from "#src/lunch-plan.ts";
+import type { LunchPlan } from "#src/lunch/plan.ts";
 import { createService, type ServerEnvironment } from "#src/server.ts";
 import { homeView } from "#src/slack/home.ts";
 import { orderReviewView } from "#src/slack/order-review.ts";
@@ -32,6 +32,8 @@ import {
 	feedrCredentials,
 	samFeedrUser,
 	simulateFeedrApiResponses,
+	wednesdayDelivery,
+	wednesdayMenu,
 } from "../simulated-feedr-api-responses.ts";
 import { createTestDatabase } from "./database.ts";
 
@@ -187,7 +189,10 @@ async function startTestServer(
 	);
 	const slackApiCalls: {
 		method: string;
-		args: webApi.ViewsPublishArguments | webApi.ViewsOpenArguments;
+		args:
+			| webApi.ViewsPublishArguments
+			| webApi.ViewsOpenArguments
+			| webApi.ViewsUpdateArguments;
 	}[] = [];
 	testContext.mock.method(
 		webApi.WebClient.prototype,
@@ -198,6 +203,7 @@ async function startTestServer(
 				| ["auth.test", webApi.AuthTestArguments?]
 				| ["views.publish", webApi.ViewsPublishArguments]
 				| ["views.open", webApi.ViewsOpenArguments]
+				| ["views.update", webApi.ViewsUpdateArguments]
 		) {
 			assert.equal(this.token, testEnvironment.SLACK_BOT_TOKEN);
 			if (method === "auth.test") {
@@ -209,6 +215,11 @@ async function startTestServer(
 				} satisfies webApi.AuthTestResponse;
 			}
 			slackApiCalls.push({ method, args });
+			if (method === "views.open")
+				return {
+					ok: true,
+					view: { id: "V1" },
+				} satisfies webApi.ViewsOpenResponse;
 			return { ok: true };
 		},
 	);
@@ -1419,6 +1430,123 @@ test("if Feedr is unavailable just after renewing a session, fuelr still uses th
 	);
 });
 
+test("Home checks Feedr at sign-in and on Refresh, and View details checks the selected delivery again", async (testContext) => {
+	testContext.mock.timers.enable({ apis: ["Date"], now: planLoadedAt });
+	const server = await startTestServer(testContext, {
+		feedrResponses: [
+			cognitoTokenResponse(),
+			feedrAccountResponse({
+				...alexFeedrUser,
+				upcomingCcMenus: [
+					{ date: wednesdayMenu.date, lunch: { menuIsPublished: false } },
+				],
+			}),
+			feedrAccountResponse({
+				...alexFeedrUser,
+				upcomingCcMenus: [wednesdayMenu],
+			}),
+			feedrAccountResponse({
+				...alexFeedrUser,
+				upcomingCcMenus: [
+					{ date: "2026-12-22T00:00:00Z", lunch: null },
+					{
+						date: wednesdayMenu.date,
+						lunch: {
+							...wednesdayMenu.lunch,
+							availableSubsidy: 1.55,
+							timeslots: [{ ...wednesdayDelivery, ordersAreOpen: false }],
+						},
+					},
+				],
+			}),
+		],
+	});
+	const home = await server.connectMember("U1");
+	assert.match(JSON.stringify(home), /Wed 23 Dec.*Waiting for menu/);
+	const refreshed = await server.nextHome(
+		"U1",
+		homeButtonClick(home, "Refresh"),
+	);
+	assert.match(
+		JSON.stringify(refreshed),
+		/Open for orders.*12:30–13:00.*£18 credit left/,
+	);
+	assert.doesNotMatch(
+		JSON.stringify(refreshed),
+		/Review order|Ordered on Feedr/,
+	);
+	const click = homeButtonClick(refreshed, "View details");
+	const nextCall = server.slackApiCalls.length;
+	assert.equal((await server.postSignedRequest(click)).status, 200);
+	await testContext.waitFor(() => assert(server.slackApiCalls[nextCall + 1]));
+	const details = server.slackApiCalls[nextCall + 1];
+	assert(
+		details?.method === "views.update" && details.args.view.type === "modal",
+	);
+	assert.match(
+		JSON.stringify(details.args.view),
+		/Wed 23 Dec · London office.*£1\.55 credit left.*isn’t accepting orders/,
+	);
+	assert.equal(server.feedrRequests.length, 4);
+});
+
+test("if the user switches Feedr accounts while fuelr checks Wednesday’s lunch, the dialog hides the previous account’s details", async (testContext) => {
+	testContext.mock.timers.enable({ apis: ["Date"], now: planLoadedAt });
+	const pendingCalendar = Promise.withResolvers<Response>();
+	const alexCalendar = { ...alexFeedrUser, upcomingCcMenus: [wednesdayMenu] };
+	const server = await startTestServer(testContext, {
+		feedrResponses: [
+			cognitoTokenResponse(),
+			feedrAccountResponse(alexCalendar),
+			pendingCalendar.promise,
+			...feedrSignInResponses(samFeedrUser),
+		],
+	});
+	const home = await server.connectMember("U1");
+	try {
+		const click = homeButtonClick(home, "View details");
+		assert.equal((await server.postSignedRequest(click)).status, 200);
+		await testContext.waitFor(() =>
+			assert.equal(server.feedrRequests.length, 3),
+		);
+		assert.match(JSON.stringify(server.slackApiCalls.at(-1)), /Checking Feedr/);
+		const accountSwitch = await server.startFeedrAccountSwitch(home);
+		const form = {
+			...(await accountSwitch.verifyCode()),
+			email: "sam.patel@example.com",
+		} satisfies SignInSubmission;
+		assert.equal((await accountSwitch.submitForm(form)).status, 200);
+		assert.match(JSON.stringify(server.slackApiCalls.at(-1)), /Sam Patel/);
+	} finally {
+		pendingCalendar.resolve(feedrAccountResponse(alexCalendar));
+	}
+	await server.stopServer();
+	const updatedDialog = server.slackApiCalls.at(-1);
+	assert.equal(updatedDialog?.method, "views.update");
+	assert.match(JSON.stringify(updatedDialog), /return to Home/);
+	assert.doesNotMatch(JSON.stringify(updatedDialog), /London office|12:30|£18/);
+});
+
+test("if Feedr omits the calendar, Home offers a retry without asking the user to sign in again", async (testContext) => {
+	const readLog = captureErrorLog(testContext);
+	const server = await startTestServer(testContext, {
+		feedrResponses: [
+			cognitoTokenResponse(),
+			feedrAccountResponse({ ...alexFeedrUser, upcomingCcMenus: undefined }),
+			feedrAccountResponse(),
+		],
+	});
+	const home = await server.connectMember("U1");
+	assert.match(JSON.stringify(home), /account is still connected/);
+	assert.doesNotMatch(JSON.stringify(home), /No lunches|Connect Feedr/);
+	const retriedHome = await server.nextHome(
+		"U1",
+		homeButtonClick(home, "Try again"),
+	);
+	assert.match(JSON.stringify(retriedHome), /Alex Morgan.*No lunches to show/);
+	assert.doesNotMatch(readLog(), /Alex Morgan|test-access-token/);
+});
+
 test("Home shows the user’s lunch plan and Help opens the “Lunch plan help” dialog", async (testContext) => {
 	testContext.mock.timers.enable({ apis: ["Date"], now: planLoadedAt });
 	const { postSignedRequest, slackApiCalls, planButtonClick, linkId } =
@@ -1508,7 +1636,7 @@ test("fuelr loads the latest lunch plan when the user clicks Refresh and checks 
 	);
 });
 
-test("fuelr confirms the “Review order” click to Slack, then opens the latest draft for the selected date", async (testContext) => {
+test("fuelr opens the review while Feedr is responding, then shows the latest draft for the selected date", async (testContext) => {
 	const plan = createSampleLunchPlan();
 	const pendingPlan = Promise.withResolvers<LunchPlan>();
 	const loadPlan = testContext.mock.fn(
@@ -1521,7 +1649,13 @@ test("fuelr confirms the “Review order” click to Slack, then opens the lates
 	await testContext.waitFor(() =>
 		assert.equal(loadPlan.mock.calls[0]?.arguments[0].accountId, accountId),
 	);
-	assert.deepEqual(slackApiCalls, []);
+	assert.partialDeepStrictEqual(slackApiCalls, [
+		{
+			method: "views.open",
+			args: { trigger_id: "review-trigger", view: { type: "modal" } },
+		},
+	]);
+	assert.match(JSON.stringify(slackApiCalls), /Checking Feedr/);
 
 	const monday = plan.days[0];
 	assert(monday?.status === "draft");
@@ -1539,11 +1673,11 @@ test("fuelr confirms the “Review order” click to Slack, then opens the lates
 		],
 	} satisfies LunchPlan;
 	pendingPlan.resolve(updatedPlan);
-	await testContext.waitFor(() => assert.equal(slackApiCalls.length, 1));
-	assert.deepEqual(slackApiCalls[0], {
-		method: "views.open",
+	await testContext.waitFor(() => assert.equal(slackApiCalls.length, 2));
+	assert.deepEqual(slackApiCalls[1], {
+		method: "views.update",
 		args: {
-			trigger_id: "review-trigger",
+			view_id: "V1",
 			view: orderReviewView(updatedPlan, "2026-12-21"),
 		},
 	});
@@ -1677,6 +1811,7 @@ test("switching back to the original Feedr account restores its lunch plan and l
 	for (const click of [
 		server.planButtonClick("Refresh", "stale"),
 		server.planButtonClick("Review order", "stale"),
+		server.planButtonClick("View details", "stale"),
 		server.planButtonClick("Help", "stale"),
 		server.planButtonClick("Settings", "stale"),
 		homeButtonClick(switchToSam.settings, "Switch account"),

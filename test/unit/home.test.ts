@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { LunchDay } from "#src/lunch-plan.ts";
+import type { LunchDay } from "#src/lunch/plan.ts";
 import { homeHelp, homeView } from "#src/slack/home.ts";
 import { createSampleLunchPlan } from "../sample-lunch-plan.ts";
 

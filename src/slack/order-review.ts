@@ -10,9 +10,10 @@ import {
 	type LunchPlan,
 	type PricedLunchItem,
 	priceLunch,
-} from "#src/lunch-plan.ts";
+} from "#src/lunch/plan.ts";
 import {
 	formatDeliveryDate,
+	formatDeliveryWindow,
 	formatItemDescription,
 	formatPrice,
 	optionList,
@@ -127,12 +128,11 @@ function reviewItem({ quantity, name, costPence, options }: PricedLunchItem) {
 function reviewBlocks(draft: DraftLunch, office: string): KnownBlock[] {
 	const { lines, totalPence } = priceLunch(draft.items);
 	const date = `${formatDeliveryDate(draft.date)} ${draft.date.year}`;
-	const start = draft.deliveryStart.toString({ smallestUnit: "minute" });
-	const end = draft.deliveryEnd.toString({ smallestUnit: "minute" });
+	const delivery = formatDeliveryWindow(draft.deliveryStart, draft.deliveryEnd);
 	return [
 		{
 			type: "section",
-			text: { type: "mrkdwn", text: `*${date}* · ${start}–${end}` },
+			text: { type: "mrkdwn", text: `*${date}* · ${delivery}` },
 		},
 		planContext(`${draft.vendor} → ${office}`),
 		...lines.map(reviewItem),

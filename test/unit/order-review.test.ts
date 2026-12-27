@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { KnownBlock, ModalView } from "@slack/types";
-import type { DraftLunch } from "#src/lunch-plan.ts";
+import type { DraftLunch } from "#src/lunch/plan.ts";
 import { orderReviewView } from "#src/slack/order-review.ts";
 import { createSampleLunchPlan } from "../sample-lunch-plan.ts";
 

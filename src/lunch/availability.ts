@@ -1,0 +1,38 @@
+export type LunchAvailability = {
+	date: Temporal.PlainDate;
+	creditPence?: number;
+} & (
+	| {
+			status:
+				| "no-service"
+				| "waiting-for-menu"
+				| "waiting-for-time"
+				| "unknown";
+	  }
+	| { status: "scheduled"; deliveries: readonly LunchDelivery[] }
+);
+
+export interface LunchDelivery {
+	start: Temporal.PlainTime;
+	end?: Temporal.PlainTime;
+	deadline?: Temporal.ZonedDateTime;
+	status: "open" | "empty-menu" | "not-accepting-orders" | "ended" | "unknown";
+}
+
+export function orderingStatus(
+	now: Temporal.Instant,
+	delivery: {
+		deadline?: Temporal.ZonedDateTime;
+		ordersAreOpen?: boolean;
+		hasMenuItems?: boolean;
+	},
+): LunchDelivery["status"] {
+	const { deadline, ordersAreOpen, hasMenuItems } = delivery;
+	if (deadline && Temporal.Instant.compare(now, deadline.toInstant()) >= 0)
+		return "ended";
+	if (hasMenuItems === false) return "empty-menu";
+	// Feedr can stop accepting orders before the deadline.
+	if (ordersAreOpen === false) return "not-accepting-orders";
+	if (ordersAreOpen && hasMenuItems) return "open";
+	return "unknown";
+}
