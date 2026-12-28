@@ -17,6 +17,8 @@ const queryResponse = z.object({
 		.optional(),
 });
 
+export class FeedrPaymentRequired extends Error {}
+
 export async function fetchFeedrQuery(
 	session: FeedrSession,
 	operation: {
@@ -36,6 +38,7 @@ export async function fetchFeedrQuery(
 		signal: AbortSignal.timeout(10_000),
 	});
 	if (response.status === 401) return "unauthenticated";
+	if (response.status === 402) throw new FeedrPaymentRequired();
 	if (!response.ok) throw new Error("Feedr request failed.");
 	const { data, errors } = queryResponse.parse(await response.json());
 	if (errors?.some((error) => error.extensions?.code === "UNAUTHENTICATED"))

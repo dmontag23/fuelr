@@ -23,7 +23,8 @@ function reviewSections(review: ModalView) {
 }
 
 test("the order review lists the main, base, and extras together and shows what each costs", () => {
-	const review = lunchDetailsView(createSampleLunchPlan(), "2026-12-21");
+	const { account, days } = createSampleLunchPlan();
+	const review = lunchDetailsView(account, days[0]);
 	assert.partialDeepStrictEqual(review, {
 		type: "modal",
 		title: { text: "Review order" },
@@ -60,7 +61,8 @@ test("the order review lists the main, base, and extras together and shows what 
 });
 
 test("if Slack cannot display columns, the order review still shows the meal, prices, and totals in the same order", () => {
-	const review = lunchDetailsView(createSampleLunchPlan(), "2026-12-21");
+	const { account, days } = createSampleLunchPlan();
+	const review = lunchDetailsView(account, days[0]);
 	const fallbackSections = review.blocks.flatMap((layout) => {
 		if (layout.type !== "layout" || !("rows" in layout)) return [];
 		assert(layout.fallback);
@@ -82,7 +84,7 @@ test("the order review lists only the nutrition figures the user chose, in order
 			{ nutrient: "calories", target: 700 },
 		],
 	} satisfies DraftLunch;
-	const review = lunchDetailsView({ ...plan, days: [draft] }, "2026-12-21");
+	const review = lunchDetailsView(plan.account, draft);
 	assert.deepEqual(reviewSections(review).at(-1)?.[0]?.split("\n\n"), [
 		"*~72 g carbs*\nMinimise carbs",
 		"*~50 g protein*\nMaximise protein",
@@ -111,7 +113,7 @@ test("the order review shows zero fat as “0 g” and missing calories as “Un
 		],
 		nutritionTotals: { fat: { amount: 0, estimated: false } },
 	} satisfies DraftLunch;
-	const review = lunchDetailsView({ ...plan, days: [draft] }, "2026-12-21");
+	const review = lunchDetailsView(plan.account, draft);
 	assert.equal(
 		reviewSections(review).at(-1)?.[0],
 		"*0 g fat*\n🎯 On target\n\n*Calories*\nUnavailable",
@@ -146,10 +148,7 @@ test("if the user has no nutrition goals, the order review shows the cost of all
 		nutritionGoals: [],
 		nutritionTotals: { protein: { amount: 2, estimated: false } },
 	} satisfies DraftLunch;
-	const review = lunchDetailsView(
-		{ ...plan, days: [...plan.days, thursday] },
-		"2026-12-24",
-	);
+	const review = lunchDetailsView(plan.account, thursday);
 	assert.partialDeepStrictEqual(review.blocks, [
 		{ text: { text: "*Thu 24 Dec 2026* · 13:00–13:30" } },
 		{ elements: [{ text: "Example Kitchen → London office" }] },
@@ -182,7 +181,7 @@ test("the order review adds extras to each bowl and shows how much the total exc
 		items: [{ ...bowl, quantity: 2, options }],
 		nutritionTotals: {},
 	} satisfies DraftLunch;
-	const review = lunchDetailsView({ ...plan, days: [draft] }, "2026-12-21");
+	const review = lunchDetailsView(plan.account, draft);
 	assert.deepEqual(reviewSections(review), [
 		[
 			"*2 × Chicken bowl*\nwith Rice, Extra chicken, and Cheese",
@@ -193,12 +192,10 @@ test("the order review adds extras to each bowl and shows how much the total exc
 });
 
 test("if the lunch has left the plan, the dialog explains why it can no longer be reviewed", () => {
-	for (const date of ["2026-12-24", undefined]) {
-		const review = lunchDetailsView(createSampleLunchPlan(), date);
-		assert.match(
-			JSON.stringify(review.blocks),
-			/lunch is no longer on your plan/,
-		);
-		assert.equal(review.submit, undefined);
-	}
+	const review = lunchDetailsView(createSampleLunchPlan().account, undefined);
+	assert.match(
+		JSON.stringify(review.blocks),
+		/lunch is no longer on your plan/,
+	);
+	assert.equal(review.submit, undefined);
 });

@@ -17,6 +17,7 @@ import { createSampleLunchPlan } from "../sample-lunch-plan.ts";
 import { wednesdayMenu } from "../simulated-feedr-api-responses.ts";
 import {
 	exampleKitchen,
+	kitchenMenu,
 	lunchDelivery,
 	parkDeli,
 } from "../simulated-feedr-menu.ts";
@@ -38,21 +39,12 @@ function scheduledLunch(...timeslots: FeedrTimeSlot[]) {
 	return day;
 }
 
-function kitchenMenu() {
-	const kitchen = structuredClone(exampleKitchen);
-	const [bowl, salad] = kitchen.main.items;
-	const [bases, extras] = bowl?.liveMenuItem.options ?? [];
-	const [rice, greens] = bases?.items ?? [];
-	assert(bowl && salad && bases && extras && rice && greens);
-	return { kitchen, bowl, salad, bases, extras, rice, greens };
-}
-
 function lunchScreens(day: ReturnType<typeof prepareDraft>) {
 	assert(day.status === "scheduled");
 	const plan = { account: createSampleLunchPlan().account, days: [day] };
 	return {
 		home: JSON.stringify(homeView(plan, new Date())),
-		details: JSON.stringify(lunchDetailsView(plan, day.date.toString())),
+		details: JSON.stringify(lunchDetailsView(plan.account, day)),
 	};
 }
 
@@ -95,10 +87,10 @@ test("Home and Lunch details name the allergen listed in every available main ac
 		},
 	);
 	assert(day.status === "scheduled");
-	const plan = { account: createSampleLunchPlan().account, days: [day] };
+	const { account } = createSampleLunchPlan();
 	for (const view of [
 		availabilitySummary(day),
-		lunchDetailsView(plan, day.date.toString()),
+		lunchDetailsView(account, day),
 	]) {
 		assert.match(
 			JSON.stringify(view),

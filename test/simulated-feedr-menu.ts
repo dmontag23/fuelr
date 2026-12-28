@@ -1,8 +1,13 @@
-import type { FeedrTimeSlot } from "#src/feedr/lunch-calendar.ts";
+import assert from "node:assert/strict";
+import type {
+	FeedrLunchCalendar,
+	FeedrTimeSlot,
+} from "#src/feedr/lunch-calendar.ts";
 import type { FeedrMenuData } from "#src/feedr/lunch-menu.ts";
 import {
 	alexFeedrUser,
 	wednesdayDelivery,
+	wednesdayMenu,
 } from "./simulated-feedr-api-responses.ts";
 
 type MenuDelivery = NonNullable<
@@ -131,6 +136,16 @@ export const exampleKitchen = {
 	]),
 	drink: categoryPage([offer("Orange juice", 200), water]),
 } satisfies VendorMenu;
+
+export function kitchenMenu() {
+	const kitchen = structuredClone(exampleKitchen);
+	const [bowl, salad] = kitchen.main.items;
+	const [bases, extras] = bowl?.liveMenuItem.options ?? [];
+	const [rice, greens] = bases?.items ?? [];
+	assert(bowl && salad && bases && extras && rice && greens);
+	return { kitchen, bowl, salad, bases, extras, rice, greens };
+}
+
 export const parkDeli = {
 	vendor: { id: "park", companyName: "Park Deli", currency: "GBP" },
 	main: categoryPage([offer("Chicken wrap", 1400, ["soybeans"])]),
@@ -162,6 +177,26 @@ export function lunchDelivery(...menus: VendorMenu[]): FeedrTimeSlot {
 			};
 		}),
 	};
+}
+
+export function lunchOnDate(
+	date: string,
+	...vendors: Parameters<typeof lunchDelivery>
+) {
+	return {
+		date: `${date}T00:00:00Z`,
+		lunch: {
+			...wednesdayMenu.lunch,
+			timeslots: [
+				{
+					...lunchDelivery(...vendors),
+					startTime: `${date}T12:30:00Z`,
+					endTime: `${date}T13:00:00Z`,
+					ordersCloseTime: `${date}T10:00:00Z`,
+				},
+			],
+		},
+	} satisfies FeedrLunchCalendar[number];
 }
 
 export function feedrMenuData(...timeslots: MenuDelivery[]): FeedrMenuData {

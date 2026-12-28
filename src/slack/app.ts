@@ -4,9 +4,11 @@ import {
 	type BlockButtonAction,
 	LogLevel,
 	type Receiver,
+	type ViewClosedAction,
 	webApi,
 } from "@slack/bolt";
 import type { HomeView, ModalView } from "@slack/types";
+import { z } from "zod";
 import type {
 	AccountAccess,
 	FeedrLink,
@@ -18,6 +20,7 @@ import type {
 	SignInUpdate,
 	SlackHomeTarget,
 } from "#src/accounts/sign-in.ts";
+import type { OrderReviews } from "#src/lunch/order-reviews.ts";
 import type { LunchPlan } from "#src/lunch/plan.ts";
 import { updateDialog } from "./dialog.ts";
 import { planContext } from "./format.ts";
@@ -56,6 +59,7 @@ interface SlackOptions {
 		| "currentLink"
 		| "disconnect"
 	>;
+	orderReviews: Pick<OrderReviews, "openOrderReview" | "closeOrderReview">;
 	signIns: SignIns;
 	publicOrigin: string;
 }
@@ -80,6 +84,7 @@ export async function createSlackApp({
 	receiver,
 	botToken,
 	accounts,
+	orderReviews,
 	signIns,
 	publicOrigin,
 }: SlackOptions) {
@@ -404,6 +409,24 @@ export async function createSlackApp({
 		});
 	});
 
+	const reviewDialogId = "order_review";
+	app.view<ViewClosedAction>(
+		{ callback_id: reviewDialogId, type: "view_closed" },
+		async ({ ack, body, view }) => {
+			await ack();
+			const reviewId = z.uuid().safeParse(view.external_id);
+			const linkId = z.uuid().safeParse(view.private_metadata);
+			if (!reviewId.success || !linkId.success) return;
+			await orderReviews.closeOrderReview(
+				{
+					member: { workspaceId, userId: body.user.id },
+					linkId: linkId.data,
+				},
+				reviewId.data,
+			);
+		},
+	);
+
 	app.action<BlockButtonAction>(
 		lunchDetailsAction,
 		async ({ ack, action, body, client }) => {
@@ -421,21 +444,41 @@ export async function createSlackApp({
 				expectedLinkId: connection.feedrLink.linkId,
 				homeHash: body.view?.hash,
 			});
-			await updateDialog(
-				client,
-				view.id,
-				view.hash,
-				result
-					? {
-							...lunchDetailsView(result.plan, action.value),
-							private_metadata: result.linkId,
-						}
-					: lunchDialogMessage(
-							"Couldn’t check this lunch. Close this dialog and return to Home.",
-						),
+			const unavailable = lunchDialogMessage(
+				"Couldn’t check this lunch. Close this dialog and return to Home.",
 			);
+			if (!result) {
+				await updateDialog(client, view.id, view.hash, unavailable);
+				return;
+			}
+			const { plan, linkId } = result;
+			const day = plan.days.find(
+				(lunch) => lunch.date.toString() === action.value,
+			);
+			const dialog = lunchDetailsView(plan.account, day);
+			dialog.private_metadata = linkId;
+			if (day?.status === "draft") {
+				const owner = { member: connection.target.member, linkId };
+				const reviewId = await orderReviews.openOrderReview(
+					owner,
+					plan.account,
+					day,
+				);
+				if (!reviewId) {
+					await updateDialog(client, view.id, view.hash, unavailable);
+					return;
+				}
+				const reviewDisplayed = await updateDialog(client, view.id, view.hash, {
+					...dialog,
+					external_id: reviewId,
+					callback_id: reviewDialogId,
+					notify_on_close: true,
+				});
+				if (!reviewDisplayed)
+					await orderReviews.closeOrderReview(owner, reviewId);
+			} else await updateDialog(client, view.id, view.hash, dialog);
 			// If Feedr reports a change, the card behind the dialog should agree.
-			if (result && body.view?.hash)
+			if (body.view?.hash)
 				await publishCheckedPlan(
 					connection.target.member,
 					result,

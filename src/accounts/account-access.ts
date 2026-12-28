@@ -1,7 +1,15 @@
 import { randomUUID } from "node:crypto";
-import { type Kysely, type Selectable, sql, type Updateable } from "kysely";
+import {
+	type Kysely,
+	type Selectable,
+	sql,
+	type Transaction,
+	type Updateable,
+} from "kysely";
 import { DatabaseError } from "pg";
 import type { Database } from "#src/database/postgres.ts";
+import { readConnectedFeedrUser } from "#src/feedr/account.ts";
+import { FeedrPaymentRequired } from "#src/feedr/graphql.ts";
 import { readConnectedMenu } from "#src/feedr/lunch-menu.ts";
 import { readConnectedProfile } from "#src/feedr/profile.ts";
 import type { LunchAvailability } from "#src/lunch/availability.ts";
@@ -67,6 +75,17 @@ const disconnectedAccountFields = {
 	encrypted_feedr_session: null,
 } satisfies Updateable<Database["account"]>;
 
+function discardOpenReviews(
+	transaction: Transaction<Database>,
+	linkId: string,
+) {
+	return transaction
+		.deleteFrom("review_part")
+		.where("slack_link_id", "=", linkId)
+		.where("confirmed_at", "is", null)
+		.execute();
+}
+
 export function createAccountAccess(
 	database: Kysely<Database>,
 	feedrSessionKey: CryptoKey,
@@ -96,14 +115,18 @@ export function createAccountAccess(
 	}
 
 	async function disconnect(member: SlackMember, expectedLinkId: string) {
-		const result = await database
-			.updateTable("account")
-			.set(disconnectedAccountFields)
-			.where("slack_workspace_id", "=", member.workspaceId)
-			.where("slack_user_id", "=", member.userId)
-			.where("slack_link_id", "=", expectedLinkId)
-			.executeTakeFirst();
-		return result.numUpdatedRows === 1n;
+		return database.transaction().execute(async (transaction) => {
+			const result = await transaction
+				.updateTable("account")
+				.set(disconnectedAccountFields)
+				.where("slack_workspace_id", "=", member.workspaceId)
+				.where("slack_user_id", "=", member.userId)
+				.where("slack_link_id", "=", expectedLinkId)
+				.executeTakeFirst();
+			if (result.numUpdatedRows !== 1n) return false;
+			await discardOpenReviews(transaction, expectedLinkId);
+			return true;
+		});
 	}
 
 	async function connect(
@@ -175,6 +198,8 @@ export function createAccountAccess(
 				if (requestedAccount?.slack_link_id && !requestedAccount.isCurrent)
 					return "already-linked";
 
+				if (currentAccount?.slack_link_id)
+					await discardOpenReviews(transaction, currentAccount.slack_link_id);
 				if (currentAccount && !currentAccount.isTarget) {
 					await transaction
 						.updateTable("account")
@@ -367,6 +392,19 @@ export function createAccountAccess(
 		return readMemberLunchData(member, expectedLinkId, readConnectedProfile);
 	}
 
+	function checkFeedrBeforeOrdering(member: SlackMember, linkId: string) {
+		// A Home refresh already in progress may predate the confirmation.
+		return readMemberLunchData(member, linkId, async (account, saveSession) => {
+			try {
+				return await readConnectedFeedrUser(account, saveSession);
+			} catch (error) {
+				if (error instanceof FeedrPaymentRequired)
+					return "payment-required" as const;
+				throw error;
+			}
+		});
+	}
+
 	return {
 		connect,
 		disconnect,
@@ -374,5 +412,6 @@ export function createAccountAccess(
 		getMemberPlan,
 		getMemberMenu,
 		getMemberProfile,
+		checkFeedrBeforeOrdering,
 	};
 }

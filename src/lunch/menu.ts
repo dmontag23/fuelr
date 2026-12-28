@@ -16,6 +16,8 @@ export interface MenuChoice extends FoodLabels {
 }
 
 export interface MenuItem extends MenuChoice {
+	feedrItemId: string;
+	quantityRemaining?: number;
 	description?: string;
 	ingredients?: string;
 	orderLimit?: number;

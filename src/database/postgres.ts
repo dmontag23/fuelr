@@ -11,6 +11,7 @@ import { FileMigrationProvider, Migrator } from "kysely/migration";
 import { Pool } from "pg";
 import type { LunchOrder } from "#src/lunch/orders.ts";
 import type { SavedDraft } from "#src/lunch/plan.ts";
+import type { ReviewedLunch } from "#src/lunch/reviewed-lunch.ts";
 
 export interface Database {
 	account: {
@@ -39,6 +40,15 @@ export interface Database {
 			string | null,
 			string | null
 		>;
+	};
+	review_part: {
+		review_id: Generated<string>;
+		account_id: string;
+		slack_link_id: string;
+		feedr_office_id: string;
+		delivery_date: ColumnType<Date, string, string>;
+		review_snapshot: JSONColumnType<ReviewedLunch, string, never>;
+		confirmed_at: Date | null;
 	};
 }
 

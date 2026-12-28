@@ -116,6 +116,13 @@ export function createLunchPlanLoader(
 					currentProfileFingerprint,
 				);
 
+			// Slack may never report a closed review if the user loses their connection.
+			await transaction
+				.deleteFrom("review_part")
+				.where((where) => where.and(officeKey))
+				.where("delivery_date", "<", sql<Date>`${today}::date`)
+				.where("confirmed_at", "is", null)
+				.execute();
 			await transaction
 				.deleteFrom("lunch")
 				.where((where) => where.and(officeKey))

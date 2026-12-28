@@ -95,6 +95,8 @@ export function readMenuItem({
 		liveVariation.orderLimit === 0;
 	return {
 		id,
+		feedrItemId: liveMenuItem._id,
+		quantityRemaining: quantityRemaining ?? undefined,
 		name,
 		pricePence: liveVariation.priceCustomerFacing ?? undefined,
 		description: description || shortDescription || undefined,

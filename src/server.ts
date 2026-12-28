@@ -13,6 +13,7 @@ import { SignIns } from "#src/accounts/sign-in.ts";
 import { feedrSignInRouter } from "#src/browser/feedr-sign-in.ts";
 import { openDatabase } from "#src/database/postgres.ts";
 import { createLunchPlanLoader } from "#src/lunch/load-plan.ts";
+import { createOrderReviews } from "#src/lunch/order-reviews.ts";
 import { createSlackApp } from "#src/slack/app.ts";
 
 export interface ServerEnvironment {
@@ -67,6 +68,7 @@ export async function createService(
 		receiver,
 		botToken,
 		accounts,
+		orderReviews: createOrderReviews(database, accounts),
 		signIns,
 		publicOrigin: publicUrl.origin,
 	}).catch(async (error) => {

@@ -6,6 +6,7 @@ import {
 	type BlockButtonAction,
 	type BlockStaticSelectAction,
 	type EnvelopedEvent,
+	type ViewClosedAction,
 	webApi,
 } from "@slack/bolt";
 import type {
@@ -56,12 +57,22 @@ import {
 	feedrMenuData,
 	feedrMenuResponse,
 	lunchDelivery,
+	lunchOnDate,
 	menuDelivery,
 	parkDeli,
 } from "../simulated-feedr-menu.ts";
 import { createTestDatabase } from "./database.ts";
 
 type SlackRequestPayload =
+	| (Pick<
+			ViewClosedAction,
+			"type" | "user" | "team" | "api_app_id" | "is_cleared"
+	  > & {
+			view: Pick<
+				ViewClosedAction["view"],
+				"id" | "callback_id" | "private_metadata" | "external_id"
+			>;
+	  })
 	| Pick<
 			EnvelopedEvent<AppHomeOpenedEvent>,
 			"type" | "team_id" | "api_app_id" | "event" | "authorizations"
@@ -258,9 +269,11 @@ async function startTestServer(
 	{
 		loadLunchPlan,
 		feedrResponses = feedrSignInResponses(),
+		viewUpdateError,
 	}: {
 		loadLunchPlan?: LoadLunchPlan;
 		feedrResponses?: (Response | Promise<Response>)[];
+		viewUpdateError?: webApi.WebAPIPlatformError;
 	} = {},
 ) {
 	const feedrRequests = simulateFeedrApiResponses(
@@ -297,6 +310,7 @@ async function startTestServer(
 				} satisfies webApi.AuthTestResponse;
 			}
 			slackApiCalls.push({ method, args });
+			if (method === "views.update" && viewUpdateError) throw viewUpdateError;
 			if (method === "views.push")
 				return {
 					ok: true,
@@ -338,7 +352,8 @@ async function startTestServer(
 		payload: SlackRequestPayload,
 		signingSecret = testEnvironment.SLACK_SIGNING_SECRET,
 	) {
-		const isInteraction = payload.type === "block_actions";
+		const isInteraction =
+			payload.type === "block_actions" || payload.type === "view_closed";
 		const endpoint = isInteraction
 			? manifest.settings.interactivity
 			: manifest.settings.event_subscriptions;
@@ -1658,26 +1673,6 @@ const accountWithMains = {
 	upcomingCcMenus: [lunchWithMains],
 } satisfies FeedrAccountData;
 
-function lunchOnDate(
-	date: string,
-	...vendors: Parameters<typeof lunchDelivery>
-) {
-	return {
-		date: `${date}T00:00:00Z`,
-		lunch: {
-			...wednesdayMenu.lunch,
-			timeslots: [
-				{
-					...lunchDelivery(...vendors),
-					startTime: `${date}T12:30:00Z`,
-					endTime: `${date}T13:00:00Z`,
-					ordersCloseTime: `${date}T10:00:00Z`,
-				},
-			],
-		},
-	};
-}
-
 test("when Monday’s menu fails, Home hides Monday’s draft, prepares Tuesday’s, and checks both dates on Try again", async (testContext) => {
 	testContext.mock.timers.enable({ apis: ["Date"], now: planLoadedAt });
 	const monday = lunchOnDate("2026-12-21", exampleKitchen);
@@ -1958,6 +1953,33 @@ for (const { testName, lateResponse } of [
 	});
 }
 
+test("closing the Slack dialog while the review loads discards the review and keeps the draft", async (testContext) => {
+	testContext.mock.timers.enable({ apis: ["Date"], now: planLoadedAt });
+	const server = await startTestServer(testContext, {
+		feedrResponses: [
+			...feedrSignInResponses(accountWithMains),
+			feedrAccountResponse(accountWithMains),
+		],
+		viewUpdateError: new webApi.WebAPIPlatformError({
+			ok: false,
+			error: "not_found",
+		}),
+	});
+	const home = await server.connectMember("U1");
+	const { dialog } = await server.openLunchDialog(home, "Review order");
+	assert(dialog.external_id);
+	await using database = await openDatabase(server.databaseUrl);
+	assert.deepEqual(
+		await database.selectFrom("review_part").selectAll().execute(),
+		[],
+	);
+	const saved = await database
+		.selectFrom("lunch")
+		.select("draft_order")
+		.executeTakeFirstOrThrow();
+	assert.equal(saved.draft_order?.items[0]?.name, "Chicken bowl");
+});
+
 test("sign-in saves the £13 bowl with Rice, and a menu reorder after a restart keeps Rice in the review", async (testContext) => {
 	testContext.mock.timers.enable({ apis: ["Date"], now: planLoadedAt });
 	const kitchen = structuredClone(exampleKitchen);
@@ -2033,9 +2055,45 @@ test("sign-in saves the £13 bowl with Rice, and a menu reorder after a restart 
 		/Greens|protein|kcal|Place order/,
 	);
 	assert.equal(dialog.submit, undefined);
+	assert(
+		dialog.notify_on_close &&
+			dialog.callback_id &&
+			dialog.external_id &&
+			dialog.private_metadata,
+	);
+	const openReviews = database.selectFrom("review_part").selectAll();
+	const review = await openReviews.executeTakeFirstOrThrow();
+	assert.equal(review.review_id, dialog.external_id);
+	assert.equal(review.confirmed_at, null);
+	assert.deepEqual(review.review_snapshot, {
+		draft: saved.draft_order,
+		office: "London office",
+		feedrMenuDate: "2026-12-23T00:00:00Z",
+	});
 	assert.match(
 		JSON.stringify(await server.openMenu(dialog)),
 		/Chicken bowl.*Lentil salad/,
+	);
+	const closeReview = {
+		type: "view_closed",
+		api_app_id: "A1",
+		team: { id: "T1", domain: "test-workspace" },
+		user: { id: "U1", name: "Alex" },
+		is_cleared: true,
+		view: {
+			id: "V1",
+			callback_id: dialog.callback_id,
+			private_metadata: dialog.private_metadata,
+			external_id: dialog.external_id,
+		},
+	} satisfies SlackRequestPayload;
+	assert.equal((await server.postSignedRequest(closeReview)).status, 200);
+	await testContext.waitFor(async () =>
+		assert.deepEqual(await openReviews.execute(), []),
+	);
+	assert.deepEqual(
+		await database.selectFrom("lunch").selectAll().executeTakeFirst(),
+		saved,
 	);
 	assert.equal(server.feedrRequests.length, 4);
 });
@@ -3153,12 +3211,12 @@ test("fuelr opens the review while Feedr is responding, then shows the latest dr
 	} satisfies LunchPlan;
 	pendingPlan.resolve(updatedPlan);
 	await testContext.waitFor(() => assert.equal(slackApiCalls.length, 3));
-	assert.deepEqual(slackApiCalls[1], {
+	assert.partialDeepStrictEqual(slackApiCalls[1], {
 		method: "views.update",
 		args: {
 			view_id: "V1",
 			view: {
-				...lunchDetailsView(updatedPlan, "2026-12-21"),
+				...lunchDetailsView(updatedPlan.account, updatedPlan.days[1]),
 				private_metadata: linkId,
 			},
 		},

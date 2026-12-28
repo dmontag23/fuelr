@@ -77,7 +77,7 @@ test("when it’s still Sunday in New York, Home starts with Monday’s lunch in
 	});
 	assert.doesNotMatch(JSON.stringify(home), /12:30–13:00/);
 	assert.match(
-		JSON.stringify(lunchDetailsView({ account, days }, "2026-07-20")),
+		JSON.stringify(lunchDetailsView(account, days[0])),
 		/12:30–13:00/,
 	);
 });
@@ -145,7 +145,9 @@ const unavailableLunches = [
 for (const scenario of unavailableLunches) {
 	test(`the lunch details dialog explains why there’s no draft when ${scenario.condition}`, () => {
 		const plan = wednesdayPlan(scenario.lunch);
-		const details = JSON.stringify(lunchDetailsView(plan, "2026-12-23"));
+		const details = JSON.stringify(
+			lunchDetailsView(plan.account, plan.days[0]),
+		);
 		assert(details.includes(scenario.explanation));
 		assert.doesNotMatch(details, /Review order/);
 		assert.equal(
@@ -178,7 +180,7 @@ test("when one delivery closes, fuelr still shows the other delivery as open wit
 			},
 		],
 	});
-	const details = JSON.stringify(lunchDetailsView(plan, "2026-12-23"));
+	const details = JSON.stringify(lunchDetailsView(plan.account, plan.days[0]));
 	assert.match(
 		details,
 		/12:30–13:00.*has ended.*Deadline 09:00.*Open for orders.*Delivery 13:30–14:00/,
@@ -208,7 +210,7 @@ test("Lunch details highlights each vendor and its ordering deadline separately 
 		},
 		Temporal.Instant.from("2026-12-21T09:00:00Z"),
 	);
-	const details = lunchDetailsView(plan, "2026-12-23");
+	const details = lunchDetailsView(plan.account, plan.days[0]);
 	const deliveries = details.blocks
 		.flatMap((block) =>
 			block.type === "rich_text" && "elements" in block ? block.elements : [],
@@ -327,28 +329,20 @@ test("a 50p Chilli dip leaves £17.50 of the £18 employer credit reported by Fe
 	assert(day?.status === "scheduled" && day.creditPence === 1800);
 	const draft = createSampleLunchPlan().days[0];
 	assert(draft?.status === "draft");
-	const review = lunchDetailsView(
-		{
-			account,
-			days: [
-				{
-					...draft,
-					date: day.date,
-					items: [
-						{
-							feedrOfferId: "Chilli dip",
-							name: "Chilli dip",
-							quantity: 1,
-							unitPricePence: 50,
-						},
-					],
-					creditPence: day.creditPence,
-					nutritionGoals: [],
-				},
-			],
-		},
-		"2026-12-23",
-	);
+	const review = lunchDetailsView(account, {
+		...draft,
+		date: day.date,
+		items: [
+			{
+				feedrOfferId: "Chilli dip",
+				name: "Chilli dip",
+				quantity: 1,
+				unitPricePence: 50,
+			},
+		],
+		creditPence: day.creditPence,
+		nutritionGoals: [],
+	});
 	assert.match(JSON.stringify(review), /£17\.50 of £18 credit left/);
 });
 

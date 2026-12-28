@@ -3,7 +3,7 @@ import type {
 	LunchAvailability,
 	LunchDelivery,
 } from "#src/lunch/availability.ts";
-import type { LunchPlan } from "#src/lunch/plan.ts";
+import type { LunchDay, LunchPlan } from "#src/lunch/plan.ts";
 import {
 	boldText,
 	creditSummary,
@@ -131,27 +131,24 @@ export function availabilitySummary(day: LunchAvailability) {
 }
 
 export function lunchDetailsView(
-	plan: LunchPlan,
-	deliveryDate: string | undefined,
+	account: LunchPlan["account"],
+	day: LunchDay | undefined,
 ): ModalView {
-	const day = plan.days.find((lunch) => lunch.date.toString() === deliveryDate);
-	const view = lunchDialog(plan, day);
+	const view = lunchDialog(account, day);
 	const notice = day && partialMenuNotice(day);
 	if (notice) view.blocks.unshift(planContext(notice));
 	return view;
 }
 
 function lunchDialog(
-	plan: LunchPlan,
-	day: LunchPlan["days"][number] | undefined,
+	account: LunchPlan["account"],
+	day: LunchDay | undefined,
 ): ModalView {
-	if (day?.status === "draft") return orderReviewView(day, plan.account);
+	if (day?.status === "draft") return orderReviewView(day, account);
 	if (day && showsOrderStatus(day)) {
-		const view = lunchOrderView(day, plan.account.office);
+		const view = lunchOrderView(day, account.office);
 		if (day.feedrMenuDate)
-			view.blocks.push(
-				fullMenuButton(plan.account.officeId, day.feedrMenuDate),
-			);
+			view.blocks.push(fullMenuButton(account.officeId, day.feedrMenuDate));
 		return view;
 	}
 	const view: ModalView = {
@@ -168,7 +165,7 @@ function lunchDialog(
 		);
 		return view;
 	}
-	const lunchContext = [formatDeliveryDate(day.date), plan.account.office];
+	const lunchContext = [formatDeliveryDate(day.date), account.office];
 	if (day.status !== "no-service") lunchContext.push(creditSummary(day));
 	view.blocks.push(planContext(lunchContext.join(" · ")));
 	if (day.status !== "scheduled") {
@@ -211,6 +208,6 @@ function lunchDialog(
 	if (day.deliveries.every((delivery) => delivery.status === "ended"))
 		view.blocks.push(planContext("You have no order on Feedr."));
 	if (day.deliveries.some((delivery) => delivery.status !== "empty-menu"))
-		view.blocks.push(fullMenuButton(plan.account.officeId, day.feedrMenuDate));
+		view.blocks.push(fullMenuButton(account.officeId, day.feedrMenuDate));
 	return view;
 }
