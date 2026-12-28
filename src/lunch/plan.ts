@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { LunchAvailability } from "./availability.ts";
 import {
-	type Nutrient,
+	nutrients,
 	nutritionFigures,
 	optionContribution,
 } from "./nutrition.ts";
@@ -60,9 +60,30 @@ export function orderSelection(draft: SavedDraft) {
 	};
 }
 
-export interface NutritionGoal {
-	nutrient: Nutrient;
-	target: number | "maximise" | "minimise";
+export const nutritionGoal = z.object({
+	nutrient: z.enum(nutrients),
+	target: z.union([
+		z.number().nonnegative(),
+		z.literal(["maximise", "minimise"]),
+	]),
+});
+
+export const nutritionGoalsSchema = z
+	.array(nutritionGoal)
+	.max(nutrients.length)
+	.refine(
+		(goals) =>
+			new Set(goals.map((goal) => goal.nutrient)).size === goals.length,
+	)
+	.readonly();
+
+export type NutritionGoal = z.output<typeof nutritionGoal>;
+
+export interface NutritionGoalChange {
+	previousGoals: readonly NutritionGoal[];
+	// An empty list turns goals off for this date. Clearing the change restores the current defaults.
+	goals: readonly NutritionGoal[] | null;
+	lunch?: { officeId: string; date: string; hadOwnGoals: boolean };
 }
 
 export interface DraftLunch {
@@ -108,6 +129,8 @@ export type LunchDay = (
 	| LunchAvailability
 	| PurchaseDay
 ) & {
+	nutritionGoals?: readonly NutritionGoal[];
+	hasOwnGoals?: boolean;
 	previousAttempt?: "not-sent" | "refused";
 	partialMenu?: { loadedVendorNames: readonly string[] };
 };
@@ -120,6 +143,7 @@ export interface LunchPlan {
 		officeId: string;
 	};
 	days: readonly LunchDay[];
+	defaultNutritionGoals?: readonly NutritionGoal[];
 	hasFailedChecks?: boolean;
 }
 

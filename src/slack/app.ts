@@ -2,6 +2,7 @@ import {
 	App,
 	AuthorizationError,
 	type BlockButtonAction,
+	type BlockStaticSelectAction,
 	LogLevel,
 	type Receiver,
 	type ViewClosedAction,
@@ -37,6 +38,15 @@ import {
 import { lunchDetailsView } from "./lunch-availability.ts";
 import { registerMenuActions } from "./menu-actions.ts";
 import {
+	editGoalsAction,
+	editGoalsView,
+	goalEditorId,
+	goalMessage,
+	savedGoalsView,
+	submittedGoals,
+	updateGoalsView,
+} from "./nutrition-goals.ts";
+import {
 	confirmationMessage,
 	openFeedrLink,
 	purchaseView,
@@ -60,6 +70,7 @@ interface SlackOptions {
 	accounts: Pick<
 		AccountAccess,
 		| "getMemberPlan"
+		| "saveNutritionGoals"
 		| "getMemberMenu"
 		| "getMemberProfile"
 		| "currentLink"
@@ -353,6 +364,117 @@ export async function createSlackApp({
 			},
 		});
 	});
+
+	app.action<BlockButtonAction>(editGoalsAction, async ({ ack, body }) => {
+		await ack();
+		const { view } = await client.views.open({
+			trigger_id: body.trigger_id,
+			view: goalMessage("Loading your goals…"),
+		});
+		if (!view?.id) throw new Error("Slack didn’t return a dialog ID.");
+		const current = await loadCurrentPlan({
+			target: homeTarget(body.user.id, body.api_app_id),
+			expectedLinkId: buttonLinkId(body),
+		});
+		await updateDialog(
+			client,
+			view.id,
+			view.hash,
+			current
+				? editGoalsView(current.linkId, current.plan)
+				: goalMessage(
+						"Couldn’t load your goals. Close this dialog and check your connection on Home.",
+					),
+		);
+	});
+
+	app.action<BlockButtonAction | BlockStaticSelectAction>(
+		/^goal_(?:scope|add|mode_\w+|move_up|remove|restore)$/,
+		async ({ ack, action, body }) => {
+			await ack();
+			const { view } = body;
+			if (view?.callback_id !== goalEditorId) return;
+			const value =
+				action.type === "button" ? action.value : action.selected_option?.value;
+			const updated = updateGoalsView(
+				view.private_metadata,
+				body.state?.values ?? view.state?.values,
+				action.action_id,
+				value,
+			);
+			await updateDialog(
+				client,
+				view.id,
+				view.hash,
+				updated ??
+					goalMessage(
+						"Couldn’t read these goals. Close this dialog and reopen Edit goals.",
+					),
+			);
+		},
+	);
+
+	app.view<ViewSubmitAction>(
+		{ callback_id: goalEditorId, type: "view_submission" },
+		async ({ ack, body, view }) => {
+			const submission = submittedGoals(
+				view.private_metadata,
+				view.state.values,
+			);
+			if (!submission) {
+				await ack({
+					response_action: "update",
+					view: goalMessage(
+						"Goals weren’t saved. Close this dialog and reopen Edit goals.",
+					),
+				});
+				return;
+			}
+			if (submission.errors) {
+				await ack({ response_action: "errors", errors: submission.errors });
+				return;
+			}
+			await ack({
+				response_action: "update",
+				view: goalMessage("Saving your goals and checking draft orders…"),
+			});
+			const target = homeTarget(body.user.id, body.api_app_id);
+			const { linkId, change } = submission;
+			const result = await accounts.saveNutritionGoals(
+				target.member,
+				linkId,
+				change,
+			);
+			if (result.status === "ready") {
+				await updateDialog(
+					client,
+					view.id,
+					undefined,
+					savedGoalsView(result.data, change),
+				);
+				if (!signIns.pendingFeedrLink(target.member.userId))
+					await publishCheckedPlan(target.member, {
+						plan: result.data,
+						linkId,
+					});
+				return;
+			}
+			if (result.status === "session-expired")
+				await publishSignIn(target, { linkId, sessionExpired: true });
+			const message =
+				result.status === "stale"
+					? "Your goals or Feedr connection changed. Reopen Edit goals to see the latest settings."
+					: result.status === "unavailable"
+						? "fuelr couldn’t check Feedr. Reopen Edit goals to try again."
+						: "Reconnect Feedr from Home and try again.";
+			await updateDialog(
+				client,
+				view.id,
+				undefined,
+				goalMessage(`Goals weren’t saved. ${message}`),
+			);
+		},
+	);
 
 	app.action<BlockButtonAction>(
 		feedrProfileAction,

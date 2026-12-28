@@ -75,12 +75,16 @@ test("fuelr sends the password only to Cognito, then checks the user, office, ca
 	assert.match(query, /ccOrders\(input: \$orders\)/);
 	assert.match(query, /ccSupplierOrder\s*{\s*arrivalTime arrivalTimeEnd/);
 	assert.match(query, /options\s*{\s*items\s*{\s*id name qty/);
-	const mainFields = query.match(
-		/main: menuItems\([^)]*filters: \$main\)([\s\S]*?)otherItems:/,
-	)?.[1];
-	assert(mainFields);
-	const mainFieldNames = new Set(mainFields.match(/\w+/g));
+	const offerFields = query.split("fragment MenuOffer on CCMenuItem")[1];
+	assert(offerFields);
+	const offerFieldNames = new Set(offerFields.match(/\w+/g));
 	for (const field of [
+		"description",
+		"shortDescription",
+		"macros_kcal",
+		"macros_protein",
+		"macros_carbs",
+		"macros_fat",
 		"priceCustomerFacing",
 		"orderLimit",
 		"quantityRemaining",
@@ -92,8 +96,8 @@ test("fuelr sends the password only to Cognito, then checks the user, office, ca
 		"dietaries",
 	]) {
 		assert(
-			mainFieldNames.has(field),
-			`Missing ${field} on the calendar’s mains`,
+			offerFieldNames.has(field),
+			`Missing ${field} on the calendar’s menu items`,
 		);
 	}
 	assert.match(
@@ -119,16 +123,19 @@ test("fuelr sends the password only to Cognito, then checks the user, office, ca
 	]) {
 		assert(calendarFields.has(field), `Feedr needs to return ${field}`);
 	}
-	assert.deepEqual(variables.main, {
-		menuItemType: ["main"],
-		dietaries: [],
-		allergens: [],
-	});
-	assert.deepEqual(variables.otherItems, {
-		menuItemType: ["side", "drink"],
-		dietaries: [],
-		allergens: [],
-	});
+	for (const category of ["main", "side", "drink"]) {
+		assert.match(
+			query,
+			new RegExp(
+				`${category}: menuItems\\([^)]*filters: \\$${category}\\)[^:]*?\\.\\.\\.MenuOffer`,
+			),
+		);
+		assert.deepEqual(variables[category], {
+			menuItemType: [category],
+			dietaries: [],
+			allergens: [],
+		});
+	}
 	assert(typeof account === "object");
 	assert.partialDeepStrictEqual(account.verifiedUser, {
 		userId: "91",
@@ -145,7 +152,7 @@ test("fuelr sends the password only to Cognito, then checks the user, office, ca
 	assert(!account.feedrSession.includes(feedrCredentials.email));
 });
 
-test("fuelr can prepare the first available main on a later menu page, but never combines pages from different deliveries", async (testContext) => {
+test("fuelr finds a main, a side, and a drink on a later menu page without mixing deliveries", async (testContext) => {
 	testContext.mock.timers.enable({
 		apis: ["Date"],
 		now: new Date("2026-12-23T09:00:00Z"),
@@ -155,6 +162,8 @@ test("fuelr can prepare the first available main on a later menu page, but never
 	const firstPage = lunchDelivery({
 		...exampleKitchen,
 		main: categoryPage([soldOutSalad], 0, 2),
+		side: categoryPage(exampleKitchen.side.items.slice(0, 1), 0, 2),
+		drink: categoryPage(exampleKitchen.drink.items.slice(0, 1), 0, 2),
 	});
 	const account = {
 		...alexFeedrUser,
@@ -171,8 +180,8 @@ test("fuelr can prepare the first available main on a later menu page, but never
 			{
 				...exampleKitchen,
 				main: categoryPage([bowl], 1, 2),
-				side: categoryPage([], 1),
-				drink: categoryPage([], 1),
+				side: categoryPage(exampleKitchen.side.items.slice(1, 2), 1, 2),
+				drink: categoryPage(exampleKitchen.drink.items.slice(1), 1, 2),
 			},
 		],
 	};
@@ -185,7 +194,7 @@ test("fuelr can prepare the first available main on a later menu page, but never
 		feedrAccountResponse(account),
 		feedrMenuResponse({ ...nextPage, endTime: "2026-12-23T13:30:00Z" }),
 	);
-	async function prepareWednesdayLunch() {
+	async function loadWednesdayLunch() {
 		const signIn = await signInToFeedr(
 			feedrCredentials.email,
 			feedrCredentials.password,
@@ -193,18 +202,22 @@ test("fuelr can prepare the first available main on a later menu page, but never
 		assert(typeof signIn === "object");
 		const day = signIn.verifiedUser.lunchCalendar?.[0];
 		assert(day?.status === "scheduled");
-		return prepareDraft(day, signIn.verifiedUser.profile);
+		return day;
 	}
-	const draft = await prepareWednesdayLunch();
+	const loaded = await loadWednesdayLunch();
+	const vendor = loaded.deliveries[0]?.vendors[0];
+	assert.equal(vendor?.sides?.at(1)?.name, "Peas");
+	assert.equal(vendor?.drinks?.at(1)?.name, "Water");
+	const profile = { allergies: [], dietaryPreferences: [] };
+	const draft = prepareDraft(loaded, profile);
 	assert(draft.status === "draft");
 	assert.equal(draft.items[0]?.name, "Chicken bowl");
 	assert.partialDeepStrictEqual(await requests[2]?.json(), {
 		variables: { date: wednesdayMenu.date, offset: 1 },
 	});
-	assert.partialDeepStrictEqual(await prepareWednesdayLunch(), {
-		status: "scheduled",
-		noDraftReason: { unchecked: "menu" },
-	});
+	const changedDelivery = await loadWednesdayLunch();
+	assert.equal(changedDelivery.deliveries[0]?.status, "unknown");
+	assert.equal(prepareDraft(changedDelivery, profile).status, "scheduled");
 	assert.equal(requests.length, 6);
 });
 

@@ -160,13 +160,17 @@ function lunchDialog(
 	if (day?.status === "purchase") {
 		const view = purchaseView(day);
 		if (day.feedrMenuDate)
-			view.blocks.push(fullMenuButton(account.officeId, day.feedrMenuDate));
+			view.blocks.push(
+				fullMenuButton(account.officeId, day.feedrMenuDate, day.nutritionGoals),
+			);
 		return view;
 	}
 	if (day && showsOrderStatus(day)) {
 		const view = lunchOrderView(day, account.office);
 		if (day.feedrMenuDate)
-			view.blocks.push(fullMenuButton(account.officeId, day.feedrMenuDate));
+			view.blocks.push(
+				fullMenuButton(account.officeId, day.feedrMenuDate, day.nutritionGoals),
+			);
 		return view;
 	}
 	const view: ModalView = {
@@ -226,6 +230,8 @@ function lunchDialog(
 	if (day.deliveries.every((delivery) => delivery.status === "ended"))
 		view.blocks.push(planContext("You have no order on Feedr."));
 	if (day.deliveries.some((delivery) => delivery.status !== "empty-menu"))
-		view.blocks.push(fullMenuButton(account.officeId, day.feedrMenuDate));
+		view.blocks.push(
+			fullMenuButton(account.officeId, day.feedrMenuDate, day.nutritionGoals),
+		);
 	return view;
 }

@@ -10,7 +10,7 @@ import {
 import { FileMigrationProvider, Migrator } from "kysely/migration";
 import { Pool } from "pg";
 import type { LunchOrder } from "#src/lunch/orders.ts";
-import type { SavedDraft } from "#src/lunch/plan.ts";
+import type { NutritionGoal, SavedDraft } from "#src/lunch/plan.ts";
 import type { ReviewedLunch } from "#src/lunch/reviewed-lunch.ts";
 import type {
 	FeedrPurchaseEvidence,
@@ -29,11 +29,21 @@ export interface Database {
 		encrypted_feedr_session: Buffer | null;
 		feedr_profile_fingerprint: Buffer | null;
 		plan_revision: Generated<number>;
+		nutrition_goals: JSONColumnType<
+			readonly NutritionGoal[],
+			string | undefined,
+			string
+		>;
 	};
 	lunch: {
 		account_id: string;
 		feedr_office_id: string;
 		delivery_date: ColumnType<Date, string, string>;
+		nutrition_goals_override: JSONColumnType<
+			readonly NutritionGoal[] | null,
+			string | null,
+			string | null
+		>;
 		draft_order: JSONColumnType<
 			SavedDraft | null,
 			string | null,

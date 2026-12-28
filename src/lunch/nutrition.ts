@@ -4,6 +4,11 @@ const nutrient = z.enum(["calories", "protein", "carbs", "fat"]);
 export const nutrients = nutrient.options;
 export type Nutrient = z.infer<typeof nutrient>;
 
+// Adding decimal amounts can turn an exact target of 499.9 kcal into 499.90000000000003.
+export function sameNutritionAmount(left: number, right: number) {
+	return left === right || Math.abs(left - right) <= 1e-9;
+}
+
 // Calories are in kcal. Protein, carbs, and fat are in grams.
 export const nutritionFigures = z.partialRecord(
 	nutrient,

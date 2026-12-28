@@ -69,6 +69,7 @@ import {
 	lunchDelivery,
 	lunchOnDate,
 	menuDelivery,
+	menusWithNutrition,
 	parkDeli,
 } from "../simulated-feedr-menu.ts";
 import { createTestDatabase } from "./database.ts";
@@ -81,7 +82,8 @@ type SlackRequestPayload =
 			view: Pick<
 				ViewSubmitAction["view"],
 				"id" | "callback_id" | "private_metadata" | "external_id"
-			>;
+			> &
+				Partial<Pick<ViewSubmitAction["view"], "state">>;
 	  })
 	| (Pick<
 			ViewClosedAction,
@@ -111,7 +113,7 @@ type SlackRequestPayload =
 				Partial<
 					Pick<
 						NonNullable<BlockButtonAction["view"]>,
-						"id" | "previous_view_id"
+						"id" | "previous_view_id" | "callback_id"
 					>
 				>;
 	  })
@@ -299,14 +301,19 @@ function lunchDialogClosedPayload(
 	} satisfies SlackRequestPayload;
 }
 
-function selectMenuVendor(view: ModalView, vendor: string) {
+function selectDialogOption(view: ModalView, optionLabel: string) {
 	const picker = view.blocks
 		.flatMap((block) =>
 			block.type === "actions" && "elements" in block ? block.elements : [],
 		)
-		.find((element) => element.type === "static_select");
+		.filter((element) => element.type === "static_select")
+		.find((element) =>
+			element.options?.some((option) =>
+				option.text.text.startsWith(optionLabel),
+			),
+		);
 	const option = picker?.options?.find((option) =>
-		option.text.text.startsWith(vendor),
+		option.text.text.startsWith(optionLabel),
 	);
 	assert(picker?.action_id && option?.value);
 	return {
@@ -314,9 +321,10 @@ function selectMenuVendor(view: ModalView, vendor: string) {
 		api_app_id: "A1",
 		user: { id: "U1", username: "test-user" },
 		team: { id: "T1", domain: "test-workspace" },
-		trigger_id: "vendor-picker",
+		trigger_id: "select-option",
 		view: {
 			id: "menu-dialog",
+			callback_id: view.callback_id,
 			hash: "current-dialog",
 			private_metadata: view.private_metadata ?? "",
 		},
@@ -3124,7 +3132,7 @@ test("a Slack member can compare both vendors’ £1 Waters and the bowl’s opt
 	);
 	assert.match(JSON.stringify(drinks), /Orange juice · £2.*Water · £1/);
 	const deliDrinks = await server.nextDialog(
-		selectMenuVendor(drinks, "Park Deli"),
+		selectDialogOption(drinks, "Park Deli"),
 		"views.update",
 	);
 	assert.match(JSON.stringify(deliDrinks), /Water · £1/);
@@ -3287,7 +3295,7 @@ test("Full menu keeps nutrition visible across vendors and categories, and Item 
 		/Orange juice · £2\\n88 kcal · 1 g protein · 21 g carbs · 0 g fat/,
 	);
 	const deli = await server.nextDialog(
-		selectMenuVendor(drinks, "Park Deli"),
+		selectDialogOption(drinks, "Park Deli"),
 		"views.update",
 	);
 	assert.match(
@@ -4380,4 +4388,104 @@ test("opening the Messages tab in Slack does not refresh the lunch plan on Home"
 	});
 	assert.equal(messagesResponse.status, 200);
 	assert.deepEqual(slackApiCalls, []);
+});
+
+test("saving a protein target in Slack updates Home, the order review, and Full menu without placing an order", async (testContext) => {
+	testContext.mock.timers.enable({ apis: ["Date"], now: planLoadedAt });
+	const { kitchen } = menusWithNutrition();
+	const user = {
+		...alexFeedrUser,
+		upcomingCcMenus: [lunchOnDate("2026-12-23", kitchen)],
+	} satisfies FeedrAccountData;
+	const server = await startTestServer(testContext, {
+		feedrResponses: [
+			...feedrSignInResponses(user),
+			feedrAccountResponse(user),
+			feedrAccountResponse(user),
+			feedrAccountResponse(user),
+			feedrMenuResponse({ ...menuDelivery, vendorMenus: [kitchen] }),
+		],
+	});
+	const home = await server.connectMember("U1");
+	assert.match(JSON.stringify(home), /Chicken bowl/);
+	assert.doesNotMatch(JSON.stringify(home), /g protein/);
+	const settings = await server.nextHome(
+		"U1",
+		homeButtonClick(home, "Settings"),
+	);
+	const nextCall = server.slackApiCalls.length;
+	await server.postSignedRequest(homeButtonClick(settings, "Edit goals"));
+	await testContext.waitFor(() => assert(server.slackApiCalls[nextCall + 1]));
+	const editor = server.slackApiCalls[nextCall + 1]?.args.view;
+	assert(editor?.type === "modal");
+	assert.match(JSON.stringify(editor.blocks), /All lunches.*No goals/);
+	const withProtein = await server.nextDialog(
+		selectDialogOption(editor, "Protein"),
+		"views.update",
+	);
+	const input = withProtein.blocks.find(
+		(block) => block.type === "input" && "element" in block,
+	);
+	assert(input && "element" in input && input.element.type === "number_input");
+	assert.equal(input.label?.text, "Protein per lunch (g)");
+	const blockId = input.block_id;
+	const amountAction = input.element.action_id;
+	assert(blockId && amountAction);
+	assert.equal(withProtein.submit?.text, "Save goals");
+	const { callback_id, private_metadata } = withProtein;
+	assert(callback_id && private_metadata);
+	const submitProteinGoal = (value: string | null) =>
+		server.postSignedRequest({
+			type: "view_submission",
+			api_app_id: "A1",
+			trigger_id: "save-goals",
+			team: { id: "T1", domain: "test-workspace" },
+			user: { id: "U1", name: "Alex" },
+			view: {
+				id: "V1",
+				callback_id,
+				private_metadata,
+				state: {
+					values: {
+						[blockId]: { [amountAction]: { type: "number_input", value } },
+					},
+				},
+			},
+		});
+	const incomplete = await submitProteinGoal(null);
+	assert.partialDeepStrictEqual(await incomplete.json(), {
+		response_action: "errors",
+		errors: { [blockId]: "Enter zero or a positive number." },
+	});
+	const beforeSave = server.slackApiCalls.length;
+	const saved = await submitProteinGoal("49");
+	assert.partialDeepStrictEqual(await saved.json(), {
+		response_action: "update",
+	});
+	await testContext.waitFor(() => assert(server.slackApiCalls[beforeSave + 1]));
+	const updated = server.slackApiCalls[beforeSave + 1]?.args.view;
+	assert(updated?.type === "home");
+	assert.match(
+		JSON.stringify(updated),
+		/Lentil salad.*Orange slaw.*Peas.*Orange juice.*£18.*49 g protein/,
+	);
+	const { dialog } = await server.openLunchDialog(updated, "Review order");
+	assert.match(JSON.stringify(dialog.blocks), /49 g protein.*On target/);
+	assert.doesNotMatch(JSON.stringify(dialog.blocks), /kcal|g carbs|g fat/);
+	const menu = await server.openMenu(dialog);
+	assert.match(
+		JSON.stringify(menu.blocks),
+		/All macros.*Chicken bowl.*30 g protein/,
+	);
+	assert.doesNotMatch(JSON.stringify(menu.blocks), /410 kcal/);
+	const allMacros = await server.nextDialog(
+		dialogButtonClick(menu, "All macros"),
+		"views.update",
+	);
+	assert.match(
+		JSON.stringify(allMacros.blocks),
+		/My goals.*410 kcal.*30 g protein/,
+	);
+	for (const request of server.feedrRequests)
+		assert.doesNotMatch(await request.text(), /\bmutation\b/);
 });

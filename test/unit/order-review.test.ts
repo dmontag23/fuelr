@@ -260,6 +260,45 @@ test("the order review shows zero fat as “0 g” and missing calories as “Un
 	);
 });
 
+test("the review recognises a 499.9 kcal lunch as on target and explains why it used calories when protein is missing", () => {
+	const plan = createSampleLunchPlan();
+	const monday = plan.days[0];
+	assert(monday?.status === "draft");
+	const draft = {
+		...monday,
+		items: [
+			{ name: "Salad", calories: 407.5, price: 900 },
+			{ name: "Lemonade", calories: 72.6, price: 235 },
+			{ name: "Orange soda", calories: 19.8, price: 235 },
+		].map(({ name, calories, price }) => ({
+			feedrOfferId: name,
+			feedrItemId: name,
+			name,
+			quantity: 1,
+			unitPricePence: price,
+			nutritionPerServing: { calories: { amount: calories } },
+		})),
+		nutritionGoals: [
+			{ nutrient: "protein", target: 40 },
+			{ nutrient: "calories", target: 499.9 },
+		],
+	} satisfies DraftLunch;
+	const review = lunchDetailsView(plan.account, draft);
+	assert.equal(
+		reviewSections(review).at(-1)?.[0],
+		"*Protein*\nUnavailable\n\n*499.9 kcal*\n🎯 On target",
+	);
+	assert.match(
+		JSON.stringify(review.blocks),
+		/compared lunches by calories instead/,
+	);
+	draft.nutritionGoals.pop();
+	assert.match(
+		JSON.stringify(lunchDetailsView(plan.account, draft).blocks),
+		/first suitable main within your credit/,
+	);
+});
+
 test("if the user has no nutrition goals, the order review shows the cost of all portions and hides nutrition figures", () => {
 	const plan = createSampleLunchPlan();
 	const thursday = {

@@ -28,6 +28,7 @@ import {
 	noLunchPlannedLabel,
 	partialMenuNotice,
 } from "./missing-draft.ts";
+import { draftGoalSummary } from "./nutrition.ts";
 import {
 	purchaseSummary,
 	unsentOrderMessage,
@@ -144,6 +145,7 @@ function lunchSummary(day: LunchDay) {
 		return formatItemDescription(item, options);
 	});
 	const { totalPence } = priceLunch(day.items);
+	const goals = draftGoalSummary(day);
 	const deadline = formatOrderDeadline(day.date, {
 		deadline: day.deadline,
 		status: "open",
@@ -156,6 +158,7 @@ function lunchSummary(day: LunchDay) {
 				text: { type: "plain_text", text: items.join("\n") },
 			} satisfies SectionBlock,
 			planContext(`${day.vendor} · ${formatPrice(totalPence)}`),
+			...(goals ? [planContext(goals)] : []),
 			...(deadline ? [planContext(deadline)] : []),
 		],
 	};

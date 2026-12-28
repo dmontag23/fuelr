@@ -10,9 +10,13 @@ import {
 	officeTimeZone,
 	readLunchCalendar,
 } from "./lunch-calendar.ts";
-import { completeCalendarMains } from "./lunch-menu.ts";
+import { completeCalendarMenu } from "./lunch-menu.ts";
 import { feedrOrderPage, readLunchOrders } from "./lunch-orders.ts";
-import { menuItemFilters, menuOfferFields } from "./menu-offers.ts";
+import {
+	menuFilters,
+	menuOfferFields,
+	vendorMenuFields,
+} from "./menu-offers.ts";
 import { discardFailedNutritionField, nutritionFields } from "./nutrition.ts";
 import {
 	discardFailedProfileField,
@@ -56,7 +60,7 @@ async function fetchLunchPlanPage(
 ) {
 	const result = await fetchFeedrQuery(session, {
 		operationName: "FuelrLunchPlan",
-		query: `query FuelrLunchPlan($main: CCMenuItemFilters!, $otherItems: CCMenuItemFilters!, $orders: CCUserOrderQueryInput!, $includeCalendar: Boolean!) {
+		query: `query FuelrLunchPlan($offset: Int!, $main: CCMenuItemFilters!, $side: CCMenuItemFilters!, $drink: CCMenuItemFilters!, $orders: CCUserOrderQueryInput!, $includeCalendar: Boolean!) {
 			me {
 				id fullName account { id name } accountLocation { id label timezone }
 				wallet { balance }
@@ -86,27 +90,18 @@ async function fetchLunchPlanPage(
 						orderedItems(input: {acrossAllLocations: false}) { items { id } }
 						timeslots {
 							startTime endTime ordersAreOpen ordersCloseTime
-							vendorMenus(input: {}) {
-								vendor { id companyName currency }
-								main: menuItems(limit: 200, filters: $main) {
-									pageInfo { offset count hasMore }
-									items { ${menuOfferFields} }
-								}
-								otherItems: menuItems(limit: 200, filters: $otherItems) {
-									pageInfo { count }
-									items { quantityRemaining liveMenuItem { _id } }
-								}
-							}
+							vendorMenus(input: {}) { ${vendorMenuFields} }
 						}
 					}
 				}
 			}
-		}`,
+		}
+		fragment MenuOffer on CCMenuItem { ${menuOfferFields} }`,
 		variables: {
 			orders: { ...period, limit: 50, offset },
 			includeCalendar: offset === 0,
-			main: menuItemFilters("main"),
-			otherItems: menuItemFilters("side", "drink"),
+			offset: 0,
+			...menuFilters,
 		},
 	});
 	if (result === "unauthenticated") return result;
@@ -174,8 +169,11 @@ async function fetchLunchPlanPage(
 			typeof path[7] === "number" ? slot?.vendorMenus?.[path[7]] : undefined;
 		if (day.lunch && path[4] === "availableSubsidy")
 			day.lunch.availableSubsidy = undefined;
-		else if (menu && path[8] === "main") menu.main = undefined;
-		else if (menu && path[8] === "otherItems") menu.otherItems = undefined;
+		else if (
+			menu &&
+			(path[8] === "main" || path[8] === "side" || path[8] === "drink")
+		)
+			menu[path[8]] = undefined;
 		else if (menu) {
 			menu.vendor = undefined;
 			menu.main = undefined;
@@ -251,7 +249,7 @@ async function readFeedrAccount(session: FeedrSession) {
 	const timeZone = user.accountLocation.timezone;
 	const calendar = user.upcomingCcMenus;
 	for (const day of calendar ?? [])
-		await completeCalendarMains(session, user, day);
+		await completeCalendarMenu(session, user, day);
 	// A failed page must never turn a previously accepted order into a cancellation.
 	const lunchOrders = await readAllOrderPages(
 		session,

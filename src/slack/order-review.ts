@@ -5,7 +5,11 @@ import type {
 	ModalView,
 	SectionBlock,
 } from "@slack/types";
-import { lunchNutrition, type NutritionFigures } from "#src/lunch/nutrition.ts";
+import {
+	lunchNutrition,
+	type NutritionFigures,
+	sameNutritionAmount,
+} from "#src/lunch/nutrition.ts";
 import {
 	type DraftLunch,
 	type LunchPlan,
@@ -21,7 +25,7 @@ import {
 	planContext,
 } from "./format.ts";
 import { fullMenuButton } from "./lunch-menu.ts";
-import { formatNutritionFigure } from "./nutrition.ts";
+import { formatNutritionFigure, missingGoalExplanation } from "./nutrition.ts";
 
 // Slack stacks these columns on phones. Keep each pair together in one frame.
 function reviewRow(
@@ -58,10 +62,9 @@ function nutritionSummary(
 				const direction = target === "maximise" ? "Maximise" : "Minimise";
 				return `*${heading}*\n${direction} ${nutrient}`;
 			}
-			const comparison =
-				total.amount === target
-					? "🎯 On target"
-					: `Your goal is ${target} ${unit}`;
+			const comparison = sameNutritionAmount(total.amount, target)
+				? "🎯 On target"
+				: `Your goal is ${target} ${unit}`;
 			return `*${heading}*\n${comparison}`;
 		})
 		.join("\n\n");
@@ -138,6 +141,7 @@ function reviewBlocks(draft: DraftLunch, office: string): KnownBlock[] {
 	const totals = draft.nutritionGoals.length
 		? lunchNutrition(lines).totals
 		: {};
+	const explanation = missingGoalExplanation(draft.nutritionGoals, totals);
 	const date = `${formatDeliveryDate(draft.date)} ${draft.date.year}`;
 	const delivery = formatDeliveryWindow(draft.deliveryStart, draft.deliveryEnd);
 	return [
@@ -148,6 +152,7 @@ function reviewBlocks(draft: DraftLunch, office: string): KnownBlock[] {
 		planContext(`${draft.vendor} → ${office}`),
 		...lines.map(reviewItem),
 		reviewSummary(draft, totalPence, totals),
+		...(explanation ? [planContext(explanation)] : []),
 	];
 }
 
@@ -161,7 +166,11 @@ export function orderReviewView(
 		close: { type: "plain_text", text: "Close" },
 		blocks: [
 			...reviewBlocks(draft, account.office),
-			fullMenuButton(account.officeId, draft.feedrMenuDate),
+			fullMenuButton(
+				account.officeId,
+				draft.feedrMenuDate,
+				draft.nutritionGoals,
+			),
 		],
 	};
 }

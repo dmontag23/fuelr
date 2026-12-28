@@ -8,14 +8,16 @@ import type {
 import type { Button, ModalView } from "@slack/types";
 import { z } from "zod";
 import type { AccountAccess } from "#src/accounts/account-access.ts";
-import type { LunchMenu, MenuRequest } from "#src/lunch/menu.ts";
+import type { MenuRequest } from "#src/lunch/menu.ts";
+import { nutrients } from "#src/lunch/nutrition.ts";
 import type { OrderReviews } from "#src/lunch/order-reviews.ts";
 import type { LunchDay } from "#src/lunch/plan.ts";
-import { updateDialog } from "./dialog.ts";
+import { parseSlackJson, updateDialog } from "./dialog.ts";
 import {
 	fullMenuAction,
 	fullMenuView,
 	itemNutritionAction,
+	type MenuForDisplay,
 	menuItemView,
 	menuMessage,
 	menuNavigation,
@@ -29,6 +31,11 @@ import {
 const menuRequest = z.object({
 	officeId: z.string().min(1),
 	feedrMenuDate: z.iso.datetime(),
+	goalNutrients: z
+		.array(z.enum(nutrients))
+		.min(1)
+		.max(nutrients.length)
+		.optional(),
 }) satisfies z.ZodType<MenuRequest>;
 
 const menuDialogId = "lunch_menu";
@@ -60,14 +67,6 @@ function connectionProblemMessage(sessionExpired: boolean) {
 		: "Your Feedr connection has changed. Close this dialog and return to Home.";
 }
 
-function parseSlackJson(value: string | undefined): unknown {
-	try {
-		return value && JSON.parse(value);
-	} catch {
-		return undefined;
-	}
-}
-
 export function registerMenuActions(
 	app: App,
 	accounts: Pick<AccountAccess, "getMemberMenu" | "currentLink">,
@@ -75,7 +74,7 @@ export function registerMenuActions(
 	closeOrderReview: OrderReviews["closeOrderReview"],
 ) {
 	// Each menu belongs to one open Slack dialog. A second device can browse independently.
-	const openMenus = new Map<string, { linkId: string; menu: LunchMenu }>();
+	const openMenus = new Map<string, { linkId: string; menu: MenuForDisplay }>();
 	const nutritionViews = new Map<string, { linkId: string; view: ModalView }>();
 
 	app.action<BlockButtonAction>(
@@ -128,10 +127,11 @@ export function registerMenuActions(
 			});
 			if (!view?.id) throw new Error("Slack didn’t return the menu dialog ID.");
 			const viewId = view.id;
+			const { goalNutrients, ...menuRequestData } = request.data;
 			const result = await accounts.getMemberMenu(
 				{ workspaceId, userId: body.user.id },
 				linkId,
-				request.data,
+				menuRequestData,
 			);
 			if (result.status !== "ready") {
 				const message =
@@ -150,7 +150,7 @@ export function registerMenuActions(
 				);
 				return;
 			}
-			const menu = result.data;
+			const menu = { ...result.data, goalNutrients };
 			openMenus.set(viewId, { linkId, menu });
 			// Slack may never send a close event if the user loses their connection.
 			setTimeout(() => openMenus.delete(viewId), dialogLifetimeMs).unref();

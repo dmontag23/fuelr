@@ -1,4 +1,5 @@
 import { createHmac } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { type Insertable, type Kysely, sql } from "kysely";
 import type { LoadLunchPlan } from "#src/accounts/account-access.ts";
 import type { Database } from "#src/database/postgres.ts";
@@ -13,6 +14,8 @@ import {
 import {
 	draftSnapshot,
 	type LunchDay,
+	type NutritionGoal,
+	nutritionGoalsSchema,
 	type SavedDraft,
 	savedDraftSchema,
 } from "./plan.ts";
@@ -46,12 +49,15 @@ function draftCheckIncomplete(day: LunchDay) {
 	);
 }
 
-function partialMenu(day: LunchAvailability | undefined) {
+function partialMenu(
+	day: LunchAvailability | undefined,
+	needsFullMenu: boolean,
+) {
 	if (day?.status === "unknown") return { loadedVendorNames: [] };
 	if (day?.status !== "scheduled") return;
 	const menus = day.deliveries.flatMap((delivery) => delivery.vendors);
-	const checkedVendors = menus.flatMap(({ id, name, mains }) =>
-		id && name && mains ? [name] : [],
+	const checkedVendors = menus.flatMap(({ id, name, mains, sides, drinks }) =>
+		id && name && mains && (!needsFullMenu || (sides && drinks)) ? [name] : [],
 	);
 	if (checkedVendors.length < menus.length)
 		return { loadedVendorNames: [...new Set(checkedVendors)] };
@@ -61,7 +67,7 @@ export function createLunchPlanLoader(
 	database: Kysely<Database>,
 	profileCheckKey: ArrayBuffer,
 ): LoadLunchPlan {
-	return async (account, saveFeedrSession, verifiedUser) => {
+	return async (account, saveFeedrSession, verifiedUser, goalChange) => {
 		// A second server can start a refresh while Feedr is responding.
 		// Check the revision before saving so a late reply can’t replace the newer plan.
 		const planCheck = await database
@@ -85,7 +91,7 @@ export function createLunchPlanLoader(
 		return database.transaction().execute(async (transaction) => {
 			const connection = await transaction
 				.selectFrom("account")
-				.select("feedr_profile_fingerprint")
+				.select(["feedr_profile_fingerprint", "nutrition_goals"])
 				.where("id", "=", account.accountId)
 				.where("slack_link_id", "=", account.linkId)
 				.where("plan_revision", "=", planCheck.plan_revision)
@@ -140,12 +146,22 @@ export function createLunchPlanLoader(
 					sql<string>`to_char(delivery_date, 'YYYY-MM-DD')`.as("date"),
 					"draft_order",
 					"last_verified_feedr_order",
+					"nutrition_goals_override",
 				])
 				.where((where) => where.and(officeKey))
 				.execute();
+			let defaultNutritionGoals = nutritionGoalsSchema.parse(
+				connection.nutrition_goals,
+			);
+			const goalsByDate = new Map<string, readonly NutritionGoal[]>();
 			const previousOrders = new Map<string, LunchOrder>();
 			const savedDrafts = new Map<string, SavedDraft>();
 			for (const lunch of savedLunches) {
+				if (lunch.nutrition_goals_override !== null)
+					goalsByDate.set(
+						lunch.date,
+						nutritionGoalsSchema.parse(lunch.nutrition_goals_override),
+					);
 				if (lunch.last_verified_feedr_order)
 					previousOrders.set(lunch.date, lunch.last_verified_feedr_order);
 				if (lunch.draft_order) {
@@ -157,7 +173,7 @@ export function createLunchPlanLoader(
 			const calendar = new Map(
 				lunchCalendar?.map((day) => [day.date.toString(), day]),
 			);
-			for (const date of savedDrafts.keys()) {
+			for (const date of [...savedDrafts.keys(), ...goalsByDate.keys()]) {
 				if (!calendar.has(date))
 					calendar.set(date, {
 						date: Temporal.PlainDate.from(date),
@@ -196,13 +212,58 @@ export function createLunchPlanLoader(
 				user.profile,
 				receiptItemsByDate,
 			);
+			// Compare the goals the user edited, not the plan revision. Simply
+			// opening Home on a second device should never discard an edit.
+			const editedLunch = goalChange?.lunch;
+			if (goalChange) {
+				if (
+					editedLunch &&
+					(editedLunch.officeId !== officeId ||
+						!checkedDays.some(
+							(day) => day.date.toString() === editedLunch.date,
+						) ||
+						goalsByDate.has(editedLunch.date) !== editedLunch.hadOwnGoals)
+				)
+					return "stale";
+				const currentGoals =
+					(editedLunch && goalsByDate.get(editedLunch.date)) ??
+					defaultNutritionGoals;
+				if (!isDeepStrictEqual(currentGoals, goalChange.previousGoals))
+					return "stale";
+				if (editedLunch) {
+					if (goalChange.goals === null) goalsByDate.delete(editedLunch.date);
+					else
+						goalsByDate.set(
+							editedLunch.date,
+							nutritionGoalsSchema.parse(goalChange.goals),
+						);
+				} else {
+					defaultNutritionGoals = nutritionGoalsSchema.parse(goalChange.goals);
+					await transaction
+						.updateTable("account")
+						.set({ nutrition_goals: JSON.stringify(defaultNutritionGoals) })
+						.where("id", "=", account.accountId)
+						.execute();
+				}
+			}
+			function clearedLastGoal(date: string) {
+				if (!goalChange?.previousGoals.length) return false;
+				if (editedLunch)
+					return (
+						editedLunch.date === date &&
+						!(goalsByDate.get(date) ?? defaultNutritionGoals).length
+					);
+				return !defaultNutritionGoals.length && !goalsByDate.has(date);
+			}
 			const days = checkedDays.map((day): LunchDay => {
 				const date = day.date.toString();
+				const nutritionGoals = goalsByDate.get(date) ?? defaultNutritionGoals;
 				const lunch =
 					day.status === "scheduled"
 						? prepareDraft(day, user.profile, {
 								previousDraft: savedDrafts.get(date),
-								profileChanged,
+								nutritionGoals,
+								resetPreviousPick: profileChanged || clearedLastGoal(date),
 							})
 						: day;
 				return {
@@ -211,7 +272,12 @@ export function createLunchPlanLoader(
 						lunch.status === "draft" && {
 							checkoutProblem: checkoutProblem(user, day, lunch.items),
 						}),
-					partialMenu: partialMenu(calendar.get(date)),
+					nutritionGoals,
+					hasOwnGoals: goalsByDate.has(date),
+					partialMenu: partialMenu(
+						calendar.get(date),
+						nutritionGoals.length > 0,
+					),
 				};
 			});
 			const hasFailedChecks =
@@ -225,23 +291,35 @@ export function createLunchPlanLoader(
 			const obsoleteDraftDates: string[] = [];
 			const draftsToRecheck = new Set(savedDrafts.keys());
 			for (const day of days) {
-				if (!lunchOrders || draftCheckIncomplete(day)) continue;
 				const date = day.date.toString();
-				draftsToRecheck.delete(date);
-				const verifiedOrder = verifiedOrders.get(date);
-				if (verifiedOrder || day.status === "draft") {
+				const checked = lunchOrders && !draftCheckIncomplete(day);
+				// A failed refresh keeps the saved food. Removing the last goal
+				// retires that automatic pick even if the menu is missing today.
+				const keepDraft = !checked && !clearedLastGoal(date);
+				if (keepDraft && editedLunch?.date !== date) continue;
+				if (!keepDraft) draftsToRecheck.delete(date);
+				const verifiedOrder = checked
+					? verifiedOrders.get(date)
+					: previousOrders.get(date);
+				const draft = keepDraft
+					? savedDrafts.get(date)
+					: day.status === "draft"
+						? draftSnapshot(day)
+						: undefined;
+				const override = goalsByDate.get(date);
+				if (verifiedOrder || draft || override) {
 					updatedLunches.push({
 						...officeKey,
 						delivery_date: date,
-						draft_order:
-							day.status === "draft"
-								? JSON.stringify(draftSnapshot(day))
-								: null,
+						draft_order: draft ? JSON.stringify(draft) : null,
 						last_verified_feedr_order: verifiedOrder
 							? JSON.stringify(verifiedOrder)
 							: null,
+						nutrition_goals_override: override
+							? JSON.stringify(override)
+							: null,
 					});
-				} else if (savedDrafts.has(date)) {
+				} else if (savedDrafts.has(date) || editedLunch?.date === date) {
 					obsoleteDraftDates.push(date);
 				}
 			}
@@ -278,6 +356,9 @@ export function createLunchPlanLoader(
 							.columns(["account_id", "feedr_office_id", "delivery_date"])
 							.doUpdateSet(({ ref }) => ({
 								draft_order: ref("excluded.draft_order"),
+								nutrition_goals_override: ref(
+									"excluded.nutrition_goals_override",
+								),
 								last_verified_feedr_order: ref(
 									"excluded.last_verified_feedr_order",
 								),
@@ -305,6 +386,8 @@ export function createLunchPlanLoader(
 				const menu = calendar.get(date);
 				planByDate.set(date, {
 					status: "purchase",
+					nutritionGoals: goalsByDate.get(date) ?? defaultNutritionGoals,
+					hasOwnGoals: goalsByDate.has(date),
 					date: Temporal.PlainDate.from(date),
 					feedrMenuDate:
 						menu?.status === "scheduled" ? menu.feedrMenuDate : undefined,
@@ -316,6 +399,7 @@ export function createLunchPlanLoader(
 			}
 			return {
 				account: { name, company, office, officeId },
+				defaultNutritionGoals,
 				days: [...planByDate.values()].sort((a, b) =>
 					Temporal.PlainDate.compare(a.date, b.date),
 				),

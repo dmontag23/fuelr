@@ -6,7 +6,7 @@ import {
 	includesChosenItem,
 } from "./draft-items.ts";
 import { isCondiment } from "./menu.ts";
-import { lunchNutrition } from "./nutrition.ts";
+import { lunchNutrition, sameNutritionAmount } from "./nutrition.ts";
 import {
 	type LunchItem,
 	type LunchOption,
@@ -39,14 +39,19 @@ export function isBetterLunch(candidate: RankedLunch, current?: RankedLunch) {
 	if (!current) return true;
 	for (const [index, score] of candidate.scores.entries()) {
 		const otherScore = current.scores[index];
-		if (otherScore === undefined || score === otherScore) continue;
-		// Adding decimal portions in a different order can change the last digit.
-		if (Math.abs(score - otherScore) > 1e-9) return score < otherScore;
+		if (otherScore !== undefined && !sameNutritionAmount(score, otherScore))
+			return score < otherScore;
 	}
+	// Without a measurable goal, use the first suitable main even if the
+	// previous goal picked another lunch with several extras.
+	if (
+		candidate.scores.length &&
+		candidate.scores.every((score) => score === Infinity)
+	)
+		return false;
 	if (candidate.isPreviousDraft !== current.isPreviousDraft)
 		return candidate.isPreviousDraft;
-	// Without a measurable goal, keep the first suitable main.
-	if (candidate.scores.every((score) => score === Infinity)) return false;
+	if (!candidate.scores.length) return false;
 	return (
 		candidate.additions < current.additions ||
 		(candidate.additions === current.additions &&

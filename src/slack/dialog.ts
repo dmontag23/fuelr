@@ -20,3 +20,11 @@ export async function updateDialog(
 		return false;
 	}
 }
+
+export function parseSlackJson(value: string | undefined): unknown {
+	try {
+		return value && JSON.parse(value);
+	} catch {
+		return undefined;
+	}
+}

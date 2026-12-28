@@ -14,6 +14,9 @@ export async function up(database: Kysely<unknown>) {
 		.addColumn("slack_linked_at", "timestamptz")
 		.addColumn("encrypted_feedr_session", "bytea")
 		.addColumn("feedr_profile_fingerprint", "bytea")
+		.addColumn("nutrition_goals", "jsonb", (column) =>
+			column.notNull().defaultTo(sql`'[]'::jsonb`),
+		)
 		.addColumn("plan_revision", "integer", (column) =>
 			column.notNull().defaultTo(0),
 		)

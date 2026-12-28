@@ -526,11 +526,13 @@ test("Home and View order distinguish £0 credit left from an unknown balance wh
 });
 
 test("fuelr ignores stock and ordering availability for a different vendor or delivery when showing an ordered Water", async (testContext) => {
+	const drink = wednesdayDelivery.vendorMenus[0]?.drink;
+	assert(drink);
 	const soldOutVendor = {
 		vendor: { id: orderedWater.vendor.id },
-		otherItems: {
-			pageInfo: { count: 1 },
-			items: [{ quantityRemaining: 0, liveMenuItem: { _id: "water" } }],
+		drink: {
+			...drink,
+			items: drink.items.map((item) => ({ ...item, quantityRemaining: 0 })),
 		},
 	};
 	const timeslots = [

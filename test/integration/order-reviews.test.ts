@@ -19,7 +19,12 @@ import {
 	createOrderReviews,
 	type OrderReviews,
 } from "#src/lunch/order-reviews.ts";
-import { type DraftLunch, draftSnapshot } from "#src/lunch/plan.ts";
+import {
+	type DraftLunch,
+	draftSnapshot,
+	type NutritionGoal,
+	type NutritionGoalChange,
+} from "#src/lunch/plan.ts";
 import { lunchDetailsView } from "#src/slack/lunch-availability.ts";
 import { lunchNutritionView } from "#src/slack/nutrition.ts";
 import {
@@ -29,6 +34,7 @@ import {
 	feedrCredentials,
 	orderedWater,
 	simulateFeedrApiResponses,
+	wednesdayOrders,
 } from "../simulated-feedr-api-responses.ts";
 import {
 	bowlOnReceipt,
@@ -44,6 +50,7 @@ import {
 	exampleKitchen,
 	kitchenMenu,
 	lunchOnDate,
+	menusWithNutrition,
 	parkDeli,
 } from "../simulated-feedr-menu.ts";
 import { createTestDatabase } from "./database.ts";
@@ -1575,4 +1582,471 @@ test("a bowl with Rice and a bowl with Greens share the vendor’s stock and ord
 			{ reviewItemIndex: 0, feedrOrderItemId: 101 },
 		],
 	);
+});
+
+test("saving, overriding, and clearing protein goals replans only lunches that follow those goals, even after a restart", async (testContext) => {
+	await using database = await openDatabase(
+		await createTestDatabase(testContext),
+	);
+	const { kitchen, deli } = menusWithNutrition();
+	const bothMenus = {
+		...alexFeedrUser,
+		upcomingCcMenus: [
+			lunchOnDate("2026-12-21", kitchen, deli),
+			lunchOnDate("2026-12-22", kitchen, deli),
+		],
+	} satisfies FeedrAccountData;
+	const { owner, account } = await openMondayReview(
+		testContext,
+		database,
+		...Array.from({ length: 8 }, () => feedrAccountResponse(bothMenus)),
+	);
+	const defaults = [
+		{ nutrient: "protein", target: 45 },
+	] satisfies NutritionGoal[];
+	const justMonday = [
+		{ nutrient: "protein", target: 40 },
+	] satisfies NutritionGoal[];
+	const mondayScope = {
+		officeId: account.officeId,
+		date: "2026-12-21",
+		hadOwnGoals: false,
+	};
+	const overriddenMonday = { ...mondayScope, hadOwnGoals: true };
+
+	async function checkDrafts(
+		change: NutritionGoalChange,
+		expectedMains: string[],
+	) {
+		const { accounts } = await startOrderService(database);
+		const result = await accounts.saveNutritionGoals(
+			member,
+			owner.linkId,
+			change,
+		);
+		assert.equal(result.status, "ready");
+		assert.deepEqual(
+			result.data.days.map((day) => {
+				assert.equal(day.status, "draft");
+				return day.items[0]?.name;
+			}),
+			expectedMains,
+		);
+		return result.data;
+	}
+
+	const wrap = "Chicken wrap";
+	const salad = "Lentil salad";
+	const bowl = "Chicken bowl";
+	await checkDrafts({ previousGoals: [], goals: defaults }, [wrap, wrap]);
+	await checkDrafts(
+		{ previousGoals: defaults, goals: justMonday, lunch: mondayScope },
+		[salad, wrap],
+	);
+	await checkDrafts(
+		{ previousGoals: justMonday, goals: null, lunch: overriddenMonday },
+		[wrap, wrap],
+	);
+	await checkDrafts(
+		{ previousGoals: defaults, goals: [], lunch: mondayScope },
+		[bowl, wrap],
+	);
+	await checkDrafts({ previousGoals: defaults, goals: justMonday }, [
+		bowl,
+		salad,
+	]);
+	const { accounts } = await startOrderService(database);
+	const refreshed = await accounts.getMemberPlan(member);
+	assert.equal(refreshed.status, "ready");
+	assert.deepEqual(refreshed.data.defaultNutritionGoals, justMonday);
+	assert.deepEqual(
+		refreshed.data.days.map((day) => day.nutritionGoals),
+		[[], justMonday],
+	);
+	await checkDrafts(
+		{ previousGoals: [], goals: null, lunch: overriddenMonday },
+		[salad, salad],
+	);
+	await checkDrafts({ previousGoals: justMonday, goals: [] }, [bowl, bowl]);
+});
+
+test("if the iPhone changes Monday’s lunch, the Mac cannot overwrite the new goals or place the old order", async (testContext) => {
+	await using database = await openDatabase(
+		await createTestDatabase(testContext),
+	);
+	const { kitchen } = menusWithNutrition();
+	const mondayMenu = {
+		...alexFeedrUser,
+		upcomingCcMenus: [lunchOnDate("2026-12-21", kitchen)],
+	};
+	const service = await openMondayReview(
+		testContext,
+		database,
+		...Array.from({ length: 4 }, () => feedrAccountResponse(mondayMenu)),
+	);
+	const { accounts, owner, reviewId } = service;
+	const phone = await accounts.saveNutritionGoals(member, owner.linkId, {
+		previousGoals: [],
+		goals: [{ nutrient: "protein", target: 49 }],
+	});
+	assert.equal(phone.status, "ready");
+	const mac = await accounts.saveNutritionGoals(member, owner.linkId, {
+		previousGoals: [],
+		goals: [{ nutrient: "calories", target: 600 }],
+	});
+	assert.equal(mac.status, "stale");
+	assert.equal(
+		await service.confirmOrderReview(owner, reviewId),
+		"review-changed",
+	);
+	const current = await accounts.getMemberPlan(member);
+	assert.equal(current.status, "ready");
+	assert.deepEqual(current.data.defaultNutritionGoals, [
+		{ nutrient: "protein", target: 49 },
+	]);
+	const day = current.data.days[0];
+	assert(day?.status === "draft");
+	assert.deepEqual(
+		day.items.map((item) => item.name),
+		["Lentil salad", "Orange slaw", "Peas", "Orange juice"],
+	);
+	for (const request of service.requests)
+		assert.doesNotMatch(await request.text(), /\bmutation\b/);
+});
+
+function menuWithPeasAndFeta() {
+	const { kitchen } = menusWithNutrition();
+	const peas = kitchen.side.items[1];
+	const juice = kitchen.drink.items[0];
+	assert(peas && juice);
+	peas.liveVariation.priceCustomerFacing = 150;
+	peas.liveMenuItem.macros_protein = 5;
+	peas.liveMenuItem.options = [
+		{
+			_id: "toppings",
+			name: "Add-ons",
+			minQty: 0,
+			maxQty: 1,
+			optionType: "ticks",
+			qtyPerPerson: null,
+			items: [
+				{
+					_id: "extra-feta",
+					price: 50,
+					item: {
+						_id: "feta",
+						name: "Feta",
+						isActive: true,
+						allergens: ["milk"],
+						dietaries: [],
+						macros_protein: 1,
+					},
+				},
+			],
+		},
+	];
+	const topping = peas.liveMenuItem.options[0]?.items[0];
+	assert(topping);
+	const user = {
+		...alexFeedrUser,
+		upcomingCcMenus: [lunchOnDate("2026-12-21", kitchen)],
+	} satisfies FeedrAccountData;
+	return { peas, juice, topping, user };
+}
+
+async function reviewSaladWithSidesAndDrink(
+	testContext: TestContext,
+	database: Kysely<Database>,
+	...responses: Response[]
+) {
+	const service = await openMondayReview(
+		testContext,
+		database,
+		feedrAccountResponse(menuWithPeasAndFeta().user),
+		...responses,
+	);
+	const { accounts, owner } = service;
+	const plan = await accounts.saveNutritionGoals(member, owner.linkId, {
+		previousGoals: [],
+		goals: [{ nutrient: "protein", target: 49 }],
+	});
+	assert.equal(plan.status, "ready");
+	const lunch = plan.data.days[0];
+	assert(lunch?.status === "draft");
+	assert.deepEqual(
+		lunch.items.flatMap((item) => [
+			item.name,
+			...(item.options ?? []).map((option) => option.name),
+		]),
+		["Lentil salad", "Orange slaw", "Peas", "Feta", "Orange juice"],
+	);
+	const reviewId = await service.openOrderReview(
+		owner,
+		plan.data.account,
+		lunch,
+	);
+	assert(reviewId);
+	return { ...service, reviewId };
+}
+
+test("fuelr places the reviewed salad, two sides, a topping on the Peas, and one drink for exactly £18", async (testContext) => {
+	await using database = await openDatabase(
+		await createTestDatabase(testContext),
+	);
+	const receipt = {
+		...mondayReceipt,
+		subtotal: 18,
+		subsidyCreditsUsed: 18,
+		itemsByVendor: [
+			{
+				vendor: { id: "kitchen" },
+				items: ["Lentil salad", "Orange slaw", "Peas", "Orange juice"].map(
+					(name, index) => ({
+						...bowlOnReceipt,
+						name,
+						id: index + 1,
+						price: [11, 3, 2, 2][index] ?? 0,
+						liveMenuItem: { coreLiveItem: { _id: name } },
+						options: {
+							items:
+								name === "Peas"
+									? [
+											{
+												...riceOnReceipt,
+												name: "Feta",
+												unitPrice: 0.5,
+												liveMenuItem: { _id: "feta" },
+											},
+										]
+									: [],
+						},
+					}),
+				),
+			},
+		],
+	};
+	const service = await reviewSaladWithSidesAndDrink(
+		testContext,
+		database,
+		feedrAccountResponse(menuWithPeasAndFeta().user),
+		...receiptResponses(receipt),
+	);
+	assert.equal(
+		await service.confirmOrderReview(service.owner, service.reviewId),
+		"ordered",
+	);
+	const purchase = service.requests[2];
+	assert(purchase);
+	assert.partialDeepStrictEqual(await purchase.json(), {
+		variables: {
+			input: {
+				items: [
+					{ coreId: "Lentil salad", quantity: 1, options: [] },
+					{ coreId: "Orange slaw", quantity: 1, options: [] },
+					{
+						coreId: "Peas",
+						quantity: 1,
+						options: [
+							{
+								optionCategoryId: "toppings",
+								optionItemId: "extra-feta",
+								quantity: 1,
+							},
+						],
+					},
+					{ coreId: "Orange juice", quantity: 1, options: [] },
+				],
+			},
+		},
+	});
+});
+
+for (const { change, update, expected } of [
+	{
+		change: "the drink sells out",
+		update: ({ juice }) => {
+			juice.quantityRemaining = 0;
+		},
+		expected: "review-changed",
+	},
+	{
+		change: "the price of the topping goes up",
+		update: ({ topping }) => {
+			topping.price = 60;
+		},
+		expected: "price-changed",
+	},
+	{
+		change: "the vendor removes the topping",
+		update: ({ peas }) => {
+			peas.liveMenuItem.options = [];
+		},
+		expected: "review-changed",
+	},
+	{
+		change: "the vendor requires a custom quantity for the side",
+		update: ({ peas }) => {
+			const group = peas.liveMenuItem.options?.[0];
+			assert(group);
+			group.qtyPerPerson = 2;
+		},
+		expected: "option-quantities",
+	},
+] satisfies {
+	change: string;
+	update: (menu: ReturnType<typeof menuWithPeasAndFeta>) => void;
+	expected: ConfirmationResult;
+}[]) {
+	test(`fuelr stops the £18 salad order before checkout when ${change}`, async (testContext) => {
+		await using database = await openDatabase(
+			await createTestDatabase(testContext),
+		);
+		const menu = menuWithPeasAndFeta();
+		update(menu);
+		const service = await reviewSaladWithSidesAndDrink(
+			testContext,
+			database,
+			feedrAccountResponse(menu.user),
+		);
+		assert.equal(
+			await service.confirmOrderReview(service.owner, service.reviewId),
+			expected,
+		);
+		for (const request of service.requests)
+			assert.doesNotMatch(await request.text(), /\bmutation\b/);
+	});
+}
+
+test("A goal saved before Monday’s menu appears applies when it opens and leaves Wednesday’s placed order alone", async (testContext) => {
+	await using database = await openDatabase(
+		await createTestDatabase(testContext),
+	);
+	const { kitchen, deli } = menusWithNutrition();
+	const publishedMonday = lunchOnDate("2026-12-21", kitchen, deli);
+	const wednesday = lunchOnDate("2026-12-23", kitchen);
+	const upcoming = {
+		...alexFeedrUser,
+		ccOrders: wednesdayOrders(orderedWater),
+		upcomingCcMenus: [publishedMonday, tuesday, wednesday],
+	} satisfies FeedrAccountData;
+	const beforePublication = {
+		...upcoming,
+		upcomingCcMenus: [
+			{
+				...publishedMonday,
+				lunch: { ...publishedMonday.lunch, menuIsPublished: false },
+			},
+			tuesday,
+			wednesday,
+		],
+	} satisfies FeedrAccountData;
+	const { accounts, owner } = await openMondayReview(
+		testContext,
+		database,
+		feedrAccountResponse(beforePublication),
+		feedrAccountResponse(upcoming),
+	);
+	const saved = await accounts.saveNutritionGoals(member, owner.linkId, {
+		lunch: {
+			officeId: upcoming.accountLocation.id,
+			date: "2026-12-21",
+			hadOwnGoals: false,
+		},
+		previousGoals: [],
+		goals: [{ nutrient: "protein", target: 45 }],
+	});
+	assert.equal(saved.status, "ready");
+	const [waiting, , ordered] = saved.data.days;
+	assert.equal(waiting?.status, "waiting-for-menu");
+	assert(ordered?.status === "ordered");
+	const refreshed = await accounts.getMemberPlan(member);
+	assert.equal(refreshed.status, "ready");
+	const [draft, , unchanged] = refreshed.data.days;
+	assert(draft?.status === "draft");
+	assert.equal(draft.items[0]?.name, "Chicken wrap");
+	assert(unchanged?.status === "ordered");
+	assert.deepEqual(unchanged.items, ordered.items);
+	assert.equal(unchanged.creditPence, ordered.creditPence);
+	assert.deepEqual(unchanged.nutritionGoals, []);
+});
+
+test("When Feedr is unavailable, fuelr leaves the previous goals and draft in place until the user saves again", async (testContext) => {
+	await using database = await openDatabase(
+		await createTestDatabase(testContext),
+	);
+	const { kitchen, deli } = menusWithNutrition();
+	const available = {
+		...alexFeedrUser,
+		upcomingCcMenus: [lunchOnDate("2026-12-21", kitchen, deli)],
+	};
+	const { accounts, owner } = await openMondayReview(
+		testContext,
+		database,
+		new Response(null, { status: 503 }),
+		feedrAccountResponse(available),
+		feedrAccountResponse(available),
+	);
+	const change = {
+		previousGoals: [],
+		goals: [{ nutrient: "protein", target: 45 }],
+	} satisfies NutritionGoalChange;
+	const failed = await accounts.saveNutritionGoals(
+		member,
+		owner.linkId,
+		change,
+	);
+	assert.equal(failed.status, "unavailable");
+	const unchanged = await accounts.getMemberPlan(member);
+	assert.equal(unchanged.status, "ready");
+	assert.deepEqual(unchanged.data.defaultNutritionGoals, []);
+	const [bowl] = unchanged.data.days;
+	assert(bowl?.status === "draft");
+	assert.equal(bowl.items[0]?.name, "Chicken bowl");
+	const retry = await accounts.saveNutritionGoals(member, owner.linkId, change);
+	assert.equal(retry.status, "ready");
+	assert.deepEqual(retry.data.defaultNutritionGoals, change.goals);
+	const [wrap] = retry.data.days;
+	assert(wrap?.status === "draft");
+	assert.equal(wrap.items[0]?.name, "Chicken wrap");
+});
+
+test("if Monday’s menu is missing when the user removes the last goal, the next refresh picks the first suitable main", async (testContext) => {
+	await using database = await openDatabase(
+		await createTestDatabase(testContext),
+	);
+	const { kitchen, deli } = menusWithNutrition();
+	const menus = {
+		...alexFeedrUser,
+		upcomingCcMenus: [lunchOnDate("2026-12-21", kitchen, deli)],
+	} satisfies FeedrAccountData;
+	const { accounts, owner } = await openMondayReview(
+		testContext,
+		database,
+		feedrAccountResponse(menus),
+		feedrAccountResponse({ ...menus, upcomingCcMenus: [] }),
+		feedrAccountResponse(menus),
+	);
+	const proteinTarget = [
+		{ nutrient: "protein", target: 45 },
+	] satisfies NutritionGoal[];
+	const withGoals = await accounts.saveNutritionGoals(member, owner.linkId, {
+		previousGoals: [],
+		goals: proteinTarget,
+	});
+	assert.equal(withGoals.status, "ready");
+	const [wrap] = withGoals.data.days;
+	assert(wrap?.status === "draft");
+	assert.equal(wrap.items[0]?.name, "Chicken wrap");
+	const cleared = await accounts.saveNutritionGoals(member, owner.linkId, {
+		previousGoals: proteinTarget,
+		goals: [],
+	});
+	assert.equal(cleared.status, "ready");
+	assert(cleared.data.hasFailedChecks);
+	const refreshed = await accounts.getMemberPlan(member);
+	assert.equal(refreshed.status, "ready");
+	assert.deepEqual(refreshed.data.defaultNutritionGoals, []);
+	const [bowl] = refreshed.data.days;
+	assert(bowl?.status === "draft");
+	assert.equal(bowl.items[0]?.name, "Chicken bowl");
 });

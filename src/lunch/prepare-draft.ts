@@ -22,7 +22,7 @@ type ScheduledLunch = Extract<LunchAvailability, { status: "scheduled" }>;
 
 interface DraftPreferences {
 	previousDraft?: SavedDraft;
-	profileChanged?: boolean;
+	resetPreviousPick?: boolean;
 	nutritionGoals?: readonly NutritionGoal[];
 	chosenVendorId?: string;
 	chosenItems?: readonly ChosenItem[];
@@ -60,7 +60,7 @@ export function prepareDraft(
 	profile: FeedrProfile,
 	{
 		previousDraft,
-		profileChanged = false,
+		resetPreviousPick = false,
 		nutritionGoals = [],
 		chosenVendorId,
 		chosenItems = [],
@@ -138,7 +138,7 @@ export function prepareDraft(
 					chosenItems,
 					// Removing a restriction can restore Rice even if Greens still fits.
 					previousItems:
-						previouslySelected && !profileChanged ? savedItems : undefined,
+						previouslySelected && !resetPreviousPick ? savedItems : undefined,
 				});
 				if (!lunch) continue;
 				if ("reason" in lunch) {

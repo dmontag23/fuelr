@@ -11,7 +11,7 @@ import { homeView } from "#src/slack/home.ts";
 import { lunchDetailsView } from "#src/slack/lunch-availability.ts";
 import { createSampleLunchPlan } from "../sample-lunch-plan.ts";
 import {
-	emptyMains,
+	emptyCategory,
 	wednesdayDelivery,
 	wednesdayMenu,
 } from "../simulated-feedr-api-responses.ts";
@@ -109,7 +109,7 @@ const unavailableLunches = [
 		condition: "the delivery has no menu items",
 		lunch: changeWednesdayDelivery({
 			vendorMenus: [
-				{ main: emptyMains, otherItems: { pageInfo: { count: 0 } } },
+				{ main: emptyCategory, side: emptyCategory, drink: emptyCategory },
 			],
 		}),
 		explanation: "The 12:30 menu has no items yet.",
@@ -174,7 +174,7 @@ test("when one delivery closes, fuelr still shows the other delivery as open wit
 				endTime: "2026-12-23T14:00:00Z",
 				ordersCloseTime: null,
 				vendorMenus: [
-					{ main: emptyMains, otherItems: { pageInfo: { count: 0 } } },
+					{ main: emptyCategory, side: emptyCategory, drink: emptyCategory },
 					...wednesdayDelivery.vendorMenus,
 				],
 			},
@@ -202,7 +202,7 @@ test("Lunch details highlights each vendor and its ordering deadline separately 
 					vendorMenus: [
 						{
 							vendor: { id: "park", companyName: "Park Deli" },
-							otherItems: { pageInfo: { count: 1 } },
+							drink: wednesdayDelivery.vendorMenus[0]?.drink,
 						},
 					],
 				},
@@ -257,7 +257,7 @@ test("when Feedr gives no cutoff, Home shows the delivery time and how many othe
 				...wednesdayDelivery.vendorMenus,
 				{
 					vendor: { id: "park", companyName: "Park Deli" },
-					otherItems: { pageInfo: { count: 1 } },
+					drink: wednesdayDelivery.vendorMenus[0]?.drink,
 				},
 			],
 		}),
@@ -297,7 +297,7 @@ test("Home pairs each delivery with its own cutoff when a day has two deliveries
 
 test("when Feedr omits item counts or ordering status, fuelr can’t confirm that the delivery is open or empty", () => {
 	for (const slot of [
-		{ ...wednesdayDelivery, vendorMenus: [{ otherItems: { pageInfo: {} } }] },
+		{ ...wednesdayDelivery, vendorMenus: [{ drink: { pageInfo: {} } }] },
 		{ ...wednesdayDelivery, ordersAreOpen: undefined },
 	]) {
 		const calendar = feedrLunchCalendar.parse([

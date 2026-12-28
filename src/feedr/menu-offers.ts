@@ -8,15 +8,39 @@ import {
 	readNutritionPerServing,
 } from "./nutrition.ts";
 
-export function menuItemFilters(...categories: MenuCategory[]) {
-	return { menuItemType: categories, dietaries: [], allergens: [] };
+function categoryFilter(category: MenuCategory) {
+	return { menuItemType: [category], dietaries: [], allergens: [] };
 }
+
+export const menuFilters = {
+	main: categoryFilter("main"),
+	side: categoryFilter("side"),
+	drink: categoryFilter("drink"),
+};
+
+// Feedr's combined list can reorder items within a category. Use the same
+// order when choosing a lunch, checking it at checkout, and browsing the menu.
+export const vendorMenuFields = `
+	vendor { id companyName currency }
+	main: menuItems(limit: 200, offset: $offset, filters: $main) {
+		pageInfo { offset count hasMore }
+		items { ...MenuOffer }
+	}
+	side: menuItems(limit: 200, offset: $offset, filters: $side) {
+		pageInfo { offset count hasMore }
+		items { ...MenuOffer }
+	}
+	drink: menuItems(limit: 200, offset: $offset, filters: $drink) {
+		pageInfo { offset count hasMore }
+		items { ...MenuOffer }
+	}
+`;
 
 export const menuOfferFields = `
 	id submenuId vendorLocationId quantityRemaining
 	liveVariation { _id priceCustomerFacing orderLimit }
 	liveMenuItem {
-		_id name isActive allergens dietaries ${nutritionFields}
+		_id name description shortDescription isActive allergens dietaries ${nutritionFields}
 		options {
 			_id name minQty maxQty optionType qtyPerPerson
 			items { _id price item { _id name isActive allergens dietaries ${nutritionFields} } }

@@ -16,9 +16,10 @@ import {
 } from "./lunch-calendar.ts";
 import {
 	categoryPage,
-	menuItemFilters,
+	menuFilters,
 	menuOfferFields,
 	readMenuItem,
+	vendorMenuFields,
 } from "./menu-offers.ts";
 import { discardFailedNutritionField } from "./nutrition.ts";
 import {
@@ -61,7 +62,6 @@ async function fetchMenuPage(
 	date: string,
 	offset: number,
 ) {
-	// Feedr's combined list can reorder items within a category.
 	const result = await fetchFeedrQuery(session, {
 		operationName: "FuelrLunchMenu",
 		query: `query FuelrLunchMenu($date: DateTime!, $meal: Meal!, $offset: Int!, $main: CCMenuItemFilters!, $side: CCMenuItemFilters!, $drink: CCMenuItemFilters!) {
@@ -73,21 +73,7 @@ async function fetchMenuPage(
 						menuIsPublished
 						timeslots {
 							startTime endTime
-							vendorMenus(input: {}) {
-								vendor { id companyName currency }
-								main: menuItems(limit: 200, offset: $offset, filters: $main) {
-									pageInfo { offset count hasMore }
-									items { ...MenuOffer }
-								}
-								side: menuItems(limit: 200, offset: $offset, filters: $side) {
-									pageInfo { offset count hasMore }
-									items { ...MenuOffer }
-								}
-								drink: menuItems(limit: 200, offset: $offset, filters: $drink) {
-									pageInfo { offset count hasMore }
-									items { ...MenuOffer }
-								}
-							}
+							vendorMenus(input: {}) { ${vendorMenuFields} }
 						}
 					}
 				}
@@ -95,15 +81,13 @@ async function fetchMenuPage(
 		}
 		fragment MenuOffer on CCMenuItem {
 			${menuOfferFields}
-			liveMenuItem { description shortDescription ingredients }
+			liveMenuItem { ingredients }
 		}`,
 		variables: {
 			date,
 			meal: "lunch",
 			offset,
-			main: menuItemFilters("main"),
-			side: menuItemFilters("side"),
-			drink: menuItemFilters("drink"),
+			...menuFilters,
 		},
 	});
 	if (result === "unauthenticated") return result;
@@ -131,16 +115,14 @@ function vendorPages(user: z.output<typeof menuResponse>) {
 }
 
 type VendorPage = ReturnType<typeof vendorPages>[number];
-type MenuPage<Category extends MenuCategory> = Pick<
-	VendorPage,
-	"startTime" | "endTime" | Category
-> & { vendor: { id: string } };
+type MenuPage = Pick<VendorPage, "startTime" | "endTime" | MenuCategory> & {
+	vendor: { id: string };
+};
 
-function combineMenuPages<Category extends MenuCategory>(
-	vendors: MenuPage<Category>[],
-	pages: MenuPage<Category>[],
+function combineMenuPages(
+	vendors: MenuPage[],
+	pages: MenuPage[],
 	offset: number,
-	categories: readonly Category[],
 ) {
 	if (vendors.length !== pages.length)
 		throw new Error("The list of lunch vendors changed.");
@@ -156,7 +138,7 @@ function combineMenuPages<Category extends MenuCategory>(
 			throw new Error(
 				"The lunch delivery or vendor changed between menu pages.",
 			);
-		for (const category of categories) {
+		for (const category of menuCategories) {
 			const { items, pageInfo } = page[category];
 			const collected = menu[category];
 			if (offset > 0) {
@@ -186,9 +168,9 @@ function combineMenuPages<Category extends MenuCategory>(
 	return nextOffset;
 }
 
-// The calendar includes the first page of mains. Only a longer menu needs
-// another request, starting at the first main the calendar didn't return.
-export async function completeCalendarMains(
+// Most calendars already contain every item. Only fetch further pages
+// when at least one category has more food to compare.
+export async function completeCalendarMenu(
 	session: FeedrSession,
 	account: Pick<
 		z.output<typeof menuResponse>,
@@ -198,18 +180,23 @@ export async function completeCalendarMains(
 ) {
 	const slots = day.lunch?.timeslots;
 	if (!slots) return;
-	const incompleteMenus = slots.flatMap(
-		(slot) =>
-			slot.vendorMenus?.filter(({ main }) => main?.pageInfo.hasMore) ?? [],
+	const unfinishedCategories = slots.flatMap(({ vendorMenus }) =>
+		(vendorMenus ?? []).flatMap((menu) =>
+			menuCategories.flatMap((category) =>
+				menu[category]?.pageInfo.hasMore ? [{ menu, category }] : [],
+			),
+		),
 	);
-	if (!incompleteMenus.length) return;
+	if (!unfinishedCategories.length) return;
 	const menus = slots.flatMap(({ startTime, endTime, vendorMenus }) =>
-		(vendorMenus ?? []).flatMap(({ vendor, main }) =>
-			startTime && vendor && main ? [{ startTime, endTime, vendor, main }] : [],
+		(vendorMenus ?? []).flatMap(({ vendor, main, side, drink }) =>
+			startTime && vendor && main && side && drink
+				? [{ startTime, endTime, vendor, main, side, drink }]
+				: [],
 		),
 	);
 	try {
-		let offset = combineMenuPages(menus, menus, 0, ["main"]);
+		let offset = combineMenuPages(menus, menus, 0);
 		while (offset !== undefined) {
 			const next = await fetchMenuPage(
 				session,
@@ -224,11 +211,11 @@ export async function completeCalendarMains(
 				next.accountLocation.timezone !== account.accountLocation.timezone
 			)
 				throw new Error("The Feedr account or delivery office changed.");
-			offset = combineMenuPages(menus, vendorPages(next), offset, ["main"]);
+			offset = combineMenuPages(menus, vendorPages(next), offset);
 		}
 	} catch {
-		// Other vendors returned all of their mains in the original response.
-		for (const menu of incompleteMenus) menu.main = undefined;
+		for (const { menu, category } of unfinishedCategories)
+			menu[category] = undefined;
 	}
 }
 
@@ -282,7 +269,7 @@ async function readMenu(
 		const pages = vendorPages(user);
 		profile = feedrProfile(user);
 		vendors ??= pages;
-		const nextOffset = combineMenuPages(vendors, pages, offset, menuCategories);
+		const nextOffset = combineMenuPages(vendors, pages, offset);
 		if (nextOffset === undefined) break;
 		offset = nextOffset;
 	}

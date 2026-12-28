@@ -10,7 +10,12 @@ import {
 	orderTotalPence,
 	receiptItems,
 } from "#src/lunch/orders.ts";
-import { type LunchDay, priceLunch } from "#src/lunch/plan.ts";
+import {
+	type DraftLunch,
+	type LunchDay,
+	type NutritionGoal,
+	priceLunch,
+} from "#src/lunch/plan.ts";
 import {
 	boldText,
 	formatDeliveryDate,
@@ -30,6 +35,44 @@ export function formatNutritionFigure(
 ) {
 	const unit = nutrient === "calories" ? "kcal" : `g ${nutrient}`;
 	return `${figure.estimated ? "~" : ""}${amountFormat.format(figure.amount)} ${unit}`;
+}
+
+export function goalFigures(
+	figures: NutritionFigures | undefined,
+	displayNutrients: readonly Nutrient[],
+) {
+	return displayNutrients
+		.map((nutrient) => {
+			const amount = figures?.[nutrient];
+			if (amount) return formatNutritionFigure(nutrient, amount);
+			return `${nutrient.charAt(0).toUpperCase() + nutrient.slice(1)} unavailable`;
+		})
+		.join(" · ");
+}
+
+export function draftGoalSummary(draft: DraftLunch) {
+	if (!draft.nutritionGoals.length) return;
+	const totals = lunchNutrition(priceLunch(draft.items).lines).totals;
+	return goalFigures(
+		totals,
+		draft.nutritionGoals.map((goal) => goal.nutrient),
+	);
+}
+
+export function missingGoalExplanation(
+	goals: readonly NutritionGoal[],
+	totals: NutritionFigures,
+) {
+	const missing = goals.filter(({ nutrient }) => !totals[nutrient]);
+	if (!missing.length) return;
+	const names = optionList.format(missing.map(({ nutrient }) => nutrient));
+	const reason = `Feedr hasn’t provided enough information to calculate ${names} for this lunch.`;
+	const firstKnown = goals.find(({ nutrient }) => totals[nutrient]);
+	if (!firstKnown)
+		return `${reason} No suitable lunch had a reliable total for your goals, so fuelr picked the first suitable main within your credit.`;
+	if (firstKnown !== goals[0])
+		return `${reason} fuelr compared lunches by ${firstKnown.nutrient} instead.`;
+	return reason;
 }
 
 export function formatNutrition(

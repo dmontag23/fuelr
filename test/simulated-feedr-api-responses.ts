@@ -12,7 +12,7 @@ export type FeedrOrderItem = NonNullable<
 	FeedrOrderPage["orders"][number]["items"]
 >[number];
 
-export const emptyMains = {
+export const emptyCategory = {
 	pageInfo: { count: 0, offset: 0, hasMore: false },
 	items: [],
 };
@@ -29,8 +29,32 @@ export const wednesdayDelivery = {
 				companyName: "Example Kitchen",
 				currency: "GBP",
 			},
-			main: emptyMains,
-			otherItems: { pageInfo: { count: 2 } },
+			main: emptyCategory,
+			side: emptyCategory,
+			drink: {
+				pageInfo: { count: 1, offset: 0, hasMore: false },
+				items: [
+					{
+						id: "water",
+						submenuId: "123",
+						vendorLocationId: "456",
+						quantityRemaining: 20,
+						liveVariation: {
+							_id: "variation-water",
+							priceCustomerFacing: 100,
+							orderLimit: null,
+						},
+						liveMenuItem: {
+							_id: "water",
+							name: "Water",
+							allergens: ["none"],
+							dietaries: [],
+							isActive: true,
+							options: [],
+						},
+					},
+				],
+			},
 		},
 	],
 } satisfies FeedrTimeSlot;

@@ -148,7 +148,8 @@ function isSoldOutForDelivery(
 		offer.liveMenuItem._id === menuItemId;
 	const offer =
 		menu?.main?.items.find(matchesItem) ??
-		menu?.otherItems?.items?.find(matchesItem);
+		menu?.side?.items.find(matchesItem) ??
+		menu?.drink?.items.find(matchesItem);
 	// An item missing from a menu can still be part of an accepted order.
 	return offer?.quantityRemaining === 0;
 }

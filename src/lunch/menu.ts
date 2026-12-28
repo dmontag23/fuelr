@@ -93,7 +93,7 @@ export function isCondiment(
 	// "Mash & Gravy" or a flavour like "Salt & Vinegar".
 	if (/\band\b|[&+]/.test(name)) return false;
 	if (
-		/\b(?:aioli|chimichurri|chutney|glaze|gravy|ketchup|mayo|mayonnaise|mustard|nuoc cham|oil|raita|relish|tzatziki|vinaigrette|vinegar)$/.test(
+		/\b(?:aioli|chimichurri|chutney|glaze|gravy|harissa|ketchup|mayo|mayonnaise|mustard|nuoc cham|oil|raita|relish|sriracha|tzatziki|vinaigrette|vinegar)$/.test(
 			name,
 		) ||
 		/\bpot of (?:guacamole|salsa|sour cream)$/.test(name)

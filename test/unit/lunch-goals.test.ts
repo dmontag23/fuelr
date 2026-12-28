@@ -313,7 +313,7 @@ test("When a milk allergy rules out the user's choice of Cheese, fuelr leaves th
 		{
 			...preferences,
 			previousDraft: draftSnapshot(draft),
-			profileChanged: true,
+			resetPreviousPick: true,
 		},
 	);
 	assert.equal(updated.status, "scheduled");
@@ -585,7 +585,7 @@ test("If no main has protein figures, fuelr uses the next goal or falls back to 
 		delete main.nutritionPerServing?.protein;
 	}
 	rice.pricePence = 100;
-	expectDraft(
+	const saladDraft = expectDraft(
 		prepareDraft(day, noRestrictions, {
 			nutritionGoals: [mostProtein, { nutrient: "fat", target: "minimise" }],
 		}),
@@ -593,7 +593,10 @@ test("If no main has protein figures, fuelr uses the next goal or falls back to 
 		["Lentil salad"],
 	);
 	expectDraft(
-		prepareDraft(day, noRestrictions, { nutritionGoals: [mostProtein] }),
+		prepareDraft(day, noRestrictions, {
+			previousDraft: draftSnapshot(saladDraft),
+			nutritionGoals: [mostProtein],
+		}),
 		1300,
 		["Chicken bowl", "Greens"],
 	);
@@ -703,6 +706,8 @@ test("fuelr skips condiments sold as sides, but can still pick a side served wit
 		["Mint + yoghurt dressing", ""],
 		["Extra Caesar Dressing Pot [80ml]", ""],
 		["Spicy Mayo 2oz", ""],
+		["Harissa Pot", ""],
+		["Live Sriracha Pot", ""],
 		["Sweet Chilli Cream Cheese Spread (250g)", ""],
 		["Homemade Gravy made with roasted onions", ""],
 		["Pot of Salsa", ""],
@@ -717,6 +722,8 @@ test("fuelr skips condiments sold as sides, but can still pick a side served wit
 	}
 	for (const name of [
 		"Wings with hot sauce",
+		"Harissa roasted potatoes",
+		"Wings with sriracha",
 		"Dumplings in chilli oil",
 		"Mash & Gravy",
 		"Broccoli w/ Nori Dressing",

@@ -644,3 +644,45 @@ test("long ingredient lists stay readable in Slack and menu item names cannot cr
 			.includes(ingredients.trim()),
 	);
 });
+
+test("Full menu and the bowl’s options follow the user’s goal order and show a missing figure only once per category", async (testContext) => {
+	const { kitchen, rice } = kitchenMenu();
+	rice.item.macros_carbs = 40;
+	rice.item.macros_protein = 4;
+	const { result } = loadMenu(
+		testContext,
+		feedrMenuResponse({ ...menuDelivery, vendorMenus: [kitchen] }),
+	);
+	const menu = await result;
+	assert(menu !== "session-expired");
+	const withGoals = { ...menu, goalNutrients: ["carbs", "protein"] as const };
+	assert.equal(
+		menuDishLabels(fullMenuView(withGoals))[0],
+		"Chicken bowl · £13\n32 g carbs · 30 g protein",
+	);
+	const selection = {
+		vendorIndex: 0,
+		category: "main",
+		page: 0,
+		itemIndex: 0,
+	} as const;
+	const bowl = JSON.stringify(menuItemView(withGoals, selection).blocks);
+	assert.match(
+		bowl,
+		/32 g carbs · 30 g protein.*Rice.*40 g carbs · 4 g protein/,
+	);
+	assert.doesNotMatch(bowl, /kcal|g fat/);
+	const fullNutrition = JSON.stringify(
+		menuItemView(withGoals, { ...selection, showNutrition: true }).blocks,
+	);
+	assert.match(fullNutrition, /My goals.*410 kcal.*18 g fat/);
+	const sides = JSON.stringify(
+		fullMenuView(withGoals, { vendorIndex: 0, category: "side", page: 0 })
+			.blocks,
+	);
+	assert.match(
+		sides,
+		/Feedr hasn’t provided carbs and protein for these sides/,
+	);
+	assert.doesNotMatch(sides, /Carbs unavailable|Protein unavailable/);
+});

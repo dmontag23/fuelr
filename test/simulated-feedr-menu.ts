@@ -176,6 +176,22 @@ export const parkDeli = {
 	drink: categoryPage([water]),
 } satisfies VendorMenu;
 
+export function menusWithNutrition() {
+	const { kitchen, salad } = kitchenMenu();
+	const deli = structuredClone(parkDeli);
+	const wrap = deli.main.items[0];
+	const [slaw, peas] = kitchen.side.items;
+	assert(wrap && slaw && peas);
+	salad.quantityRemaining = 5;
+	salad.liveMenuItem.macros_protein = 40;
+	salad.liveMenuItem.macros_kcal = 500;
+	wrap.liveMenuItem.macros_protein = 45;
+	wrap.liveMenuItem.macros_kcal = 550;
+	slaw.liveMenuItem.macros_protein = 2;
+	peas.liveMenuItem.macros_protein = 6;
+	return { kitchen, deli };
+}
+
 export const menuDelivery = {
 	startTime: wednesdayDelivery.startTime,
 	endTime: wednesdayDelivery.endTime,
@@ -185,20 +201,7 @@ export const menuDelivery = {
 export function lunchDelivery(...menus: VendorMenu[]): FeedrTimeSlot {
 	return {
 		...wednesdayDelivery,
-		vendorMenus: menus.map(({ vendor, main, side, drink }) => {
-			const others = [...side.items, ...drink.items];
-			return {
-				vendor,
-				main,
-				otherItems: {
-					pageInfo: { count: others.length },
-					items: others.map(({ quantityRemaining, liveMenuItem }) => ({
-						quantityRemaining: quantityRemaining ?? null,
-						liveMenuItem: { _id: liveMenuItem._id },
-					})),
-				},
-			};
-		}),
+		vendorMenus: menus.map((menu) => ({ ...menu })),
 	};
 }
 

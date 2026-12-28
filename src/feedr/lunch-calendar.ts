@@ -4,6 +4,7 @@ import {
 	type LunchDelivery,
 	orderingStatus,
 } from "#src/lunch/availability.ts";
+import { menuCategories } from "#src/lunch/menu.ts";
 import { categoryPage, readMenuItem } from "./menu-offers.ts";
 
 export const officeTimeZone = z
@@ -38,21 +39,8 @@ const vendorMenu = z.object({
 		})
 		.nullish(),
 	main: categoryPage.optional().catch(undefined),
-	otherItems: z
-		.object({
-			pageInfo: z.object({ count: z.int().nonnegative() }),
-			items: z
-				.array(
-					z.object({
-						quantityRemaining: z.int().nonnegative().nullable(),
-						liveMenuItem: z.object({ _id: z.string().trim().min(1) }),
-					}),
-				)
-				.optional()
-				.catch(undefined),
-		})
-		.optional()
-		.catch(undefined),
+	side: categoryPage.optional().catch(undefined),
+	drink: categoryPage.optional().catch(undefined),
 });
 const timeSlot = z.object({
 	startTime: feedrDateTime.nullable(),
@@ -83,30 +71,43 @@ export const feedrLunchCalendar = z.array(
 export type FeedrTimeSlot = z.input<typeof timeSlot>;
 export type FeedrLunchCalendar = z.input<typeof feedrLunchCalendar>;
 
-function hasItems({ main, otherItems }: z.output<typeof vendorMenu>) {
-	return (
-		(main?.pageInfo.count ?? 0) > 0 || (otherItems?.pageInfo.count ?? 0) > 0
+type VendorMenu = z.output<typeof vendorMenu>;
+
+function hasItems(menu: VendorMenu) {
+	return menuCategories.some(
+		(category) => (menu[category]?.pageInfo.count ?? 0) > 0,
 	);
 }
 
-function deliveryVendors(menus: z.output<typeof vendorMenu>[]) {
+function hasEveryCategory(menu: VendorMenu) {
+	return menuCategories.every((category) => menu[category]);
+}
+
+function completeCategory(page: VendorMenu["main"]) {
+	if (
+		page?.pageInfo.offset !== 0 ||
+		page.pageInfo.hasMore ||
+		page.items.length !== page.pageInfo.count ||
+		new Set(page.items.map((item) => item.id)).size !== page.items.length
+	)
+		return;
+	return page.items.map(readMenuItem);
+}
+
+function deliveryVendors(menus: VendorMenu[]) {
 	return menus.flatMap((menu) => {
-		const { vendor, main } = menu;
-		if (main && menu.otherItems && !hasItems(menu)) return [];
+		const { vendor } = menu;
+		if (hasEveryCategory(menu) && !hasItems(menu)) return [];
 		// Dropping an unidentified vendor could make the other vendors look
 		// like the entire menu when fuelr explains why it found no main.
-		const complete =
-			vendor?.currency === "GBP" &&
-			main &&
-			main.pageInfo.offset === 0 &&
-			!main.pageInfo.hasMore &&
-			main.items.length === main.pageInfo.count &&
-			new Set(main.items.map((item) => item.id)).size === main.items.length;
+		const pricesInPounds = vendor?.currency === "GBP";
 		return [
 			{
 				id: vendor?.id,
 				name: vendor?.companyName || undefined,
-				mains: complete ? main.items.map(readMenuItem) : undefined,
+				mains: pricesInPounds ? completeCategory(menu.main) : undefined,
+				sides: pricesInPounds ? completeCategory(menu.side) : undefined,
+				drinks: pricesInPounds ? completeCategory(menu.drink) : undefined,
 			},
 		];
 	});
@@ -158,7 +159,7 @@ export function readLunchCalendar(
 					ordersAreOpen: slot.ordersAreOpen ?? undefined,
 					hasMenuItems: slot.vendorMenus?.some(hasItems)
 						? true
-						: slot.vendorMenus?.every((menu) => menu.main && menu.otherItems)
+						: slot.vendorMenus?.every(hasEveryCategory)
 							? false
 							: undefined,
 				}),

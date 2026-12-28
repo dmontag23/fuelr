@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { VerifiedFeedrUser } from "#src/accounts/account-access.ts";
-import type { LunchAvailability } from "./availability.ts";
+import type { LunchAvailability, LunchDelivery } from "./availability.ts";
 import type { MenuChoice, MenuItem } from "./menu.ts";
 import { type LunchItem, priceLunch, savedDraftSchema } from "./plan.ts";
 import {
@@ -16,6 +16,14 @@ export const reviewedLunchSchema = z.object({
 });
 
 export type ReviewedLunch = z.output<typeof reviewedLunchSchema>;
+
+function vendorOffers(vendor: LunchDelivery["vendors"][number]) {
+	return [
+		...(vendor.mains ?? []),
+		...(vendor.sides ?? []),
+		...(vendor.drinks ?? []),
+	];
+}
 
 // The verified checkout sends a UTC midnight menu date, one delivery, and
 // one vendor. Feedr's quantity controls can require a different order input.
@@ -33,11 +41,13 @@ export function checkoutProblem(
 		day.feedrMenuDate.toZonedDateTimeISO(user.timeZone).offsetNanoseconds !== 0
 	)
 		return "delivery-time";
-	const mains = delivery.vendors[0]?.mains;
+	const vendor = delivery.vendors[0];
+	if (!vendor) return "multiple-menus";
+	const offers = vendorOffers(vendor);
 	if (
 		items.some((item) =>
-			mains
-				?.find((offer) => offer.id === item.feedrOfferId)
+			offers
+				.find((offer) => offer.id === item.feedrOfferId)
 				?.options?.some((group) => group.requiresCustomQuantity),
 		)
 	)
@@ -140,12 +150,17 @@ export function checkReviewedLunch(
 	const vendor = vendors[0];
 	if (vendors.length !== 1 || vendor?.name !== draft.vendor)
 		return "review-changed";
-	if (!vendor.mains) return "unavailable";
+	const offers = vendorOffers(vendor);
+	if (new Set(offers.map((offer) => offer.id)).size !== offers.length)
+		return "unavailable";
 	const purchaseItems = [];
 	const portionsByItem = new Map<string, { quantity: number; limit: number }>();
 	for (const item of draft.items) {
-		const offer = vendor.mains.find((main) => main.id === item.feedrOfferId);
-		if (!offer) return "review-changed";
+		const offer = offers.find((offer) => offer.id === item.feedrOfferId);
+		if (!offer)
+			return vendor.mains && vendor.sides && vendor.drinks
+				? "review-changed"
+				: "unavailable";
 		const problem =
 			checkSelectedFood(item, offer, user.profile) ??
 			checkReviewedOptions(item, offer, user.profile);
