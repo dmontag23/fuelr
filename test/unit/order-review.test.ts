@@ -102,6 +102,7 @@ test("the order review shows zero fat as “0 g” and missing calories as “Un
 		items: [
 			{
 				feedrOfferId: "Orange juice",
+				feedrItemId: "Orange juice",
 				name: "Orange juice",
 				quantity: 2,
 				unitPricePence: 200,
@@ -133,12 +134,14 @@ test("if the user has no nutrition goals, the order review shows the cost of all
 		items: [
 			{
 				feedrOfferId: "Orange juice",
+				feedrItemId: "Orange juice",
 				name: "Orange juice",
 				quantity: 2,
 				unitPricePence: 200,
 			},
 			{
 				feedrOfferId: "Chilli dip",
+				feedrItemId: "Chilli dip",
 				name: "Chilli dip",
 				quantity: 1,
 				unitPricePence: 50,
@@ -172,6 +175,7 @@ test("the order review adds extras to each bowl and shows how much the total exc
 		{
 			feedrGroupId: "extras",
 			feedrOptionId: "cheese",
+			feedrItemId: "cheese-item",
 			name: "Cheese",
 			unitPricePence: 100,
 		},
