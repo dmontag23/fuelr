@@ -1,10 +1,17 @@
 import type { LunchAvailability, LunchDelivery } from "./availability.ts";
 import {
+	lunchNutrition,
+	type NutritionFigures,
+	type OptionContribution,
+} from "./nutrition.ts";
+import {
 	type FeedrProfile,
 	type FoodConflict,
 	type FoodLabels,
 	foodConflicts,
 } from "./restrictions.ts";
+import type { ReviewedLunch } from "./reviewed-lunch.ts";
+import type { FeedrPurchaseEvidence } from "./submit-purchase.ts";
 
 // Feedr cancels all portions with the same order item ID together.
 export interface OrderedItem extends FoodLabels {
@@ -13,14 +20,57 @@ export interface OrderedItem extends FoodLabels {
 	name: string;
 	quantity: number;
 	costPence?: number;
+	nutritionPerServing?: NutritionFigures;
 	options: readonly (FoodLabels & {
 		id: number;
 		name: string;
 		quantity: number;
+		costPence?: number;
+		nutritionPerServing?: NutritionFigures;
+		nutritionContribution?: OptionContribution;
 	})[];
 	vendor?: { id: string; name: string };
 	// Local times at the delivery office, stored as ISO times in PostgreSQL.
 	delivery?: { start: string; end: string };
+}
+
+// A receipt connects each reviewed dish and option to its permanent order
+// line, even if the vendor removes it before it appears in order history.
+export function receiptItems(
+	review: ReviewedLunch,
+	receipt: NonNullable<FeedrPurchaseEvidence["receipt"]>,
+): OrderedItem[] {
+	const items: OrderedItem[] = [];
+	for (const line of receipt.acceptedItems) {
+		const dish = review.draft.items[line.reviewItemIndex];
+		if (!dish) return [];
+		const options: OrderedItem["options"][number][] = [];
+		for (const [index, choice] of line.options.entries()) {
+			const option = dish.options?.[index];
+			if (!option) return [];
+			options.push({
+				id: choice.feedrOrderOptionId,
+				name: option.name,
+				quantity: line.quantity,
+				costPence:
+					choice.unitPricePence === undefined
+						? undefined
+						: line.quantity * choice.unitPricePence,
+				nutritionPerServing: option.nutritionPerServing,
+				nutritionContribution: option.nutritionContribution,
+			});
+		}
+		items.push({
+			feedrOrderItemId: line.feedrOrderItemId,
+			menuItemId: dish.feedrItemId,
+			name: dish.name,
+			quantity: line.quantity,
+			costPence: line.costPence,
+			nutritionPerServing: dish.nutritionPerServing,
+			options,
+		});
+	}
+	return items;
 }
 
 export type OrderCheckProblem = "unknown" | "office-unknown";
@@ -95,12 +145,50 @@ function orderedDeliveryStatus(
 	return delivery?.status ?? "unknown";
 }
 
+// Feedr can remove a dish from its menu while the order is still valid.
+// Keep only the missing figures for the same order line, never its old food labels.
+function keepKnownNutrition(
+	item: OrderedItem,
+	previousItems?: readonly OrderedItem[],
+): OrderedItem {
+	const previous = previousItems?.find(
+		(candidate) =>
+			candidate.feedrOrderItemId === item.feedrOrderItemId &&
+			candidate.name === item.name &&
+			(!candidate.menuItemId ||
+				!item.menuItemId ||
+				candidate.menuItemId === item.menuItemId),
+	);
+	if (!previous) return item;
+	return {
+		...item,
+		nutritionPerServing: previous.nutritionPerServing
+			? { ...previous.nutritionPerServing, ...item.nutritionPerServing }
+			: item.nutritionPerServing,
+		options: item.options.map((option) => {
+			const oldChoice = previous.options.find(
+				({ id, name }) => id === option.id && name === option.name,
+			);
+			if (!oldChoice) return option;
+			return {
+				...option,
+				nutritionPerServing: oldChoice.nutritionPerServing
+					? { ...oldChoice.nutritionPerServing, ...option.nutritionPerServing }
+					: option.nutritionPerServing,
+				nutritionContribution:
+					option.nutritionContribution ?? oldChoice.nutritionContribution,
+			};
+		}),
+	};
+}
+
 export function reconcileLunchOrders(
 	calendar: readonly LunchAvailability[] | undefined,
 	history: LunchOrderHistory | undefined,
 	previousOrders: ReadonlyMap<string, LunchOrder>,
 	today: string,
 	profile: FeedrProfile,
+	receiptItemsByDate?: ReadonlyMap<string, readonly OrderedItem[]>,
 ) {
 	// An order placed on the website can be missing from the calendar.
 	const availabilityByDate = new Map(
@@ -143,15 +231,24 @@ export function reconcileLunchOrders(
 			continue;
 		}
 		if (items) {
-			const order: AcceptedOrder = { status: "ordered", items };
+			const previousItems =
+				previousOrder?.status === "ordered" ? previousOrder.items : undefined;
+			const order: AcceptedOrder = {
+				status: "ordered",
+				items: items.map((item) =>
+					keepKnownNutrition(
+						item,
+						previousItems ?? receiptItemsByDate?.get(date),
+					),
+				),
+			};
 			verifiedOrders.set(date, order);
 			days.push({
 				...day,
 				...order,
 				foodWarnings: checkOrderedFood(items, profile),
 				orderingStatus: orderedDeliveryStatus(availability, items),
-				previousItems:
-					previousOrder?.status === "ordered" ? previousOrder.items : undefined,
+				previousItems,
 				soldOutOrderItemIds: history.soldOutOrderItemIds,
 			});
 		} else if (previousOrder) {
@@ -166,7 +263,9 @@ export function reconcileLunchOrders(
 	return { days, verifiedOrders };
 }
 
-export function orderTotalPence(items: readonly OrderedItem[]) {
+export function orderTotalPence(
+	items: readonly Pick<OrderedItem, "costPence">[],
+) {
 	let total = 0;
 	for (const item of items) {
 		if (item.costPence === undefined) return;
@@ -174,4 +273,21 @@ export function orderTotalPence(items: readonly OrderedItem[]) {
 		total += item.costPence;
 	}
 	return total;
+}
+
+export function orderedLunchNutrition(items: readonly OrderedItem[]) {
+	return lunchNutrition(
+		items.map((item) => {
+			// Feedr charges for the dish and its options together. Only split the
+			// price when the receipt accounts for all of the option charges.
+			const optionsPence = orderTotalPence(item.options);
+			const basePence =
+				item.costPence !== undefined &&
+				optionsPence !== undefined &&
+				item.costPence >= optionsPence
+					? item.costPence - optionsPence
+					: undefined;
+			return { ...item, costPence: basePence };
+		}),
+	);
 }

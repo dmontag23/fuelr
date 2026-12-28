@@ -1,6 +1,12 @@
 import { z } from "zod";
 import type { MenuCategory, MenuItem } from "#src/lunch/menu.ts";
 import { vendorFoodLabels } from "./food-labels.ts";
+import {
+	feedrNutrition,
+	nutritionFields,
+	optionNutritionContribution,
+	readNutritionPerServing,
+} from "./nutrition.ts";
 
 export function menuItemFilters(...categories: MenuCategory[]) {
 	return { menuItemType: categories, dietaries: [], allergens: [] };
@@ -10,10 +16,10 @@ export const menuOfferFields = `
 	id submenuId vendorLocationId quantityRemaining
 	liveVariation { _id priceCustomerFacing orderLimit }
 	liveMenuItem {
-		_id name isActive allergens dietaries
+		_id name isActive allergens dietaries ${nutritionFields}
 		options {
 			_id name minQty maxQty optionType qtyPerPerson
-			items { _id price item { _id name isActive allergens dietaries } }
+			items { _id price item { _id name isActive allergens dietaries ${nutritionFields} } }
 		}
 	}
 `;
@@ -23,6 +29,7 @@ const optionalText = z.string().trim().nullish();
 const quantity = z.int().nonnegative();
 const pricePence = z.int().nonnegative().nullish().catch(undefined);
 const menuFood = vendorFoodLabels.extend({
+	...feedrNutrition.shape,
 	_id: requiredText,
 	name: requiredText,
 });
@@ -111,6 +118,7 @@ export function readMenuItem({
 		quantityRemaining: quantityRemaining ?? undefined,
 		name,
 		pricePence: liveVariation.priceCustomerFacing ?? undefined,
+		nutritionPerServing: readNutritionPerServing(liveMenuItem),
 		description: description || shortDescription || undefined,
 		ingredients: ingredients || undefined,
 		allergens,
@@ -138,6 +146,8 @@ export function readMenuItem({
 							? "in-stock"
 							: "sold-out",
 				name: item.name,
+				nutritionPerServing: readNutritionPerServing(item),
+				nutritionContribution: optionNutritionContribution(group, item._id),
 				pricePence: price ?? undefined,
 				allergens: item.allergens,
 				dietaries: item.dietaries,

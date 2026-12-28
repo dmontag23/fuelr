@@ -226,7 +226,7 @@ The [API notes](feedr-api.md#operations-seen-in-the-recordings) describe earlier
 
 - **Known dates.** Try asking for Monday and Tuesday under separate names for `me.ccMenu` in one GraphQL query. Include the account fields from `me` when the dates are already known. If one date fails, keep the valid results for the others.
 - **One menu.** [Past checks](feedr-api.md#confirmed-by-live-checks) returned the delivery slot and items together without a separate lookup for the start time. Check every window, vendor, and page. One combined item list changed the order used for ties, so try three category lists in one request if needed.
-- **Item details.** The [recorded menu](feedr-api.md#a-days-menu) lacked nutrition figures. Test requesting options, ingredients, and nutrition directly on each menu item. Otherwise group [detail reads](feedr-api.md#one-item) by vendor and item. A missing field in a partial response is still unknown.
+- **Item details.** Request options, ingredients, and nutrition [directly on each menu item](feedr-api.md#browsing-a-full-menu). Use the same [rules for counting choices](user-stories.md#case-21) in drafts and placed orders. Check the group’s name, required quantity, alternatives, and prices. A missing figure for food stays unknown.
 - **Existing orders.** The notes show a day query that includes orders across offices. Check the office, vendor, delivery, and cancellation groups before using those items. If necessary, read the relevant dates from [order history](feedr-api.md#reading-and-cancelling-orders), including all pages. An uncertain match can’t authorise a change.
 
 **Changing Feedr**

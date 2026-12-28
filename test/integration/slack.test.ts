@@ -42,6 +42,7 @@ import {
 	alexFeedrUser,
 	cognitoTokenResponse,
 	cognitoTokens,
+	type FeedrOrderItem,
 	feedrAccountResponse,
 	feedrCredentials,
 	orderedChickenBowl,
@@ -64,6 +65,7 @@ import {
 	exampleKitchen,
 	feedrMenuData,
 	feedrMenuResponse,
+	kitchenMenu,
 	lunchDelivery,
 	lunchOnDate,
 	menuDelivery,
@@ -105,7 +107,13 @@ type SlackRequestPayload =
 			view?: Pick<
 				NonNullable<BlockButtonAction["view"]>,
 				"private_metadata" | "hash" | "external_id"
-			> & { id?: string };
+			> &
+				Partial<
+					Pick<
+						NonNullable<BlockButtonAction["view"]>,
+						"id" | "previous_view_id"
+					>
+				>;
 	  })
 	| { type: "url_verification"; challenge: string };
 
@@ -223,10 +231,17 @@ function dialogButtonClick(view: ModalView, label: string) {
 				button.text.text === label || button.accessibility_label === label,
 		);
 	assert(button, `The Slack dialog needs a ${label} button.`);
+	const isItemDetails = view.title.text === "Item details";
 	return {
 		...buttonClick(button, "U1", "dialog-trigger"),
 		view: {
-			id: label === "Full menu" ? "V1" : "menu-dialog",
+			id:
+				label === "Full menu" || label === "Nutrition for this lunch"
+					? "V1"
+					: isItemDetails
+						? "item-dialog"
+						: "menu-dialog",
+			previous_view_id: isItemDetails ? "menu-dialog" : undefined,
 			hash: "current-dialog",
 			private_metadata: view.private_metadata ?? "",
 			external_id: view.external_id,
@@ -254,7 +269,7 @@ function placeOrderPayload(dialog: ModalView, userId = "U1") {
 
 function lunchDialogClosedPayload(
 	dialog: ModalView,
-	screen: "review" | "menu" | "item",
+	screen: "review" | "menu" | "item" | "nutrition",
 	action: "back" | "close",
 ) {
 	assert(dialog.notify_on_close && dialog.callback_id);
@@ -265,10 +280,18 @@ function lunchDialogClosedPayload(
 		user: { id: "U1", name: "Alex" },
 		is_cleared: action === "close",
 		view: {
-			id: { review: "V1", menu: "menu-dialog", item: "item-dialog" }[screen],
-			previous_view_id: { review: null, menu: "V1", item: "menu-dialog" }[
-				screen
-			],
+			id: {
+				review: "V1",
+				menu: "menu-dialog",
+				item: "item-dialog",
+				nutrition: "nutrition-dialog",
+			}[screen],
+			previous_view_id: {
+				review: null,
+				menu: "V1",
+				item: "menu-dialog",
+				nutrition: "V1",
+			}[screen],
 			callback_id: dialog.callback_id,
 			private_metadata: dialog.private_metadata ?? "",
 			external_id: dialog.external_id,
@@ -337,13 +360,12 @@ async function startTestServer(
 	{
 		loadLunchPlan,
 		feedrResponses = feedrSignInResponses(),
-		viewUpdateError,
 	}: {
 		loadLunchPlan?: LoadLunchPlan;
 		feedrResponses?: (Response | Promise<Response>)[];
-		viewUpdateError?: webApi.WebAPIPlatformError;
 	} = {},
 ) {
+	let nextViewUpdateError: webApi.WebAPIPlatformError | undefined;
 	const feedrRequests = simulateFeedrApiResponses(
 		testContext,
 		...feedrResponses,
@@ -377,8 +399,18 @@ async function startTestServer(
 					user_id: "UBOT",
 				} satisfies webApi.AuthTestResponse;
 			}
+			// The Slack SDK accepts containers in every view, but Slack rejects them in modals.
+			if (args.view.type === "modal")
+				assert.doesNotMatch(
+					JSON.stringify(args.view.blocks),
+					/"type":"container"/,
+				);
 			slackApiCalls.push({ method, args });
-			if (method === "views.update" && viewUpdateError) throw viewUpdateError;
+			if (method === "views.update" && nextViewUpdateError) {
+				const error = nextViewUpdateError;
+				nextViewUpdateError = undefined;
+				throw error;
+			}
 			if (method === "views.push")
 				return {
 					ok: true,
@@ -498,7 +530,7 @@ async function startTestServer(
 	}
 
 	async function nextDialog(
-		payload: SlackRequestPayload,
+		payload: SlackRequestPayload & { view: { id: string } },
 		method: "views.push" | "views.update",
 		afterLoadingMenu = false,
 	) {
@@ -517,7 +549,10 @@ async function startTestServer(
 		assert(dialog?.method === method && dialog.args.view.type === "modal");
 		if (method === "views.update") {
 			assert("view_id" in dialog.args);
-			assert.equal(dialog.args.view_id, "menu-dialog");
+			assert.equal(
+				dialog.args.view_id,
+				afterLoadingMenu ? "menu-dialog" : payload.view.id,
+			);
 			assert.equal(
 				dialog.args.hash,
 				afterLoadingMenu ? "loading-menu" : "current-dialog",
@@ -531,6 +566,13 @@ async function startTestServer(
 			dialogButtonClick(dialog, "Full menu"),
 			"views.update",
 			true,
+		);
+	}
+
+	function openLunchNutrition(dialog: ModalView) {
+		return nextDialog(
+			dialogButtonClick(dialog, "Nutrition for this lunch"),
+			"views.push",
 		);
 	}
 
@@ -624,6 +666,13 @@ async function startTestServer(
 		nextHome,
 		openHome,
 		openLunchDialog,
+		openLunchNutrition,
+		rejectNextViewUpdate(error: string) {
+			nextViewUpdateError = new webApi.WebAPIPlatformError({
+				ok: false,
+				error,
+			});
+		},
 		openMenu,
 		nextDialog,
 		startSignIn,
@@ -2058,7 +2107,7 @@ async function openCheckout(
 	const submission = placeOrderPayload(dialog);
 	server.slackApiCalls.length = 0;
 	server.feedrRequests.length = 0;
-	return { ...server, submission };
+	return { ...server, submission, review: dialog };
 }
 
 test("Place order acknowledges Slack before checking Feedr, then shows the confirmed bowl and remaining credit on Home and in the dialog", async (testContext) => {
@@ -2070,6 +2119,12 @@ test("Place order acknowledges Slack before checking Feedr, then shows the confi
 		feedrAccountResponse(accountAfterPurchase),
 		feedrAccountResponse(accountAfterPurchase),
 	);
+	const draftNutrition = await server.openLunchNutrition(server.review);
+	await server.postSignedRequest(
+		lunchDialogClosedPayload(draftNutrition, "nutrition", "back"),
+	);
+	assert.equal(server.feedrRequests.length, 0);
+	server.slackApiCalls.length = 0;
 	const response = await server.postSignedRequest(server.submission);
 	assert.equal(response.status, 200);
 	assert.partialDeepStrictEqual(await response.json(), {
@@ -2091,9 +2146,12 @@ test("Place order acknowledges Slack before checking Feedr, then shows the confi
 	);
 	assert.match(
 		JSON.stringify(receipt.args.view),
-		/Ordered on Feedr.*Chicken bowl.*Rice.*£13 total.*£5 credit left/,
+		/Ordered on Feedr.*Chicken bowl.*Rice.*£13 total.*£5 credit left.*Nutrition for this lunch/,
 	);
 	assert.equal(receipt.args.view.submit, undefined);
+	const nutrition = await server.openLunchNutrition(receipt.args.view);
+	assert.match(JSON.stringify(nutrition), /Chicken bowl.*410 kcal.*Rice/);
+	assert.equal(nutrition.submit, undefined);
 	await server.postSignedRequest(server.submission);
 	await server.stopServer();
 	const requests = await Promise.all(
@@ -2180,7 +2238,7 @@ test("when the plan fails to load after checkout, Slack still shows the confirme
 		new Response(null, { status: 503 }),
 	);
 	await server.postSignedRequest(server.submission);
-	await server.stopServer();
+	await testContext.waitFor(() => assert.equal(server.slackApiCalls.length, 2));
 	const [home, receipt] = server.slackApiCalls;
 	assert.match(
 		JSON.stringify(home?.args.view),
@@ -2194,6 +2252,10 @@ test("when the plan fails to load after checkout, Slack still shows the confirme
 		JSON.stringify(receipt?.args.view),
 		/Place order|Review order|Full menu/,
 	);
+	assert(receipt?.args.view.type === "modal");
+	const nutrition = await server.openLunchNutrition(receipt.args.view);
+	assert.match(JSON.stringify(nutrition), /Chicken bowl.*410 kcal.*Rice/);
+	assert.equal(nutrition.submit, undefined);
 });
 
 test("when Feedr confirms Wednesday’s bowl without the final price, Slack shows the food as ordered and never offers a second order", async (testContext) => {
@@ -2204,7 +2266,7 @@ test("when Feedr confirms Wednesday’s bowl without the final price, Slack show
 		feedrAccountResponse(accountAfterPurchase),
 	);
 	await server.postSignedRequest(server.submission);
-	await server.stopServer();
+	await testContext.waitFor(() => assert.equal(server.slackApiCalls.length, 2));
 	const [home, receipt] = server.slackApiCalls;
 	for (const view of [home?.args.view, receipt?.args.view]) {
 		assert.match(
@@ -2216,10 +2278,14 @@ test("when Feedr confirms Wednesday’s bowl without the final price, Slack show
 			/Place order|Review order|£13 total/,
 		);
 	}
+	assert(receipt?.args.view.type === "modal");
 	assert.match(
-		JSON.stringify(receipt?.args.view),
+		JSON.stringify(receipt.args.view),
 		/Chicken bowl.*Rice.*Contact Feedr/,
 	);
+	const nutrition = await server.openLunchNutrition(receipt.args.view);
+	assert.match(JSON.stringify(nutrition), /Chicken bowl.*410 kcal.*Rice/);
+	assert.equal(nutrition.submit, undefined);
 });
 
 test("a Slack submission from another member cannot order the reviewed lunch or see its contents", async (testContext) => {
@@ -2356,12 +2422,9 @@ test("closing the Slack dialog while the review loads discards the review and ke
 			...feedrSignInResponses(accountBeforePurchase),
 			feedrAccountResponse(accountBeforePurchase),
 		],
-		viewUpdateError: new webApi.WebAPIPlatformError({
-			ok: false,
-			error: "not_found",
-		}),
 	});
 	const home = await server.connectMember("U1");
+	server.rejectNextViewUpdate("not_found");
 	const { dialog } = await server.openLunchDialog(home, "Review order");
 	assert(dialog.external_id);
 	await using database = await openDatabase(server.databaseUrl);
@@ -2376,8 +2439,60 @@ test("closing the Slack dialog while the review loads discards the review and ke
 	assert.equal(saved.draft_order?.items[0]?.name, "Chicken bowl");
 });
 
-for (const screen of ["menu", "item"] as const) {
-	const screenName = screen === "menu" ? "Full menu" : "Item details";
+test("if Slack rejects one order review, fuelr explains what happened and keeps the draft and the other device’s review", async (testContext) => {
+	const readLog = captureErrorLog(testContext);
+	testContext.mock.timers.enable({ apis: ["Date"], now: planLoadedAt });
+	const server = await startTestServer(testContext, {
+		feedrResponses: [
+			...feedrSignInResponses(accountBeforePurchase),
+			feedrAccountResponse(accountBeforePurchase),
+			feedrAccountResponse(accountBeforePurchase),
+		],
+	});
+	const home = await server.connectMember("U1");
+	const phone = await server.openLunchDialog(home, "Review order");
+	server.rejectNextViewUpdate("invalid_arguments");
+	await server.postSignedRequest(homeButtonClick(home, "Review order"));
+	await server.stopServer();
+	assert.match(readLog(), /invalid_arguments/);
+	const message = server.slackApiCalls.at(-1)?.args.view;
+	assert(message?.type === "modal");
+	assert.match(
+		JSON.stringify(message),
+		/Slack couldn’t display this order review.*Home/,
+	);
+	assert.equal(message.submit, undefined);
+	await using database = await openDatabase(server.databaseUrl);
+	assert.deepEqual(
+		await database.selectFrom("review_part").select("review_id").execute(),
+		[{ review_id: phone.dialog.external_id }],
+	);
+	const lunch = await database
+		.selectFrom("lunch")
+		.select("draft_order")
+		.executeTakeFirstOrThrow();
+	assert.equal(lunch.draft_order?.items[0]?.name, "Chicken bowl");
+});
+
+test("another Slack member cannot open nutrition from someone else’s lunch review", async (testContext) => {
+	const server = await openCheckout(testContext);
+	const click = dialogButtonClick(server.review, "Nutrition for this lunch");
+	const denied = await server.nextDialog(
+		{ ...click, user: { ...click.user, id: "U2" } },
+		"views.push",
+	);
+	assert.equal(denied.title.text, "Nutrition for this lunch");
+	assert.match(JSON.stringify(denied), /connection has changed/);
+	assert.doesNotMatch(JSON.stringify(denied), /Chicken bowl|kcal/);
+	assert.equal(server.feedrRequests.length, 0);
+});
+
+for (const screen of ["menu", "item", "nutrition"] as const) {
+	const screenName = {
+		menu: "Full menu",
+		item: "Item details",
+		nutrition: "Nutrition for this lunch",
+	}[screen];
 	test(`closing the whole dialog from ${screenName} discards only that review, even after fuelr restarts`, async (testContext) => {
 		testContext.mock.timers.enable({ apis: ["Date"], now: planLoadedAt });
 		const server = await startTestServer(testContext, {
@@ -2391,9 +2506,12 @@ for (const screen of ["menu", "item"] as const) {
 		const home = await server.connectMember("U1");
 		const phoneReview = await server.openLunchDialog(home, "Review order");
 		const laptopReview = await server.openLunchDialog(home, "Review order");
-		const menu = await server.openMenu(laptopReview.dialog);
+		const menu =
+			screen === "nutrition"
+				? await server.openLunchNutrition(laptopReview.dialog)
+				: await server.openMenu(laptopReview.dialog);
 		const visibleDialog =
-			screen === "menu"
+			screen !== "item"
 				? menu
 				: await server.nextDialog(
 						dialogButtonClick(menu, "Details for Chicken bowl"),
@@ -2414,6 +2532,68 @@ for (const screen of ["menu", "item"] as const) {
 		);
 	});
 }
+
+test("Review order and Full menu show No topping without reporting missing nutrition for the plain bowl", async (testContext) => {
+	testContext.mock.timers.enable({ apis: ["Date"], now: planLoadedAt });
+	const { kitchen, bowl, extras } = kitchenMenu();
+	extras.name = "Choose your topping";
+	extras.minQty = 1;
+	extras.items.push({
+		_id: "plain",
+		price: 0,
+		item: {
+			_id: "no-topping",
+			name: "No topping",
+			isActive: true,
+			allergens: ["none"],
+			dietaries: [],
+		},
+	});
+	bowl.liveMenuItem.options = [extras];
+	const account = {
+		...alexFeedrUser,
+		upcomingCcMenus: [lunchOnDate("2026-12-23", kitchen)],
+	} satisfies FeedrAccountData;
+	const server = await startTestServer(testContext, {
+		feedrResponses: [
+			...feedrSignInResponses(account),
+			feedrAccountResponse(account),
+			feedrMenuResponse({ ...menuDelivery, vendorMenus: [kitchen] }),
+		],
+	});
+	const home = await server.connectMember("U1");
+	const { dialog } = await server.openLunchDialog(home, "Review order");
+	assert.match(JSON.stringify(dialog), /Chicken bowl.*No topping.*£13/);
+	const nutrition = await server.openLunchNutrition(dialog);
+	assert.match(
+		JSON.stringify(nutrition),
+		/No topping.*£0.*Lunch total · £13.*410 kcal · 30 g protein · 32 g carbs · 18 g fat/,
+	);
+	assert.doesNotMatch(
+		JSON.stringify(nutrition),
+		/unavailable|already include|count the same food twice/i,
+	);
+	await server.postSignedRequest(
+		lunchDialogClosedPayload(nutrition, "nutrition", "back"),
+	);
+	const menu = await server.openMenu(dialog);
+	const mains = await server.nextDialog(
+		dialogButtonClick(menu, "Show nutrition"),
+		"views.update",
+	);
+	const details = await server.nextDialog(
+		dialogButtonClick(mains, "Details for Chicken bowl"),
+		"views.push",
+	);
+	assert.match(
+		JSON.stringify(details),
+		/Extra chicken.*Nutrition unavailable.*No topping/,
+	);
+	assert.doesNotMatch(
+		JSON.stringify(details),
+		/No topping.*Nutrition unavailable/,
+	);
+});
 
 test("sign-in saves the £13 bowl with Rice, and a menu reorder after a restart keeps Rice in the review", async (testContext) => {
 	testContext.mock.timers.enable({ apis: ["Date"], now: planLoadedAt });
@@ -2487,7 +2667,21 @@ test("sign-in saves the £13 bowl with Rice, and a menu reorder after a restart 
 		JSON.stringify(dialog),
 		/Review order.*12:30–13:00.*Example Kitchen.*1 × Chicken bowl.*with Rice.*£13.*£5 of £18 credit left/,
 	);
-	assert.doesNotMatch(JSON.stringify(dialog), /Greens|protein|kcal/);
+	assert.doesNotMatch(JSON.stringify(dialog), /Greens/);
+	assert.doesNotMatch(JSON.stringify(dialog.blocks), /protein|kcal/);
+	const nutrition = await server.openLunchNutrition(dialog);
+	assert.match(
+		JSON.stringify(nutrition),
+		/Nutrition for this lunch.*Chicken bowl.*410 kcal.*Rice.*Nutrition unavailable/,
+	);
+	assert.equal(nutrition.close?.text, "Back to lunch");
+	assert.equal(nutrition.submit, undefined);
+	const backFromNutrition = lunchDialogClosedPayload(
+		nutrition,
+		"nutrition",
+		"back",
+	);
+	assert.equal((await server.postSignedRequest(backFromNutrition)).status, 200);
 	assert.equal(dialog.submit?.text, "Place order");
 	assert(
 		dialog.notify_on_close &&
@@ -2947,7 +3141,79 @@ test("a Slack member can compare both vendors’ £1 Waters and the bowl’s opt
 const wednesdayLunchAccount = {
 	...alexFeedrUser,
 	upcomingCcMenus: [wednesdayMenu],
-};
+} satisfies FeedrAccountData;
+
+test("View order keeps the latest nutrition figures for two juices after a restart, without copying them to a replacement order", async (testContext) => {
+	testContext.mock.timers.enable({ apis: ["Date"], now: planLoadedAt });
+	const juices = {
+		...orderedWater,
+		name: "Orange juice",
+		qty: 2,
+		price: 4,
+		liveMenuItem: {
+			coreLiveItem: {
+				_id: "juice",
+				macros_kcal: 88,
+				macros_protein: 1,
+				macros_carbs: 21,
+				macros_fat: 1,
+			},
+		},
+	} satisfies FeedrOrderItem;
+	const accountWithOrder = (order: FeedrOrderItem) => ({
+		...wednesdayLunchAccount,
+		ccOrders: wednesdayOrders(order),
+	});
+	const removedFromMenu = { ...juices, liveMenuItem: null };
+	const server = await startTestServer(testContext, {
+		feedrResponses: [
+			...feedrSignInResponses(accountWithOrder(juices)),
+			feedrAccountResponse(
+				accountWithOrder({
+					...juices,
+					liveMenuItem: { coreLiveItem: { _id: "juice", macros_fat: 0 } },
+				}),
+			),
+			feedrAccountResponse(accountWithOrder(removedFromMenu)),
+			feedrAccountResponse(accountWithOrder({ ...removedFromMenu, id: 103 })),
+		],
+	});
+	const home = await server.connectMember("U1");
+	const updated = await server.openLunchDialog(home, "View order");
+	const juiceFigures =
+		/Nutrition for this lunch.*2 × Orange juice.*£4.*176 kcal · 2 g protein · 42 g carbs · 0 g fat/;
+	assert.doesNotMatch(JSON.stringify(updated.dialog), /kcal/);
+	assert.match(
+		JSON.stringify(await server.openLunchNutrition(updated.dialog)),
+		juiceFigures,
+	);
+	await server.restartServer();
+	const expired = await server.openLunchNutrition(updated.dialog);
+	assert.equal(expired.title.text, "Nutrition for this lunch");
+	assert.match(JSON.stringify(expired), /expired.*reopen the lunch/);
+	assert.doesNotMatch(JSON.stringify(expired), /Orange juice|kcal/);
+	const afterRestart = await server.openLunchDialog(updated.home, "View order");
+	assert.match(
+		JSON.stringify(await server.openLunchNutrition(afterRestart.dialog)),
+		juiceFigures,
+	);
+	const replacement = await server.openLunchDialog(
+		afterRestart.home,
+		"View order",
+	);
+	const replacementNutrition = await server.openLunchNutrition(
+		replacement.dialog,
+	);
+	assert.match(
+		JSON.stringify(replacementNutrition),
+		/2 × Orange juice.*£4.*Nutrition unavailable/,
+	);
+	assert.doesNotMatch(JSON.stringify(replacementNutrition), /176 kcal|0 g fat/);
+	assert.match(
+		JSON.stringify(await server.openLunchNutrition(afterRestart.dialog)),
+		juiceFigures,
+	);
+});
 
 async function openWednesdayLunchDetails(
 	testContext: TestContext,
@@ -2966,6 +3232,109 @@ async function openWednesdayLunchDetails(
 	const { dialog } = await server.openLunchDialog(home, "View details");
 	return { server, dialog };
 }
+
+test("Full menu keeps nutrition visible across vendors and categories, and Item details can hide it independently", async (testContext) => {
+	const { kitchen, rice } = kitchenMenu();
+	rice.item.macros_kcal = 176;
+	const { server, dialog } = await openWednesdayLunchDetails(
+		testContext,
+		feedrMenuResponse({ ...menuDelivery, vendorMenus: [kitchen, parkDeli] }),
+	);
+	const menu = await server.openMenu(dialog);
+	assert.doesNotMatch(
+		JSON.stringify(menu),
+		/kcal|protein|Nutrition unavailable/,
+	);
+	const mains = await server.nextDialog(
+		dialogButtonClick(menu, "Show nutrition"),
+		"views.update",
+	);
+	assert.match(
+		JSON.stringify(mains),
+		/Chicken bowl · £13\\n410 kcal · 30 g protein · 32 g carbs · 18 g fat/,
+	);
+	const bowl = await server.nextDialog(
+		dialogButtonClick(mains, "Details for Chicken bowl"),
+		"views.push",
+	);
+	assert.match(
+		JSON.stringify(bowl),
+		/410 kcal.*Rice.*Included\\n176 kcal.*Greens.*Nutrition unavailable/,
+	);
+	const hidden = await server.nextDialog(
+		dialogButtonClick(bowl, "Hide nutrition"),
+		"views.update",
+	);
+	assert.match(
+		JSON.stringify(hidden),
+		/Show nutrition.*Chicken bowl.*Rice.*Greens/,
+	);
+	assert.doesNotMatch(JSON.stringify(hidden), /kcal|Nutrition unavailable/);
+	const shown = await server.nextDialog(
+		dialogButtonClick(hidden, "Show nutrition"),
+		"views.update",
+	);
+	assert.deepEqual(shown, bowl);
+	await server.postSignedRequest(
+		lunchDialogClosedPayload(shown, "item", "back"),
+	);
+	const drinks = await server.nextDialog(
+		dialogButtonClick(mains, "Drinks (2)"),
+		"views.update",
+	);
+	assert.match(
+		JSON.stringify(drinks),
+		/Orange juice · £2\\n88 kcal · 1 g protein · 21 g carbs · 0 g fat/,
+	);
+	const deli = await server.nextDialog(
+		selectMenuVendor(drinks, "Park Deli"),
+		"views.update",
+	);
+	assert.match(
+		JSON.stringify(deli),
+		/Hide nutrition.*Water · £1\\nNutrition unavailable/,
+	);
+	const drinksOnly = await server.nextDialog(
+		dialogButtonClick(deli, "Hide nutrition"),
+		"views.update",
+	);
+	assert.match(JSON.stringify(drinksOnly), /Show nutrition.*Water · £1/);
+	assert.doesNotMatch(
+		JSON.stringify(drinksOnly),
+		/Nutrition unavailable|kcal|Orange juice/,
+	);
+	assert.equal(server.feedrRequests.length, 4);
+});
+
+test("if fuelr restarts while Item details is open, Show nutrition explains how to reopen the menu", async (testContext) => {
+	const { server, dialog } = await openWednesdayLunchDetails(
+		testContext,
+		feedrMenuResponse(menuDelivery),
+		feedrMenuResponse(menuDelivery),
+	);
+	const menu = await server.openMenu(dialog);
+	const bowl = await server.nextDialog(
+		dialogButtonClick(menu, "Details for Chicken bowl"),
+		"views.push",
+	);
+	await server.restartServer();
+	const expired = await server.nextDialog(
+		dialogButtonClick(bowl, "Show nutrition"),
+		"views.update",
+	);
+	assert.equal(expired.close?.text, "Back to menu");
+	assert.match(
+		JSON.stringify(expired),
+		/menu has expired.*open Full menu again/,
+	);
+	assert.doesNotMatch(JSON.stringify(expired), /410 kcal/);
+	const reopened = await server.openMenu(dialog);
+	const nutrition = await server.nextDialog(
+		dialogButtonClick(reopened, "Show nutrition"),
+		"views.update",
+	);
+	assert.match(JSON.stringify(nutrition), /Chicken bowl.*410 kcal/);
+});
 
 test("Full menu separates page controls from item details and lets the user browse without another Feedr request", async (testContext) => {
 	const water = parkDeli.drink.items[0];
@@ -3010,11 +3379,18 @@ test("Full menu separates page controls from item details and lets the user brow
 			],
 		},
 	]);
-	const lastPage = await server.nextDialog(
-		dialogButtonClick(secondPage, "Next page →"),
+	const secondPageWithNutrition = await server.nextDialog(
+		dialogButtonClick(secondPage, "Show nutrition"),
 		"views.update",
 	);
-	assert.match(JSON.stringify(lastPage), /Water 21.*Drinks · 21 of 21/);
+	const lastPage = await server.nextDialog(
+		dialogButtonClick(secondPageWithNutrition, "Next page →"),
+		"views.update",
+	);
+	assert.match(
+		JSON.stringify(lastPage),
+		/Feedr hasn’t provided nutrition figures for these drinks.*Water 21.*Drinks · 21 of 21/,
+	);
 	assert.doesNotMatch(JSON.stringify(lastPage), /Next page/);
 	const waterDetails = await server.nextDialog(
 		dialogButtonClick(lastPage, "Details for Water 21"),
@@ -3025,7 +3401,7 @@ test("Full menu separates page controls from item details and lets the user brow
 		dialogButtonClick(lastPage, "← Previous page"),
 		"views.update",
 	);
-	assert.deepEqual(previousPage, secondPage);
+	assert.deepEqual(previousPage, secondPageWithNutrition);
 	assert.equal(server.feedrRequests.length, 4);
 });
 

@@ -1,22 +1,30 @@
+import { randomUUID } from "node:crypto";
 import type {
 	App,
 	BlockButtonAction,
 	BlockStaticSelectAction,
 	ViewClosedAction,
 } from "@slack/bolt";
-import type { ModalView } from "@slack/types";
+import type { Button, ModalView } from "@slack/types";
 import { z } from "zod";
 import type { AccountAccess } from "#src/accounts/account-access.ts";
 import type { LunchMenu, MenuRequest } from "#src/lunch/menu.ts";
 import type { OrderReviews } from "#src/lunch/order-reviews.ts";
+import type { LunchDay } from "#src/lunch/plan.ts";
 import { updateDialog } from "./dialog.ts";
 import {
 	fullMenuAction,
 	fullMenuView,
+	itemNutritionAction,
 	menuItemView,
 	menuMessage,
 	menuNavigation,
 } from "./lunch-menu.ts";
+import {
+	lunchNutritionAction,
+	lunchNutritionTitle,
+	lunchNutritionView,
+} from "./nutrition.ts";
 
 const menuRequest = z.object({
 	officeId: z.string().min(1),
@@ -25,9 +33,15 @@ const menuRequest = z.object({
 
 const menuDialogId = "lunch_menu";
 const reviewReference = z.object({ linkId: z.uuid(), reviewId: z.uuid() });
+const dialogLifetimeMs = 15 * 60_000;
 
-// When × closes the whole dialog, Slack can send just the visible menu
-// or dish. Keep the review reference on every screen, including loading.
+function reviewMetadata(linkId: string, reviewId: string | undefined) {
+	const review = reviewReference.safeParse({ linkId, reviewId });
+	return review.success ? JSON.stringify(review.data) : undefined;
+}
+
+// When × closes the whole dialog, Slack can send just the visible screen.
+// Keep the review reference on the menu, item details, and nutrition screens.
 function menuDialog(
 	view: ModalView,
 	reviewMetadata: string | undefined,
@@ -40,12 +54,10 @@ function menuDialog(
 	};
 }
 
-function connectionProblem(sessionExpired: boolean) {
-	return menuMessage(
-		sessionExpired
-			? "Your Feedr sign-in expired. Close this dialog and return to Home to reconnect."
-			: "Your Feedr connection has changed. Close this dialog and return to Home.",
-	);
+function connectionProblemMessage(sessionExpired: boolean) {
+	return sessionExpired
+		? "Your Feedr sign-in expired. Close this dialog and return to Home to reconnect."
+		: "Your Feedr connection has changed. Close this dialog and return to Home.";
 }
 
 function parseSlackJson(value: string | undefined): unknown {
@@ -64,6 +76,40 @@ export function registerMenuActions(
 ) {
 	// Each menu belongs to one open Slack dialog. A second device can browse independently.
 	const openMenus = new Map<string, { linkId: string; menu: LunchMenu }>();
+	const nutritionViews = new Map<string, { linkId: string; view: ModalView }>();
+
+	app.action<BlockButtonAction>(
+		lunchNutritionAction,
+		async ({ ack, action, body, client }) => {
+			await ack();
+			const linkId = body.view?.private_metadata;
+			if (!linkId) return;
+			const nutrition = nutritionViews.get(action.value ?? "");
+			const link = await accounts.currentLink({
+				workspaceId,
+				userId: body.user.id,
+			});
+			let breakdown: ModalView;
+			if (!link || link.linkId !== linkId || link.sessionExpired)
+				breakdown = menuMessage(
+					connectionProblemMessage(link?.sessionExpired === true),
+					lunchNutritionTitle,
+				);
+			else if (nutrition?.linkId !== linkId)
+				breakdown = menuMessage(
+					"These nutrition figures have expired. Close this dialog and reopen the lunch from Home.",
+					lunchNutritionTitle,
+				);
+			else breakdown = nutrition.view;
+			await client.views.push({
+				trigger_id: body.trigger_id,
+				view: menuDialog(
+					breakdown,
+					reviewMetadata(linkId, body.view?.external_id),
+				),
+			});
+		},
+	);
 
 	app.action<BlockButtonAction>(
 		fullMenuAction,
@@ -72,18 +118,12 @@ export function registerMenuActions(
 			const linkId = body.view?.private_metadata;
 			const request = menuRequest.safeParse(parseSlackJson(action.value));
 			if (!linkId || !request.success) return;
-			const review = reviewReference.safeParse({
-				linkId,
-				reviewId: body.view?.external_id,
-			});
-			const reviewMetadata = review.success
-				? JSON.stringify(review.data)
-				: undefined;
+			const parentReview = reviewMetadata(linkId, body.view?.external_id);
 			const { view } = await client.views.push({
 				trigger_id: body.trigger_id,
 				view: menuDialog(
 					menuMessage("Getting the menu from Feedr…"),
-					reviewMetadata,
+					parentReview,
 				),
 			});
 			if (!view?.id) throw new Error("Slack didn’t return the menu dialog ID.");
@@ -99,24 +139,26 @@ export function registerMenuActions(
 						? menuMessage(
 								"Couldn’t load the menu from Feedr. Go back and open Full menu again.",
 							)
-						: connectionProblem(result.status === "session-expired");
+						: menuMessage(
+								connectionProblemMessage(result.status === "session-expired"),
+							);
 				await updateDialog(
 					client,
 					viewId,
 					view.hash,
-					menuDialog(message, reviewMetadata),
+					menuDialog(message, parentReview),
 				);
 				return;
 			}
 			const menu = result.data;
 			openMenus.set(viewId, { linkId, menu });
 			// Slack may never send a close event if the user loses their connection.
-			setTimeout(() => openMenus.delete(viewId), 15 * 60_000).unref();
+			setTimeout(() => openMenus.delete(viewId), dialogLifetimeMs).unref();
 			const displayed = await updateDialog(
 				client,
 				viewId,
 				view.hash,
-				menuDialog(fullMenuView(menu), reviewMetadata),
+				menuDialog(fullMenuView(menu), parentReview),
 			);
 			if (!displayed) openMenus.delete(viewId);
 		},
@@ -161,11 +203,15 @@ export function registerMenuActions(
 					? action.selected_option?.value
 					: action.value;
 			const location = menuNavigation.safeParse(parseSlackJson(value));
-			const openMenu = openMenus.get(view.id);
+			const inItemDetails = action.action_id === itemNutritionAction;
+			const title = inItemDetails ? "Item details" : "Full menu";
+			const menuId = inItemDetails ? view.previous_view_id : view.id;
+			const openMenu = menuId && openMenus.get(menuId);
 			if (!openMenu || !location.success) {
 				await updateMenuDialog(
 					menuMessage(
 						"This menu has expired. Go back and open Full menu again.",
+						title,
 					),
 				);
 				return;
@@ -176,7 +222,10 @@ export function registerMenuActions(
 			});
 			if (!link || link.sessionExpired || link.linkId !== openMenu.linkId) {
 				await updateMenuDialog(
-					connectionProblem(link?.sessionExpired === true),
+					menuMessage(
+						connectionProblemMessage(link?.sessionExpired === true),
+						title,
+					),
 				);
 				return;
 			}
@@ -188,9 +237,41 @@ export function registerMenuActions(
 						view.private_metadata,
 					),
 				});
+			} else if (inItemDetails) {
+				await updateMenuDialog(menuItemView(openMenu.menu, location.data));
 			} else {
 				await updateMenuDialog(fullMenuView(openMenu.menu, location.data));
 			}
 		},
 	);
+
+	// Keep the figures for the exact lunch on screen. Opening nutrition must
+	// not fetch a different lunch if another device has changed the plan.
+	return function addLunchNutrition(
+		dialog: ModalView,
+		day: LunchDay | undefined,
+		linkId: string,
+	) {
+		const view = day && lunchNutritionView(day);
+		if (!view) return;
+		const id = randomUUID();
+		nutritionViews.set(id, { linkId, view });
+		setTimeout(() => nutritionViews.delete(id), dialogLifetimeMs).unref();
+		const button: Button = {
+			type: "button",
+			action_id: lunchNutritionAction,
+			text: { type: "plain_text", text: lunchNutritionTitle },
+			value: id,
+		};
+		for (const block of dialog.blocks) {
+			if (block.type !== "actions" || !("elements" in block)) continue;
+			if (
+				block.elements.some((element) => element.action_id === fullMenuAction)
+			) {
+				block.elements.unshift(button);
+				return;
+			}
+		}
+		dialog.blocks.push({ type: "actions", elements: [button] });
+	};
 }

@@ -49,6 +49,8 @@ function prepareMain(
 				feedrItemId: choice.feedrItemId,
 				name: choice.name,
 				unitPricePence: choice.pricePence,
+				nutritionPerServing: choice.nutritionPerServing,
+				nutritionContribution: choice.nutritionContribution,
 			});
 		}
 		if (choices.length < group.minimum) return { unchecked: "price" };
@@ -73,6 +75,7 @@ function prepareMain(
 		feedrItemId: main.feedrItemId,
 		name: main.name,
 		unitPricePence: main.pricePence,
+		nutritionPerServing: main.nutritionPerServing,
 		quantity: 1,
 		options,
 	};
@@ -160,7 +163,6 @@ export function prepareDraft(
 					items,
 					creditPence: day.creditPence,
 					nutritionGoals: [],
-					nutritionTotals: {},
 				};
 				if (preferredMain || !previousDraft) return draft;
 				firstSuitableDraft ??= draft;

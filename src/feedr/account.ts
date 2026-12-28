@@ -13,6 +13,7 @@ import {
 import { completeCalendarMains } from "./lunch-menu.ts";
 import { feedrOrderPage, readLunchOrders } from "./lunch-orders.ts";
 import { menuItemFilters, menuOfferFields } from "./menu-offers.ts";
+import { discardFailedNutritionField, nutritionFields } from "./nutrition.ts";
 import {
 	discardFailedProfileField,
 	feedrProfile,
@@ -70,8 +71,11 @@ async function fetchLunchPlanPage(
 							accountLocation { id }
 							vendor { id companyName }
 							ccSupplierOrder { arrivalTime arrivalTimeEnd }
-							liveMenuItem { coreLiveItem { _id allergens dietaries } }
-							options { items { id name qty liveMenuItem { allergens dietaries } } }
+							liveMenuItem { coreLiveItem {
+								_id allergens dietaries ${nutritionFields}
+								options { name minQty items { price item { _id name } } }
+							} }
+							options { items { id name qty unitPrice liveMenuItem { _id allergens dietaries ${nutritionFields} } } }
 						}
 					}
 				}
@@ -106,8 +110,10 @@ async function fetchLunchPlanPage(
 		},
 	});
 	if (result === "unauthenticated") return result;
-	const { errors } = result;
 	const user = feedrUser.parse(result.me);
+	const errors = result.errors?.filter(
+		({ path }) => !discardFailedNutritionField(user, path),
+	);
 	// A failed lunch check must not prevent sign-in or imply a cancellation.
 	for (const { path } of errors ?? []) {
 		if (discardFailedProfileField(user, path)) continue;
@@ -138,7 +144,12 @@ async function fetchLunchPlanPage(
 					? option?.liveMenuItem
 					: item?.liveMenuItem?.coreLiveItem;
 			const label = path.at(-1);
-			if (food && (label === "allergens" || label === "dietaries"))
+			if (option && path[9] === "unitPrice") option.unitPrice = undefined;
+			else if (option?.liveMenuItem && path[10] === "_id")
+				option.liveMenuItem._id = undefined;
+			else if (item?.liveMenuItem?.coreLiveItem && path[8] === "options")
+				item.liveMenuItem.coreLiveItem.options = undefined;
+			else if (food && (label === "allergens" || label === "dietaries"))
 				food[label] = undefined;
 			else if (item && path[6] === "price") item.price = undefined;
 			else if (item && path[6] === "liveMenuItem")

@@ -9,8 +9,10 @@ import {
 	type DraftLunch,
 	draftSnapshot,
 	type LunchPlan,
+	orderSelection,
 	type PurchaseDay,
 	priceLunch,
+	savedDraftSchema,
 } from "./plan.ts";
 import {
 	checkReviewedLunch,
@@ -154,9 +156,14 @@ async function claimPurchase(
 		.where((where) => where.and(lunch))
 		.executeTakeFirst();
 	const reviewSnapshot = reviewedLunchSchema.safeParse(review.review_snapshot);
+	const currentDraft = savedDraftSchema.safeParse(currentLunch?.draft_order);
 	if (
 		!reviewSnapshot.success ||
-		!isDeepStrictEqual(reviewSnapshot.data.draft, currentLunch?.draft_order)
+		!currentDraft.success ||
+		!isDeepStrictEqual(
+			orderSelection(reviewSnapshot.data.draft),
+			orderSelection(currentDraft.data),
+		)
 	)
 		return "review-changed";
 	// A refresh can start on another server while Feedr is responding.

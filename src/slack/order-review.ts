@@ -5,6 +5,7 @@ import type {
 	ModalView,
 	SectionBlock,
 } from "@slack/types";
+import { lunchNutrition, type NutritionFigures } from "#src/lunch/nutrition.ts";
 import {
 	type DraftLunch,
 	type LunchPlan,
@@ -20,6 +21,7 @@ import {
 	planContext,
 } from "./format.ts";
 import { fullMenuButton } from "./lunch-menu.ts";
+import { formatNutritionFigure } from "./nutrition.ts";
 
 // Slack stacks these columns on phones. Keep each pair together in one frame.
 function reviewRow(
@@ -36,7 +38,10 @@ function reviewRow(
 	};
 }
 
-function nutritionSummary({ nutritionGoals, nutritionTotals }: DraftLunch) {
+function nutritionSummary(
+	{ nutritionGoals }: DraftLunch,
+	nutritionTotals: NutritionFigures,
+) {
 	if (!nutritionGoals.length) return;
 	return nutritionGoals
 		.map(({ nutrient, target }) => {
@@ -48,9 +53,7 @@ function nutritionSummary({ nutritionGoals, nutritionTotals }: DraftLunch) {
 			}
 
 			const unit = nutrient === "calories" ? "kcal" : "g";
-			const amount = `${total.estimated ? "~" : ""}${total.amount} ${unit}`;
-			const heading =
-				nutrient === "calories" ? amount : `${amount} ${nutrient}`;
+			const heading = formatNutritionFigure(nutrient, total);
 			if (typeof target === "string") {
 				const direction = target === "maximise" ? "Maximise" : "Minimise";
 				return `*${heading}*\n${direction} ${nutrient}`;
@@ -64,14 +67,18 @@ function nutritionSummary({ nutritionGoals, nutritionTotals }: DraftLunch) {
 		.join("\n\n");
 }
 
-function reviewSummary(draft: DraftLunch, totalPence: number) {
+function reviewSummary(
+	draft: DraftLunch,
+	totalPence: number,
+	nutritionTotals: NutritionFigures,
+) {
 	const remainingCreditPence = draft.creditPence - totalPence;
 	const lunchCredit = formatPrice(draft.creditPence);
 	const creditSummary =
 		remainingCreditPence < 0
 			? `${formatPrice(-remainingCreditPence)} over your ${lunchCredit} lunch credit`
 			: `${formatPrice(remainingCreditPence)} of ${lunchCredit} credit left`;
-	const nutrition = nutritionSummary(draft);
+	const nutrition = nutritionSummary(draft, nutritionTotals);
 	const totalPrice = formatPrice(totalPence);
 	const totalLabel = nutrition ? `${totalPrice} total` : totalPrice;
 	return reviewRow(
@@ -128,6 +135,9 @@ function reviewItem({ quantity, name, costPence, options }: PricedLunchItem) {
 
 function reviewBlocks(draft: DraftLunch, office: string): KnownBlock[] {
 	const { lines, totalPence } = priceLunch(draft.items);
+	const totals = draft.nutritionGoals.length
+		? lunchNutrition(lines).totals
+		: {};
 	const date = `${formatDeliveryDate(draft.date)} ${draft.date.year}`;
 	const delivery = formatDeliveryWindow(draft.deliveryStart, draft.deliveryEnd);
 	return [
@@ -137,7 +147,7 @@ function reviewBlocks(draft: DraftLunch, office: string): KnownBlock[] {
 		},
 		planContext(`${draft.vendor} → ${office}`),
 		...lines.map(reviewItem),
-		reviewSummary(draft, totalPence),
+		reviewSummary(draft, totalPence, totals),
 	];
 }
 

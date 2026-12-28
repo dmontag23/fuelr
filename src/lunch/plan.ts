@@ -1,5 +1,10 @@
 import { z } from "zod";
 import type { LunchAvailability } from "./availability.ts";
+import {
+	type Nutrient,
+	nutritionFigures,
+	optionContribution,
+} from "./nutrition.ts";
 import type { LunchOrderDay, OrderedFoodWarning } from "./orders.ts";
 import type { CheckoutProblem, ReviewedLunch } from "./reviewed-lunch.ts";
 import type {
@@ -13,11 +18,13 @@ const pricedItem = z.object({
 	name: z.string().min(1),
 	optionGroup: z.string().min(1).optional(),
 	unitPricePence: z.int().nonnegative(),
+	nutritionPerServing: nutritionFigures.optional(),
 });
 
 const lunchOption = pricedItem.extend({
 	feedrGroupId: z.string().min(1),
 	feedrOptionId: z.string().min(1),
+	nutritionContribution: optionContribution.optional(),
 });
 
 const lunchItem = pricedItem.extend({
@@ -39,17 +46,23 @@ export type SavedDraft = z.output<typeof savedDraftSchema>;
 export type LunchItem = z.output<typeof lunchItem>;
 export type LunchOption = z.output<typeof lunchOption>;
 
-type Nutrient = "calories" | "protein" | "carbs" | "fat";
+// Feedr can correct a nutrition figure while a review is open. The food,
+// delivery, and price still have to match what the user confirmed.
+export function orderSelection(draft: SavedDraft) {
+	return {
+		...draft,
+		items: draft.items.map(({ nutritionPerServing, options, ...item }) => ({
+			...item,
+			options: options?.map(
+				({ nutritionPerServing, nutritionContribution, ...option }) => option,
+			),
+		})),
+	};
+}
 
-// Numeric targets and totals use kcal for calories and grams for everything else.
 interface NutritionGoal {
 	nutrient: Nutrient;
 	target: number | "maximise" | "minimise";
-}
-
-interface NutritionTotal {
-	amount: number;
-	estimated: boolean;
 }
 
 export interface DraftLunch {
@@ -66,7 +79,6 @@ export interface DraftLunch {
 	creditPence: number;
 	// The first goal has the highest priority.
 	nutritionGoals: readonly NutritionGoal[];
-	nutritionTotals: Partial<Record<Nutrient, NutritionTotal>>;
 }
 
 export function draftSnapshot(draft: DraftLunch): SavedDraft {
@@ -117,10 +129,14 @@ function priceLunchItem(item: LunchItem) {
 		optionGroup: selection.optionGroup,
 		quantity: item.quantity,
 		costPence: item.quantity * selection.unitPricePence,
+		nutritionPerServing: selection.nutritionPerServing,
 	});
 	return {
 		...priceSelection(item),
-		options: (item.options ?? []).map(priceSelection),
+		options: (item.options ?? []).map((option) => ({
+			...priceSelection(option),
+			nutritionContribution: option.nutritionContribution,
+		})),
 	};
 }
 

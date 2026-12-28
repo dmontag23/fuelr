@@ -301,7 +301,7 @@ export async function createSlackApp({
 		}
 	}
 
-	registerMenuActions(
+	const addLunchNutrition = registerMenuActions(
 		app,
 		accounts,
 		workspaceId,
@@ -454,6 +454,7 @@ export async function createSlackApp({
 	) {
 		const dialog = lunchDetailsView(plan.account, day);
 		dialog.private_metadata = linkId;
+		addLunchNutrition(dialog, day, linkId);
 		if (notice)
 			dialog.blocks.unshift({
 				type: "section",
@@ -480,14 +481,34 @@ export async function createSlackApp({
 			);
 			return;
 		}
-		const reviewDisplayed = await updateDialog(client, viewId, hash, {
-			...dialog,
-			external_id: reviewId,
-			callback_id: reviewDialogId,
-			notify_on_close: true,
-			submit: { type: "plain_text", text: "Place order" },
-		});
-		if (!reviewDisplayed) await orderReviews.closeOrderReview(owner, reviewId);
+		let reviewDisplayed = false;
+		try {
+			reviewDisplayed = await updateDialog(client, viewId, hash, {
+				...dialog,
+				external_id: reviewId,
+				callback_id: reviewDialogId,
+				notify_on_close: true,
+				submit: { type: "plain_text", text: "Place order" },
+			});
+		} catch (error) {
+			if (
+				error instanceof webApi.WebAPIPlatformError &&
+				error.data.error === "invalid_arguments"
+			)
+				await updateDialog(
+					client,
+					viewId,
+					hash,
+					lunchDialogMessage(
+						"Slack couldn’t display this order review. Close this window and reopen the lunch from Home.",
+					),
+				);
+			throw error;
+		} finally {
+			// Slack cannot report a close for a review it rejected.
+			if (!reviewDisplayed)
+				await orderReviews.closeOrderReview(owner, reviewId);
+		}
 	}
 
 	app.view<ViewSubmitAction>(
@@ -538,12 +559,10 @@ export async function createSlackApp({
 					reviewId.data,
 				);
 				if (purchase) {
-					await updateDialog(
-						client,
-						view.id,
-						undefined,
-						purchaseView(purchase),
-					);
+					const receipt = purchaseView(purchase);
+					receipt.private_metadata = owner.linkId;
+					addLunchNutrition(receipt, purchase, owner.linkId);
+					await updateDialog(client, view.id, undefined, receipt);
 					return;
 				}
 			}

@@ -18,6 +18,7 @@ import {
 	menuCategories,
 	type VendorMenu,
 } from "#src/lunch/menu.ts";
+import { nutrients } from "#src/lunch/nutrition.ts";
 import {
 	type FeedrProfile,
 	foodConflicts,
@@ -35,17 +36,21 @@ import {
 	formatDeliveryDate,
 	formatDeliveryWindow,
 	formatPrice,
+	optionList,
 	plainTextSections,
 	planContext,
 	richTextBlock,
 } from "./format.ts";
+import { formatNutrition, type lunchNutritionTitle } from "./nutrition.ts";
 
 export const fullMenuAction = "full_menu";
+export const itemNutritionAction = "menu_item_nutrition";
 export const menuNavigation = z.object({
 	vendorIndex: z.int().nonnegative(),
 	category: z.enum(menuCategories),
 	page: z.int().nonnegative(),
 	itemIndex: z.int().nonnegative().optional(),
+	showNutrition: z.boolean().optional(),
 });
 type MenuLocation = z.infer<typeof menuNavigation>;
 const categoryLabels = {
@@ -94,11 +99,20 @@ export function fullMenuButton(
 	};
 }
 
-export function menuMessage(message: string): ModalView {
+export function menuMessage(
+	message: string,
+	title:
+		| "Full menu"
+		| "Item details"
+		| typeof lunchNutritionTitle = "Full menu",
+): ModalView {
 	return {
 		type: "modal",
-		title: { type: "plain_text", text: "Full menu" },
-		close: { type: "plain_text", text: "Back to lunch" },
+		title: { type: "plain_text", text: title },
+		close: {
+			type: "plain_text",
+			text: title === "Item details" ? "Back to menu" : "Back to lunch",
+		},
 		blocks: [planContext(message)],
 	};
 }
@@ -129,6 +143,7 @@ function vendorPicker(
 			vendorIndex,
 			category: location.category,
 			page: 0,
+			showNutrition: location.showNutrition,
 		} satisfies MenuLocation),
 	}));
 	const picker = {
@@ -156,7 +171,7 @@ function vendorPicker(
 function categoryPicker(
 	vendor: VendorMenu,
 	categories: readonly MenuCategory[],
-	{ vendorIndex, category: activeCategory }: MenuLocation,
+	{ vendorIndex, category: activeCategory, showNutrition }: MenuLocation,
 ): LayoutBlock {
 	const buttons = categories.map((category) => {
 		const label = `${categoryLabels[category]} (${vendor.items[category].length})`;
@@ -166,6 +181,7 @@ function categoryPicker(
 				vendorIndex,
 				category,
 				page: 0,
+				showNutrition,
 			}),
 			style: selected ? "primary" : undefined,
 			accessibility_label: selected ? `${label}, selected` : undefined,
@@ -203,6 +219,14 @@ function categoryPicker(
 	};
 }
 
+function nutritionButton(location: MenuLocation) {
+	return menuButton(
+		location.itemIndex === undefined ? "menu_nutrition" : itemNutritionAction,
+		location.showNutrition ? "Hide nutrition" : "Show nutrition",
+		{ ...location, showNutrition: !location.showNutrition },
+	);
+}
+
 function itemPrice(item: MenuItem) {
 	return item.pricePence === undefined
 		? "Price unknown"
@@ -237,7 +261,7 @@ export function fullMenuView(
 	menu: LunchMenu,
 	selection: MenuLocation = { vendorIndex: 0, category: "main", page: 0 },
 ): ModalView {
-	const { vendorIndex, page } = selection;
+	const { vendorIndex, page, showNutrition } = selection;
 	const vendor = menu.vendors[vendorIndex];
 	if (!vendor)
 		return menuMessage("Feedr has no menu for this lunch right now.");
@@ -256,14 +280,26 @@ export function fullMenuView(
 	const category = categories.includes(selection.category)
 		? selection.category
 		: categories[0];
-	const location = { vendorIndex, category: category ?? "main", page };
+	const location = {
+		vendorIndex,
+		category: category ?? "main",
+		page,
+		showNutrition,
+	};
 	if (menu.vendors.length > 1) {
 		view.blocks.push({
 			type: "actions",
-			elements: [vendorPicker(menu.vendors, location)],
+			elements: [
+				vendorPicker(menu.vendors, location),
+				...(category ? [nutritionButton(location)] : []),
+			],
 		});
 	} else {
-		view.blocks.push(planContext(vendorLabel(vendor)));
+		view.blocks.push({
+			type: "section",
+			text: { type: "plain_text", text: vendorLabel(vendor) },
+			accessory: category ? nutritionButton(location) : undefined,
+		});
 	}
 	if (!category) {
 		view.blocks.push(planContext("This vendor has no items on the menu yet."));
@@ -282,6 +318,23 @@ export function fullMenuView(
 			"This page is no longer available. Go back and open Full menu again.",
 		);
 	view.blocks.push(...profileNotice(menu.profile));
+	// If a whole category is missing the same figures, explain it once.
+	const displayNutrients =
+		showNutrition && items.length > 1
+			? nutrients.filter((nutrient) =>
+					items.some((item) => item.nutritionPerServing?.[nutrient]),
+				)
+			: nutrients;
+	if (displayNutrients.length < nutrients.length) {
+		const categoryName = categoryLabels[category].toLowerCase();
+		view.blocks.push(
+			planContext(
+				displayNutrients.length
+					? `Feedr only lists ${optionList.format(displayNutrients)} for these ${categoryName}.`
+					: `Feedr hasn’t provided nutrition figures for these ${categoryName}.`,
+			),
+		);
+	}
 	const exclusionReasons = items.map((item) =>
 		menuItemExclusionReason(menuItemConflicts(item, menu.profile)),
 	);
@@ -291,15 +344,18 @@ export function fullMenuView(
 		const summary = [item.name, itemPrice(item)];
 		if (item.stock !== "in-stock") summary.push(stockLabel[item.stock]);
 		const exclusion = exclusionReasons[start + index];
-		const itemSummary = summary.join(" · ");
+		const itemSummary = [summary.join(" · ")];
+		if (showNutrition && displayNutrients.length)
+			itemSummary.push(
+				formatNutrition(item.nutritionPerServing, { displayNutrients }),
+			);
+		if (exclusion && !sharedExclusion)
+			itemSummary.push(`🚫 Excluded from draft orders · ${exclusion}`);
 		view.blocks.push({
 			type: "section",
 			text: {
 				type: "plain_text",
-				text:
-					exclusion && !sharedExclusion
-						? `${itemSummary}\n🚫 Excluded from draft orders · ${exclusion}`
-						: itemSummary,
+				text: itemSummary.join("\n"),
 			},
 			accessory: {
 				...menuButton("menu_item", "Details", {
@@ -359,7 +415,11 @@ function choiceCost({ pricePence }: MenuChoice) {
 	return pricePence === 0 ? "Included" : `+${formatPrice(pricePence)}`;
 }
 
-function choiceDetails(choices: readonly MenuChoice[], profile: FeedrProfile) {
+function choiceDetails(
+	choices: readonly MenuChoice[],
+	profile: FeedrProfile,
+	showNutrition: boolean,
+) {
 	if (!choices.length) return planContext("No choices listed.");
 	return richTextBlock(
 		choices.flatMap((choice, index) => {
@@ -370,6 +430,9 @@ function choiceDetails(choices: readonly MenuChoice[], profile: FeedrProfile) {
 					type: "text",
 					text: [
 						` · ${choiceCost(choice)}`,
+						showNutrition &&
+							choice.nutritionContribution !== "no-food" &&
+							formatNutrition(choice.nutritionPerServing),
 						choice.stock === "in-stock" ? undefined : stockLabel[choice.stock],
 						exclusion,
 						foodLabels(choice),
@@ -398,26 +461,39 @@ function menuHeading(text: string): (HeaderBlock | SectionBlock)[] {
 
 export function menuItemView(
 	menu: LunchMenu,
-	{ vendorIndex, category, itemIndex }: MenuLocation,
+	location: MenuLocation,
 ): ModalView {
+	const { vendorIndex, category, itemIndex, showNutrition = false } = location;
 	const vendor = menu.vendors[vendorIndex];
 	const item =
 		itemIndex === undefined ? undefined : vendor?.items[category][itemIndex];
 	if (!item || !vendor)
 		return menuMessage(
 			"This item is no longer available. Go back to the menu.",
+			"Item details",
 		);
 	const view: ModalView = {
 		type: "modal",
 		title: { type: "plain_text", text: "Item details" },
 		close: { type: "plain_text", text: "Back to menu" },
 		blocks: [
-			planContext(`${formatDeliveryDate(menu.date)} · ${vendorLabel(vendor)}`),
+			{
+				type: "section",
+				text: {
+					type: "plain_text",
+					text: `${formatDeliveryDate(menu.date)} · ${vendorLabel(vendor)}`,
+				},
+				accessory: nutritionButton(location),
+			},
 		],
 	};
 	const summary = [item.name, itemPrice(item), stockLabel[item.stock]];
 	if (item.orderLimit) summary.push(`Limit ${item.orderLimit}`);
 	view.blocks.push(...menuHeading(summary.join(" · ")));
+	if (showNutrition)
+		view.blocks.push(
+			...plainTextSections(formatNutrition(item.nutritionPerServing)),
+		);
 	view.blocks.push(...profileNotice(menu.profile));
 	const exclusion = menuExclusion(menuItemConflicts(item, menu.profile));
 	if (exclusion) view.blocks.push(...plainTextSections(exclusion));
@@ -430,7 +506,7 @@ export function menuItemView(
 			...menuHeading(
 				`${group.name} · ${choiceRule(group.minimum, group.maximum)}`,
 			),
-			choiceDetails(group.choices, menu.profile),
+			choiceDetails(group.choices, menu.profile, showNutrition),
 		);
 	}
 	view.blocks.push(

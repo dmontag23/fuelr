@@ -20,6 +20,7 @@ import {
 	menuOfferFields,
 	readMenuItem,
 } from "./menu-offers.ts";
+import { discardFailedNutritionField } from "./nutrition.ts";
 import {
 	discardFailedProfileField,
 	feedrProfile,
@@ -107,7 +108,13 @@ async function fetchMenuPage(
 	});
 	if (result === "unauthenticated") return result;
 	const user = menuResponse.parse(result.me);
-	if (result.errors?.some(({ path }) => !discardFailedProfileField(user, path)))
+	if (
+		result.errors?.some(
+			({ path }) =>
+				!discardFailedProfileField(user, path) &&
+				!discardFailedNutritionField(user, path),
+		)
+	)
 		throw new Error("Feedr returned an incomplete menu.");
 	return user;
 }

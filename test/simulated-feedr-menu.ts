@@ -49,6 +49,10 @@ const chickenBowl = {
 	liveMenuItem: {
 		...bowl.liveMenuItem,
 		_id: "bowl",
+		macros_kcal: 410,
+		macros_protein: 30,
+		macros_carbs: 32,
+		macros_fat: 18,
 		description: "Grilled chicken with a choice of base.",
 		ingredients: "Chicken and soy sauce",
 		options: [
@@ -133,6 +137,11 @@ export function categoryPage(
 
 const plantLabels = ["halal", "vegan", "vegetarian"];
 const water = offer("Water", 100, ["none"], plantLabels);
+const juice = offer("Orange juice", 200);
+juice.liveMenuItem.macros_kcal = 88;
+juice.liveMenuItem.macros_protein = 1;
+juice.liveMenuItem.macros_carbs = 21;
+juice.liveMenuItem.macros_fat = 0;
 
 export const exampleKitchen = {
 	vendor: { id: "kitchen", companyName: "Example Kitchen", currency: "GBP" },
@@ -148,7 +157,7 @@ export const exampleKitchen = {
 		offer("Peas", 200, ["none"], plantLabels),
 		offer("Chilli dip", 50),
 	]),
-	drink: categoryPage([offer("Orange juice", 200), water]),
+	drink: categoryPage([juice, water]),
 } satisfies VendorMenu;
 
 export function kitchenMenu() {

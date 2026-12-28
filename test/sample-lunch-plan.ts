@@ -1,9 +1,17 @@
+import type { OptionContribution } from "#src/lunch/nutrition.ts";
 import type { OrderedItem } from "#src/lunch/orders.ts";
 import type { LunchPlan } from "#src/lunch/plan.ts";
 import {
 	alexFeedrUser,
 	samFeedrUser,
 } from "./simulated-feedr-api-responses.ts";
+
+const excludedFromBowlFigures = {
+	calories: "additional",
+	protein: "additional",
+	carbs: "additional",
+	fat: "additional",
+} satisfies OptionContribution;
 
 export const orderedSalad = {
 	feedrOrderItemId: 17,
@@ -42,16 +50,16 @@ export function createSampleLunchPlan(feedrUserId?: string): LunchPlan {
 							name: "Chicken wrap",
 							quantity: 1,
 							unitPricePence: 1400,
+							nutritionPerServing: {
+								calories: { amount: 600 },
+								protein: { amount: 45 },
+								carbs: { amount: 60 },
+								fat: { amount: 20 },
+							},
 						},
 					],
 					creditPence: 1800,
 					nutritionGoals: [],
-					nutritionTotals: {
-						calories: { amount: 600, estimated: false },
-						protein: { amount: 45, estimated: false },
-						carbs: { amount: 60, estimated: false },
-						fat: { amount: 20, estimated: false },
-					},
 				},
 			],
 		};
@@ -74,6 +82,12 @@ export function createSampleLunchPlan(feedrUserId?: string): LunchPlan {
 						name: "Chicken bowl",
 						quantity: 1,
 						unitPricePence: 1300,
+						nutritionPerServing: {
+							calories: { amount: 410 },
+							protein: { amount: 30 },
+							carbs: { amount: 32 },
+							fat: { amount: 18 },
+						},
 						options: [
 							{
 								feedrGroupId: "base",
@@ -82,6 +96,13 @@ export function createSampleLunchPlan(feedrUserId?: string): LunchPlan {
 								name: "Rice",
 								optionGroup: "base",
 								unitPricePence: 0,
+								nutritionContribution: excludedFromBowlFigures,
+								nutritionPerServing: {
+									calories: { amount: 176, estimated: true },
+									protein: { amount: 4, estimated: true },
+									carbs: { amount: 40, estimated: true },
+									fat: { amount: 0, estimated: true },
+								},
 							},
 							{
 								feedrGroupId: "extras",
@@ -89,18 +110,19 @@ export function createSampleLunchPlan(feedrUserId?: string): LunchPlan {
 								feedrItemId: "chicken-item",
 								name: "Extra chicken",
 								unitPricePence: 200,
+								nutritionContribution: excludedFromBowlFigures,
+								nutritionPerServing: {
+									calories: { amount: 100, estimated: true },
+									protein: { amount: 16, estimated: true },
+									carbs: { amount: 0, estimated: true },
+									fat: { amount: 4, estimated: true },
+								},
 							},
 						],
 					},
 				],
 				creditPence: 1800,
 				nutritionGoals: [{ nutrient: "protein", target: 50 }],
-				nutritionTotals: {
-					calories: { amount: 686, estimated: true },
-					protein: { amount: 50, estimated: true },
-					carbs: { amount: 72, estimated: true },
-					fat: { amount: 22, estimated: true },
-				},
 			},
 			{
 				date: Temporal.PlainDate.from("2026-12-22"),

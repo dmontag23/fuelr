@@ -152,7 +152,7 @@ Each item has:
 - `liveVariation { _id, priceCustomerFacing, varType, orderLimit }`
 - `liveMenuItem { _id, name, shortDescription, isActive, isCombo, dietaries, allergens, subAllergens { nuts, cereals }, variations { _id, type, priceCustomerFacing, varType }, options { _id, minQty, maxQty, qtyPerPerson } }`
 
-The menu list has no calories or macros.
+The recorded website query omitted calories and macros. [fuelr can read them in the menu query](#browsing-a-full-menu).
 
 ### One item
 
@@ -245,7 +245,7 @@ Read from the recordings on 15 December 2026:
 - **Categories** are `main`, `side`, and `drink`. Sides include sauces and desserts.
 - **Allergens:** `["none"]` means the vendor declares none. An empty list means nothing was entered. On one day 5 of 48 items had an empty list. fuelr treats an empty list as no data.
 - **Combos** are items with `isCombo` true. A required option group has `minQty` of 1 or more. Option choices can add to the price. A vendor note on one combo said its ingredients, nutrition, and allergens leave out the chosen base and garnish, so the allergens of the chosen options have to be checked separately.
-- **Calories and macros** are on the item, not in the menu list, and not every item has them. One recorded item had 291 kcal with 12 g protein, 20.9 g carbs, and 17.7 g fat, which agrees with 4, 4, and 9 kcal per gram.
+- **Calories and macros** are available on each item and choice. Vendors sometimes supply only calories or leave all four figures blank. A zero is a known figure.
 - **Menu size:** about 49 items a day. Names and short descriptions come to about 3,000 characters a day. An item's description is about 300 characters and its ingredients 80 to 290, measured on two items.
 - **Lunch days:** on Friday 11 December 2026 at 23:36, `upcomingCcMenus` listed four days, Monday 14 to Thursday 17 December. Each day's `openTime` was 14 days before the day, so the list was shorter than the ordering window. Each entry had `lunch` only, with no `breakfast` or `dinner`. On Monday 14 December 2026 at 15:54, a live run of `fuelr propose` listed seven days: 15 to 17 December and 21 to 24 December. The days of the later week joined the list between the two dates.
 - **Ids of an item:** an order's `coreId` is the item's `liveMenuItem._id`, and its `variationId` is the item's `liveVariation._id`. Both are 24 hexadecimal characters. `submenuId` and `vendorLocationId` are texts of digits. An item's own `id` is a longer text that contains the core id and the variation id, and it was the same in all 14 recorded reads of one day's menu. Until step 7, fuelr saved the item's `id` with a pick and found the pick in a later read of the menu by it. From step 7, fuelr names a menu item by `liveMenuItem._id`.
@@ -337,6 +337,16 @@ The website omitted the option counts from its confirmation query. A separate re
 **Two portions with the same paid extra.** On 28 December 2026, a website order for two £4.96 sides, each with a £1.25 extra, produced one receipt line. Both the item and the extra had `qty: 2`. The extra’s `unitPrice` was £1.25. The line’s `price` was £12.42, exactly 2 × (£4.96 + £1.25). fuelr matched the receipt to the menu and confirmed that employer credit covered the whole line. The order history also showed £1.25 for the extra’s `price`, so summing that field once would undercount the extras.
 
 ### Browsing a full menu
+
+**Nutrition.** On 28 December 2026, the calendar and menu queries returned `macros_kcal`, `macros_protein`, `macros_carbs`, and `macros_fat` on `liveMenuItem` and `options.items.item` in the same request as prices. Order history exposes the same fields on `liveMenuItem.coreLiveItem` and `options.items.liveMenuItem`. fuelr treats each figure as one serving. The order’s option quantity already covers every portion.
+
+Feedr has no field in these responses that says which choices a dish’s figures include. In order history, request `options { name minQty items { price item { _id name } } }` on `coreLiveItem`. Of 55 ordered choices checked, 52 matched exactly one group by item ID. For all 52, the menu price in pence matched the order’s `unitPrice` in pounds. Apply the [add-on rule](user-stories.md#case-21) only when the group is clear.
+
+**What counts as an addition?** On 28 December 2026, a check of 717 option groups across 21 lunch dates and 18 vendors found these examples.
+
+- Salad Project required an answer to **Choose your hot premium**. Only **No hot premium** was free. Adding the chosen protein to the custom salad reproduced all four figures for seven of eight set salads. The prawn Caesar differed by 0.3 kcal and less than 0.3 g per nutrient.
+- HOP offered both **No dressing** and a dressing for free. Some descriptions explicitly excluded bases and garnishes from the dish’s figures, leaving the dressing unclear.
+- Franco Manca listed the same vegan cheese for £2.86 under both **Pizza Extras** and **Swap Your Mozzarella**. The choice’s name and price alone can’t distinguish an addition from a replacement.
 
 On 27 December 2026, one `me.ccMenu(input: {date: $date, meal: $meal})` query per published date returned 258 items and 100 option groups across six dates. Each date had one delivery and one vendor. Use the calendar’s timestamp for `$date`, set `$meal` to `lunch`, and read every entry in `mealServiceData.timeslots[].vendorMenus`.
 

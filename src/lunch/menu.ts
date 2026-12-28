@@ -1,3 +1,4 @@
+import type { NutritionFigures, OptionContribution } from "./nutrition.ts";
 import type { FeedrProfile, FoodLabels } from "./restrictions.ts";
 
 export interface MenuRequest {
@@ -13,6 +14,8 @@ export interface MenuChoice extends FoodLabels {
 	feedrItemId: string;
 	name: string;
 	pricePence?: number;
+	nutritionPerServing?: NutritionFigures;
+	nutritionContribution?: OptionContribution;
 	stock: "in-stock" | "sold-out" | "unknown";
 }
 

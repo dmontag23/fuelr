@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { KnownBlock, ModalView } from "@slack/types";
-import type { DraftLunch } from "#src/lunch/plan.ts";
+import type { DraftLunch, LunchDay } from "#src/lunch/plan.ts";
 import { lunchDetailsView } from "#src/slack/lunch-availability.ts";
+import { lunchNutritionView } from "#src/slack/nutrition.ts";
 import { createSampleLunchPlan } from "../sample-lunch-plan.ts";
 
 function reviewColumnText(column: KnownBlock) {
@@ -21,6 +22,144 @@ function reviewSections(review: ModalView) {
 		);
 	});
 }
+
+function nutritionBreakdown(day: LunchDay | undefined) {
+	assert(day);
+	const view = lunchNutritionView(day);
+	assert(view);
+	assert.equal(view.title.text, "Nutrition for this lunch");
+	assert.equal(view.close?.text, "Back to lunch");
+	assert.equal(view.submit, undefined);
+	return JSON.stringify(view.blocks);
+}
+
+test("the lunch breakdown marks estimated choices and totals while keeping the vendor’s figures for the bowl", () => {
+	const { days } = createSampleLunchPlan();
+	const breakdown = nutritionBreakdown(days[0]);
+	assert.match(
+		breakdown,
+		/Chicken bowl.*£13.*410 kcal · 30 g protein · 32 g carbs · 18 g fat/,
+	);
+	assert.match(
+		breakdown,
+		/Rice.*£0.*~176 kcal · ~4 g protein · ~40 g carbs · ~0 g fat/,
+	);
+	assert.match(
+		breakdown,
+		/Extra chicken.*£2.*~100 kcal · ~16 g protein · ~0 g carbs · ~4 g fat/,
+	);
+	assert.match(
+		breakdown,
+		/Lunch total · £15.*~686 kcal · ~50 g protein · ~72 g carbs · ~22 g fat/,
+	);
+	assert.match(breakdown, /~ means fuelr used an estimate/);
+	assert.doesNotMatch(breakdown, /Greens|Cheese|unavailable/);
+});
+
+test("when only the bowl’s protein might include Rice, fuelr keeps the other totals and explains the missing protein total", () => {
+	const { account, days } = createSampleLunchPlan();
+	const monday = days[0];
+	assert(monday?.status === "draft");
+	const bowl = monday.items[0];
+	const [rice, extraChicken] = bowl?.options ?? [];
+	assert(bowl && rice && extraChicken);
+	const draft = {
+		...monday,
+		items: [
+			{
+				...bowl,
+				options: [
+					{
+						...rice,
+						nutritionContribution: {
+							calories: "additional",
+							carbs: "additional",
+							fat: "additional",
+						},
+					},
+					extraChicken,
+				],
+			},
+		],
+	} satisfies DraftLunch;
+	const review = lunchDetailsView(account, draft);
+	assert.equal(reviewSections(review).at(-1)?.[0], "*Protein*\nUnavailable");
+	const breakdown = nutritionBreakdown(draft);
+	assert.match(breakdown, /Rice.*~4 g protein/);
+	assert.match(
+		breakdown,
+		/Lunch total · £15.*~686 kcal · ~72 g carbs · ~22 g fat · Protein total unavailable/,
+	);
+	assert.match(
+		breakdown,
+		/Feedr doesn’t say whether the dish’s figures include Rice/,
+	);
+});
+
+test("if the vendor’s 30 g of protein includes Rice, the lunch adds only Extra chicken’s 16 g", () => {
+	const { days } = createSampleLunchPlan();
+	const monday = days[0];
+	assert(monday?.status === "draft");
+	const bowl = monday.items[0];
+	const [rice, extraChicken] = bowl?.options ?? [];
+	assert(bowl && rice && extraChicken);
+	assert(typeof rice.nutritionContribution === "object");
+	const breakdown = nutritionBreakdown({
+		...monday,
+		items: [
+			{
+				...bowl,
+				options: [
+					{
+						...rice,
+						nutritionContribution: {
+							...rice.nutritionContribution,
+							protein: "included",
+						},
+					},
+					extraChicken,
+				],
+			},
+		],
+	});
+	assert.match(
+		breakdown,
+		/Rice.*~4 g protein.*already includes protein from Rice.*Lunch total · £15.*~46 g protein/,
+	);
+	assert.doesNotMatch(breakdown, /unavailable|~50 g protein/);
+});
+
+test("the lunch breakdown prices both Orange juices and doubles all four figures, including zero fat", () => {
+	const { days } = createSampleLunchPlan();
+	const monday = days[0];
+	assert(monday?.status === "draft");
+	const breakdown = nutritionBreakdown({
+		...monday,
+		nutritionGoals: [],
+		items: [
+			{
+				feedrOfferId: "juice",
+				feedrItemId: "orange-juice",
+				name: "Orange juice",
+				quantity: 2,
+				unitPricePence: 200,
+				nutritionPerServing: {
+					calories: { amount: 88 },
+					protein: { amount: 1 },
+					carbs: { amount: 21 },
+					fat: { amount: 0 },
+				},
+			},
+		],
+	});
+	assert.match(
+		breakdown,
+		/2 × Orange juice.*£4\\n176 kcal · 2 g protein · 42 g carbs · 0 g fat/,
+	);
+	assert.equal(breakdown.match(/176 kcal/g)?.length, 1);
+	assert.match(breakdown, /Nutrition figures from Feedr/);
+	assert.doesNotMatch(breakdown, /~|unavailable/);
+});
 
 test("the order review lists the main, base, and extras together and shows what each costs", () => {
 	const { account, days } = createSampleLunchPlan();
@@ -90,7 +229,7 @@ test("the order review lists only the nutrition figures the user chose, in order
 		"*~50 g protein*\nMaximise protein",
 		"*~686 kcal*\nYour goal is 700 kcal",
 	]);
-	assert.doesNotMatch(JSON.stringify(review), /fat/i);
+	assert.doesNotMatch(JSON.stringify(reviewSections(review)), /fat/i);
 });
 
 test("the order review shows zero fat as “0 g” and missing calories as “Unavailable”", () => {
@@ -106,13 +245,13 @@ test("the order review shows zero fat as “0 g” and missing calories as “Un
 				name: "Orange juice",
 				quantity: 2,
 				unitPricePence: 200,
+				nutritionPerServing: { fat: { amount: 0 } },
 			},
 		],
 		nutritionGoals: [
 			{ nutrient: "fat", target: 0 },
 			{ nutrient: "calories", target: 500 },
 		],
-		nutritionTotals: { fat: { amount: 0, estimated: false } },
 	} satisfies DraftLunch;
 	const review = lunchDetailsView(plan.account, draft);
 	assert.equal(
@@ -138,6 +277,7 @@ test("if the user has no nutrition goals, the order review shows the cost of all
 				name: "Orange juice",
 				quantity: 2,
 				unitPricePence: 200,
+				nutritionPerServing: { protein: { amount: 1 } },
 			},
 			{
 				feedrOfferId: "Chilli dip",
@@ -149,7 +289,6 @@ test("if the user has no nutrition goals, the order review shows the cost of all
 		],
 		creditPence: 1000,
 		nutritionGoals: [],
-		nutritionTotals: { protein: { amount: 2, estimated: false } },
 	} satisfies DraftLunch;
 	const review = lunchDetailsView(plan.account, thursday);
 	assert.partialDeepStrictEqual(review.blocks, [
@@ -161,7 +300,7 @@ test("if the user has no nutrition goals, the order review shows the cost of all
 		["*1 × Chilli dip*", "£0.50"],
 		["*Lunch total*", "*£4.50*\n£5.50 of £10 credit left"],
 	]);
-	assert.doesNotMatch(JSON.stringify(review), /protein/i);
+	assert.doesNotMatch(JSON.stringify(review.blocks), /protein/i);
 });
 
 test("the order review adds extras to each bowl and shows how much the total exceeds the user’s lunch credit", () => {
@@ -183,7 +322,6 @@ test("the order review adds extras to each bowl and shows how much the total exc
 	const draft = {
 		...monday,
 		items: [{ ...bowl, quantity: 2, options }],
-		nutritionTotals: {},
 	} satisfies DraftLunch;
 	const review = lunchDetailsView(plan.account, draft);
 	assert.deepEqual(reviewSections(review), [

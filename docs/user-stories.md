@@ -494,6 +494,12 @@ Choose two Orange juices. Both drinks together cost £4 and provide 176 kcal, 2 
 
 In [scenario 19](#case-19), the vendor’s 30 g of protein excludes Rice, so the total is ~50 g. If the 30 g included Rice, the total would be ~46 g. If fuelr can’t tell whether to count Rice, it shows **Protein total unavailable**. The price is still £15.
 
+Count food separately when the vendor offers it as an optional addition, like Extra chicken under **Extras** or **Add chicken**.
+
+A vendor might require an answer to **Choose your topping**. If **No topping** is the only free answer and every topping costs extra, fuelr treats the toppings as additions. With the figures from [scenario 19](#case-19), **No topping** leaves the bowl with Rice at ~586 kcal. **Extra chicken** brings it to ~686 kcal.
+
+A paid swap can replace food the vendor already counted. A free dressing offered alongside **No dressing** might already be part of the dish. In either case, fuelr shows the individual figures and withholds any total it can’t confirm.
+
 A vendor can remove the bowl from the menu while Feedr still lists your order. fuelr uses any figures it has for that bowl. A figure is unavailable only if fuelr can’t calculate or estimate it.
 
 For a protein goal, fuelr prefers lunches with known or estimated protein. If none have figures, it explains why it chose the first suitable main.

@@ -10,9 +10,17 @@ import {
 	type feedrLunchCalendar,
 	poundsToPence,
 } from "./lunch-calendar.ts";
+import {
+	feedrNutrition,
+	nutritionOptionGroup,
+	optionNutritionContribution,
+	readNutritionPerServing,
+} from "./nutrition.ts";
 
 const requiredText = z.string().trim().min(1);
 const feedrItemId = z.int().positive();
+const orderFood = vendorFoodLabels.extend(feedrNutrition.shape);
+
 const orderedItem = z.object({
 	id: feedrItemId,
 	name: requiredText,
@@ -32,7 +40,12 @@ const orderedItem = z.object({
 		.catch(undefined),
 	liveMenuItem: z
 		.object({
-			coreLiveItem: vendorFoodLabels.extend({ _id: requiredText }).nullish(),
+			coreLiveItem: orderFood
+				.extend({
+					_id: requiredText,
+					options: z.array(nutritionOptionGroup).nullish().catch(undefined),
+				})
+				.nullish(),
 		})
 		.nullish()
 		.catch(undefined),
@@ -42,7 +55,11 @@ const orderedItem = z.object({
 				id: feedrItemId,
 				name: requiredText,
 				qty: z.int().positive(),
-				liveMenuItem: vendorFoodLabels.nullish().catch(undefined),
+				unitPrice: z.number().nonnegative().nullish().catch(undefined),
+				liveMenuItem: orderFood
+					.extend({ _id: requiredText.nullish().catch(undefined) })
+					.nullish()
+					.catch(undefined),
 			}),
 		),
 	}),
@@ -66,6 +83,32 @@ export const feedrOrderPage = z.object({
 type FeedrOrder = z.output<typeof feedrOrderPage>["orders"][number];
 type FeedrOrderItem = z.output<typeof orderedItem>;
 type FeedrCalendar = z.output<typeof feedrLunchCalendar>;
+
+function readOrderedChoices(item: FeedrOrderItem): OrderedItem["options"] {
+	const groups = item.liveMenuItem?.coreLiveItem?.options;
+	return item.options.items.map(
+		({ id, name, qty, unitPrice, liveMenuItem }) => {
+			const matches = groups?.filter((group) =>
+				group.items.some((choice) => choice.item._id === liveMenuItem?._id),
+			);
+			const group = matches?.length === 1 ? matches[0] : undefined;
+			const pricePence = poundsToPence(unitPrice);
+			return {
+				id,
+				name,
+				quantity: qty,
+				costPence: pricePence === undefined ? undefined : pricePence * qty,
+				allergens: liveMenuItem?.allergens,
+				dietaries: liveMenuItem?.dietaries,
+				nutritionPerServing: readNutritionPerServing(liveMenuItem),
+				nutritionContribution:
+					group && liveMenuItem?._id
+						? optionNutritionContribution(group, liveMenuItem._id)
+						: undefined,
+			};
+		},
+	);
+}
 
 function orderedDelivery(
 	supplierOrder: FeedrOrderItem["ccSupplierOrder"],
@@ -163,12 +206,8 @@ export function readLunchOrders(
 				name: item.name,
 				quantity: item.qty,
 				costPence: poundsToPence(item.price),
-				options: item.options.items.map(({ id, name, qty, liveMenuItem }) => ({
-					id,
-					name,
-					quantity: qty,
-					...liveMenuItem,
-				})),
+				nutritionPerServing: readNutritionPerServing(orderedFood),
+				options: readOrderedChoices(item),
 				vendor: item.vendor
 					? { id: item.vendor.id, name: item.vendor.companyName }
 					: undefined,

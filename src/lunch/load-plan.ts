@@ -4,7 +4,12 @@ import type { LoadLunchPlan } from "#src/accounts/account-access.ts";
 import type { Database } from "#src/database/postgres.ts";
 import { readConnectedFeedrUser } from "#src/feedr/account.ts";
 import type { LunchAvailability } from "./availability.ts";
-import { type LunchOrder, reconcileLunchOrders } from "./orders.ts";
+import {
+	type LunchOrder,
+	type OrderedItem,
+	receiptItems,
+	reconcileLunchOrders,
+} from "./orders.ts";
 import {
 	draftSnapshot,
 	type LunchDay,
@@ -159,13 +164,6 @@ export function createLunchPlanLoader(
 						status: "unknown",
 					});
 			}
-			const { days: checkedDays, verifiedOrders } = reconcileLunchOrders(
-				[...calendar.values()],
-				lunchOrders,
-				previousOrders,
-				today,
-				user.profile,
-			);
 			const confirmations = await transaction
 				.selectFrom("review_part")
 				.select([
@@ -180,6 +178,23 @@ export function createLunchPlanLoader(
 				.execute();
 			const latestPurchases = new Map(
 				confirmations.map((review) => [review.date, review]),
+			);
+			const receiptItemsByDate = new Map<string, OrderedItem[]>();
+			for (const [date, purchase] of latestPurchases) {
+				const receipt = purchase.feedr_purchase_evidence?.receipt;
+				if (receipt && !previousOrders.has(date))
+					receiptItemsByDate.set(
+						date,
+						receiptItems(purchase.review_snapshot, receipt),
+					);
+			}
+			const { days: checkedDays, verifiedOrders } = reconcileLunchOrders(
+				[...calendar.values()],
+				lunchOrders,
+				previousOrders,
+				today,
+				user.profile,
+				receiptItemsByDate,
 			);
 			const days = checkedDays.map((day): LunchDay => {
 				const date = day.date.toString();

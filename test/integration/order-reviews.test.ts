@@ -21,6 +21,7 @@ import {
 } from "#src/lunch/order-reviews.ts";
 import { type DraftLunch, draftSnapshot } from "#src/lunch/plan.ts";
 import { lunchDetailsView } from "#src/slack/lunch-availability.ts";
+import { lunchNutritionView } from "#src/slack/nutrition.ts";
 import {
 	alexFeedrUser,
 	cognitoTokenResponse,
@@ -1097,6 +1098,34 @@ test("if a phone adds Water while Feedr is responding, the laptop’s £13 revie
 		.where("delivery_date", "=", deliveryDate)
 		.executeTakeFirstOrThrow();
 	assert.equal(lunch.draft_order?.items[1]?.name, "Water");
+});
+
+test("a new calorie figure on a second device updates the draft without blocking the same £13 order on the first device", async (testContext) => {
+	await using database = await openDatabase(
+		await createTestDatabase(testContext),
+	);
+	const { kitchen, bowl } = kitchenMenu();
+	bowl.liveMenuItem.macros_kcal = 425;
+	const updatedLunches = {
+		...accountWithLunches,
+		upcomingCcMenus: [lunchOnDate("2026-12-21", kitchen), tuesday],
+	} satisfies FeedrAccountData;
+	const service = await openMondayReview(
+		testContext,
+		database,
+		feedrAccountResponse(updatedLunches),
+		feedrAccountResponse(updatedLunches),
+		...receiptResponses(),
+	);
+	const refreshed = await service.accounts.getMemberPlan(member);
+	assert(refreshed.status === "ready");
+	const monday = refreshed.data.days[0];
+	assert(monday?.status === "draft");
+	assert.match(JSON.stringify(lunchNutritionView(monday)), /425 kcal/);
+	assert.equal(
+		await service.confirmOrderReview(service.owner, service.reviewId),
+		"ordered",
+	);
 });
 
 test("if a refresh starts during confirmation, fuelr checks Feedr again before accepting the same lunch", async (testContext) => {

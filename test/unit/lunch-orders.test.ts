@@ -3,10 +3,12 @@ import { type TestContext, test } from "node:test";
 import { type FeedrAccountData, signInToFeedr } from "#src/feedr/account.ts";
 import { orderTotalPence, reconcileLunchOrders } from "#src/lunch/orders.ts";
 import { lunchOrderView, orderSummary } from "#src/slack/lunch-order.ts";
+import { lunchNutritionView } from "#src/slack/nutrition.ts";
 import { createSampleLunchPlan } from "../sample-lunch-plan.ts";
 import {
 	alexFeedrUser,
 	cognitoTokenResponse,
+	type FeedrOrderItem,
 	type FeedrOrderPage,
 	feedrAccountResponse,
 	feedrCredentials,
@@ -54,6 +56,312 @@ const secondPage = {
 	orders: wednesdayOrders({ ...orderedWater, qty: 2, price: 2 }).orders,
 } satisfies FeedrOrderPage;
 
+const flatBreadChoice = {
+	price: 125,
+	item: { _id: "bread", name: "Mediterranean Flat Bread" },
+};
+const potatoesWithBread = {
+	...orderedChickenBowl,
+	name: "Baked Sweet Potato",
+	qty: 2,
+	price: 12.42,
+	liveMenuItem: {
+		coreLiveItem: {
+			_id: "potato",
+			macros_kcal: 390,
+			macros_protein: 7.6,
+			macros_carbs: 76,
+			macros_fat: 7.5,
+			options: [{ name: "Add-ons", minQty: 0, items: [flatBreadChoice] }],
+		},
+	},
+	options: {
+		items: [
+			{
+				id: 301,
+				name: "Mediterranean Flat Bread",
+				qty: 2,
+				unitPrice: 1.25,
+				liveMenuItem: {
+					_id: "bread",
+					macros_kcal: 145,
+					macros_protein: 5.4,
+					macros_carbs: 28.2,
+					macros_fat: 0.9,
+				},
+			},
+		],
+	},
+} satisfies FeedrOrderItem;
+
+async function orderNutritionBreakdown(
+	testContext: TestContext,
+	item: FeedrOrderItem,
+) {
+	const { orders, profile } = await checkFeedrOrders(
+		testContext,
+		feedrAccountResponse({ ...alexFeedrUser, ccOrders: wednesdayOrders(item) }),
+	);
+	const [day] = reconcileLunchOrders(
+		[],
+		orders,
+		new Map(),
+		"2026-12-21",
+		profile,
+	).days;
+	assert(day?.status === "ordered");
+	return JSON.stringify(lunchNutritionView(day));
+}
+
+test("View order counts two potatoes and two optional add-ons once each, even after the vendor removes them from the menu", async (testContext) => {
+	const { orders, profile } = await checkFeedrOrders(
+		testContext,
+		feedrAccountResponse({
+			...alexFeedrUser,
+			ccOrders: wednesdayOrders(potatoesWithBread),
+		}),
+	);
+	assert(orders);
+	const today = "2026-12-21";
+	const { days, verifiedOrders } = reconcileLunchOrders(
+		[],
+		orders,
+		new Map(),
+		today,
+		profile,
+	);
+	const day = days[0];
+	assert(day?.status === "ordered");
+	const details = JSON.stringify(lunchNutritionView(day));
+	assert.match(
+		details,
+		/2 × Baked Sweet Potato.*£9.92.*780 kcal.*2 × Mediterranean Flat Bread.*£2.50.*290 kcal/,
+	);
+	assert.match(
+		details,
+		/Lunch total · £12.42.*1,070 kcal · 26 g protein · 208.4 g carbs · 16.8 g fat/,
+	);
+	assert.doesNotMatch(details, /Full menu|totals unavailable/);
+	const [dish] = day.items;
+	assert(dish);
+	const removedFromMenu = {
+		...dish,
+		menuItemId: undefined,
+		nutritionPerServing: undefined,
+		options: dish.options.map(({ id, quantity, name, costPence }) => ({
+			id,
+			quantity,
+			name,
+			costPence,
+		})),
+	};
+	const nextHistory = {
+		...orders,
+		itemsByDate: new Map([["2026-12-23", [removedFromMenu]]]),
+	};
+	const [laterDay] = reconcileLunchOrders(
+		[],
+		nextHistory,
+		verifiedOrders,
+		today,
+		profile,
+	).days;
+	assert(laterDay?.status === "ordered");
+	assert.equal(JSON.stringify(lunchNutritionView(laterDay)), details);
+});
+
+test("View order adds the chicken to a salad when the only free choice is No hot premium", async (testContext) => {
+	const salad = {
+		...orderedChickenBowl,
+		name: "Custom salad",
+		price: 14.95,
+		liveMenuItem: {
+			coreLiveItem: {
+				_id: "salad",
+				macros_kcal: 566.3,
+				macros_protein: 14.26,
+				macros_carbs: 39.95,
+				macros_fat: 39.99,
+				options: [
+					{
+						name: "Choose your hot premium",
+						minQty: 1,
+						items: [
+							{
+								price: 495,
+								item: { _id: "chicken", name: "Honey mustard chicken" },
+							},
+							{ price: 0, item: { _id: "plain", name: "No hot premium" } },
+						],
+					},
+				],
+			},
+		},
+		options: {
+			items: [
+				{
+					id: 301,
+					name: "Honey mustard chicken",
+					qty: 1,
+					unitPrice: 4.95,
+					liveMenuItem: {
+						_id: "chicken",
+						macros_kcal: 359.5,
+						macros_protein: 43.4,
+						macros_carbs: 8.74,
+						macros_fat: 17.42,
+					},
+				},
+			],
+		},
+	} satisfies FeedrOrderItem;
+	const details = await orderNutritionBreakdown(testContext, salad);
+	assert.match(
+		details,
+		/Custom salad.*£10.*566\.3 kcal.*Honey mustard chicken.*£4\.95.*359\.5 kcal/,
+	);
+	assert.match(
+		details,
+		/Lunch total · £14\.95.*925\.8 kcal · 57\.66 g protein · 48\.69 g carbs · 57\.41 g fat/,
+	);
+	assert.doesNotMatch(
+		details,
+		/No hot premium|unavailable|count the same food twice/,
+	);
+});
+
+for (const groupName of [
+	"Add flat bread",
+	"Extra fillings? Treat yourself...",
+]) {
+	test(`View order counts the bread separately when the optional group says “${groupName}”`, async (testContext) => {
+		const potatoes = structuredClone(potatoesWithBread);
+		const [group] = potatoes.liveMenuItem.coreLiveItem.options;
+		assert(group);
+		group.name = groupName;
+		const details = await orderNutritionBreakdown(testContext, potatoes);
+		assert.match(details, /Lunch total · £12\.42.*1,070 kcal/);
+	});
+}
+
+for (const { reason, groups, freeAlternative } of [
+	{
+		reason: "the bread is an optional side",
+		groups: [{ name: "Choose a side", minQty: 0 }],
+	},
+	{
+		reason: "the vendor requires one extra",
+		groups: [{ name: "Extras", minQty: 1 }],
+	},
+	{
+		reason: "the bread replaces part of the dish",
+		groups: [{ name: "Swap your extras", minQty: 0 }],
+	},
+	{
+		reason: "the free choice removes onions instead of declining a side",
+		groups: [{ name: "Choose your side", minQty: 1 }],
+		freeAlternative: "No onions",
+	},
+	{
+		reason: "the vendor requires two sides even if one choice says No side",
+		groups: [{ name: "Choose your side", minQty: 2 }],
+		freeAlternative: "No side",
+	},
+	{
+		reason: "the same bread appears in two groups",
+		groups: [
+			{ name: "Add-ons", minQty: 0 },
+			{ name: "Base", minQty: 1 },
+		],
+	},
+]) {
+	test(`when ${reason}, View order shows both prices and leaves the nutrition totals unknown`, async (testContext) => {
+		const potatoes = structuredClone(potatoesWithBread);
+		potatoes.liveMenuItem.coreLiveItem.options = groups.map((group) => ({
+			...group,
+			items: freeAlternative
+				? [
+						flatBreadChoice,
+						{ price: 0, item: { _id: "other", name: freeAlternative } },
+					]
+				: [flatBreadChoice],
+		}));
+		const details = await orderNutritionBreakdown(testContext, potatoes);
+		assert.match(
+			details,
+			/£9.92.*780 kcal.*£2.50.*290 kcal.*Lunch total · £12.42.*Nutrition totals unavailable.*include Mediterranean Flat Bread/,
+		);
+		assert.doesNotMatch(details, /1,070 kcal/);
+	});
+}
+
+test("if Feedr omits the extra’s price and the bowl’s nutrition, View order shows the £15 total without guessing either figure", async (testContext) => {
+	const orderPath = ["me", "ccOrders", "orders", 0, "items", 0];
+	const { orders, profile } = await checkFeedrOrders(
+		testContext,
+		Response.json({
+			data: {
+				me: {
+					...alexFeedrUser,
+					ccOrders: wednesdayOrders(orderedChickenBowl),
+				} satisfies FeedrAccountData,
+			},
+			errors: [{ path: [...orderPath, "options", "items", 1, "unitPrice"] }],
+		}),
+	);
+	const [day] = reconcileLunchOrders(
+		[],
+		orders,
+		new Map(),
+		"2026-12-21",
+		profile,
+	).days;
+	assert(day?.status === "ordered");
+	const details = JSON.stringify(lunchNutritionView(day));
+	assert.match(
+		details,
+		/Nutrition for this lunch.*Chicken bowl.*Price unavailable.*Rice.*£0.*Extra chicken.*Price unavailable.*Lunch total · £15.*Nutrition totals unavailable/,
+	);
+	assert.doesNotMatch(details, /£13|£2|count the same food twice/);
+});
+
+test("when Sauce and No sauce are both free, View order keeps the known fat total and leaves calories unknown", async (testContext) => {
+	const sauce = { _id: "sauce", macros_kcal: 183, macros_fat: 0 };
+	const wings = {
+		...orderedChickenBowl,
+		name: "Wings",
+		price: 6.46,
+		liveMenuItem: {
+			coreLiveItem: {
+				_id: "wings",
+				macros_kcal: 290,
+				macros_fat: 14,
+				options: [
+					{
+						name: "Choose your sauce",
+						minQty: 1,
+						items: [
+							{ price: 0, item: { _id: "sauce", name: "Sauce" } },
+							{ price: 0, item: { _id: "plain", name: "No sauce" } },
+						],
+					},
+				],
+			},
+		},
+		options: {
+			items: [
+				{ id: 302, name: "Sauce", qty: 1, unitPrice: 0, liveMenuItem: sauce },
+			],
+		},
+	} satisfies FeedrOrderItem;
+	const details = await orderNutritionBreakdown(testContext, wings);
+	assert.match(
+		details,
+		/Wings.*290 kcal.*Sauce.*183 kcal.*Lunch total · £6.46.*14 g fat.*include Sauce/,
+	);
+	assert.doesNotMatch(details, /473 kcal/);
+});
+
 test("fuelr checks every page of orders and counts each group’s price once, including extras and repeated portions", async (testContext) => {
 	const { orders, requests } = await checkFeedrOrders(
 		testContext,
@@ -81,10 +389,12 @@ test("fuelr checks every page of orders and counts each group’s price once, in
 			[102, 2, 200],
 		],
 	);
-	assert.deepEqual(items[0]?.options, [
+	assert.equal(items[0]?.options.length, 2);
+	assert.partialDeepStrictEqual(items[0]?.options, [
 		{
 			id: 301,
 			name: "Rice",
+			costPence: 0,
 			quantity: 1,
 			allergens: ["sesame"],
 			dietaries: [],
@@ -92,6 +402,7 @@ test("fuelr checks every page of orders and counts each group’s price once, in
 		{
 			id: 302,
 			name: "Extra chicken",
+			costPence: 200,
 			quantity: 1,
 			allergens: [],
 			dietaries: [],

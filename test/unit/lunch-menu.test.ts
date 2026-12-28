@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { type TestContext, test } from "node:test";
+import type { ModalView } from "@slack/types";
 import type { FeedrSession } from "#src/feedr/authentication.ts";
 import { readConnectedMenu } from "#src/feedr/lunch-menu.ts";
 import { foodConflicts, menuItemConflicts } from "#src/lunch/restrictions.ts";
@@ -15,9 +16,21 @@ import {
 	exampleKitchen,
 	feedrMenuData,
 	feedrMenuResponse,
+	kitchenMenu,
 	menuDelivery,
 	parkDeli,
 } from "../simulated-feedr-menu.ts";
+
+function menuDishLabels(view: ModalView) {
+	return view.blocks.flatMap((block) =>
+		block.type === "section" &&
+		"accessory" in block &&
+		block.accessory?.type === "button" &&
+		block.accessory.text.text === "Details"
+			? [block.text?.text]
+			: [],
+	);
+}
 
 function loadMenu(testContext: TestContext, ...pages: Response[]) {
 	const requests = simulateFeedrApiResponses(testContext, ...pages);
@@ -41,6 +54,73 @@ function loadMenu(testContext: TestContext, ...pages: Response[]) {
 	);
 	return { requests, result };
 }
+
+test("Full menu preserves zeroes and hides only the invalid or failed figures for each dish and option", async (testContext) => {
+	const { kitchen, bowl, rice } = kitchenMenu();
+	bowl.liveMenuItem.macros_fat = -1;
+	bowl.liveMenuItem.macros_carbs = null;
+	rice.item.macros_protein = 4;
+	rice.item.macros_fat = 0;
+	const me = feedrMenuData({ ...menuDelivery, vendorMenus: [kitchen] });
+	const dishPath = [
+		"me",
+		"ccMenu",
+		"mealServiceData",
+		"timeslots",
+		0,
+		"vendorMenus",
+		0,
+		"main",
+		"items",
+		0,
+		"liveMenuItem",
+	];
+	const { result, requests } = loadMenu(
+		testContext,
+		Response.json({
+			data: { me },
+			errors: [
+				{ path: [...dishPath, "macros_protein"] },
+				{
+					path: [
+						...dishPath,
+						"options",
+						0,
+						"items",
+						0,
+						"item",
+						"macros_protein",
+					],
+				},
+			],
+		}),
+	);
+	const menu = await result;
+	assert(menu !== "session-expired");
+	const mains = fullMenuView(menu, {
+		vendorIndex: 0,
+		category: "main",
+		page: 0,
+		showNutrition: true,
+	});
+	assert.match(
+		JSON.stringify(mains),
+		/Feedr only lists calories for these mains/,
+	);
+	assert.equal(menuDishLabels(mains)[0], "Chicken bowl · £13\n410 kcal");
+	const bowlDetails = menuItemView(menu, {
+		vendorIndex: 0,
+		page: 0,
+		itemIndex: 0,
+		category: "main",
+		showNutrition: true,
+	});
+	assert.match(
+		JSON.stringify(bowlDetails),
+		/410 kcal · Protein, carbs, and fat unavailable.*Rice.*0 g fat · Calories, protein, and carbs unavailable/,
+	);
+	assert.equal(requests.length, 1);
+});
 
 test("a Sesame allergy excludes Rice, and a Milk allergy excludes Cheese, but the bowl still fits with Greens", async (testContext) => {
 	const me = feedrMenuData(menuDelivery);
@@ -125,12 +205,10 @@ test("when a main on page two fits the profile, Full menu explains each exclusio
 	assert(menu !== "session-expired");
 	const firstPage = fullMenuView(menu);
 	assert(!firstPage.blocks.some((block) => block.type === "alert"));
-	const firstDish = firstPage.blocks.find((block) => block.type === "section");
-	assert.partialDeepStrictEqual(firstDish, {
-		text: {
-			text: "Chicken bowl · £13\n🚫 Excluded from draft orders · Not labelled Halal",
-		},
-	});
+	assert.equal(
+		menuDishLabels(firstPage)[0],
+		"Chicken bowl · £13\n🚫 Excluded from draft orders · Not labelled Halal",
+	);
 	const secondPage = fullMenuView(menu, {
 		vendorIndex: 0,
 		category: "main",
@@ -151,10 +229,7 @@ test("when every main is excluded, Full menu distinguishes a declared allergen f
 		.result;
 	assert(menu !== "session-expired");
 	const view = fullMenuView(menu);
-	const dishes = view.blocks.flatMap((block) =>
-		block.type === "section" && "text" in block ? [block.text?.text] : [],
-	);
-	assert.deepEqual(dishes, [
+	assert.deepEqual(menuDishLabels(view), [
 		"Chicken bowl · £13\n🚫 Excluded from draft orders · Contains soybeans",
 		"Lentil salad · £11 · Sold out\n🚫 Excluded from draft orders · Allergen information missing",
 	]);
