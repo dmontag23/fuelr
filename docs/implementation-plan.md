@@ -327,12 +327,12 @@ Send only changed lists after **Save changes on Feedr**. Preserve untouched flag
 
 These checks belong to the PR that introduces the action. Simulate failures that are hard to reproduce and keep unverified combinations disabled for real accounts. Use an authorised account for live checks. Explain how to undo temporary changes, including which orders to cancel.
 
-| Action           | Evidence to review                                                                                                                                                                                                                      |
-| ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Sign in and read | Compare each read with Feedr as it is introduced. Check identity, both lists, deliveries, menu order, options, orders, and employer credit. Keep recordings and secrets out of Git.                                                     |
-| Place an order   | Verify [coverage and payment behaviour](technology-stack.md#checkout), including the empty personal wallet assumption. Match the receipt to every reviewed portion and option. Check for duplicate purchases and credit deductions.     |
-| Change an order  | Verify the [vendor, window, and cancellation groups](application-logic.md#verify). Prove a failed cancellation stops the sequence and a replacement requires fresh credit.                                                              |
-| Save the profile | Check both lists after a single-list save, a partial result, and a lost reply. Confirm that retries cannot send a second save.                                                                                                          |
+| Action           | Evidence to review                                                                                                                                                                                                                  |
+| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Sign in and read | Compare each read with Feedr as it is introduced. Check identity, both lists, deliveries, menu order, options, orders, and employer credit. Keep recordings and secrets out of Git.                                                 |
+| Place an order   | Verify [coverage and payment behaviour](technology-stack.md#checkout), including the empty personal wallet assumption. Match the receipt to every reviewed portion and option. Check for duplicate purchases and credit deductions. |
+| Change an order  | Verify the [vendor, window, and cancellation groups](application-logic.md#verify). Prove a failed cancellation stops the sequence and a replacement requires fresh credit.                                                          |
+| Save the profile | Check both lists after a single-list save, a partial result, and a lost reply. Confirm that retries cannot send a second save.                                                                                                      |
 
 <a id="handover"></a>
 

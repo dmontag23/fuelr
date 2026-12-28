@@ -26,6 +26,8 @@ Check configuration, API payloads, and test fixtures against the types owned by 
 
 Before asking for review, reread the whole change, including new files. What would break if you removed each new field, branch, or abstraction? Would the tests catch a realistic failure and still pass if the implementation changed but the behaviour stayed the same? Simplify the code and fix gaps you find before handing it back.
 
+Run `npm run check` with the Node.js version in `.nvmrc` after the final edit, including documentation-only edits. If anything changes afterwards, rerun it. Report any checks that failed or could not run.
+
 Consult `CLAUDE.md` for local workflow and engineering conventions when present. Use the [implementation plan](docs/implementation-plan.md) for the PR sequence and verification steps. Keep each PR focused on one outcome a reviewer can verify independently.
 
 For every step, compare the full change with the relevant user stories. Give the maintainer a live check for every new or changed behaviour that can be tested on the running system, even if automated tests already cover it. Include alternative paths, boundary cases, conflicting actions, failures, and recovery where relevant. Make each check trigger the behaviour it claims to test. Combine checks when one journey proves several outcomes.
