@@ -35,6 +35,7 @@ import type { LunchPlan } from "#src/lunch/plan.ts";
 import { createService, type ServerEnvironment } from "#src/server.ts";
 import { homeView } from "#src/slack/home.ts";
 import { lunchDetailsView } from "#src/slack/lunch-availability.ts";
+import { goalEditorId } from "#src/slack/nutrition-goals.ts";
 import manifest from "../../slack-manifest.json" with { type: "json" };
 import { createSampleLunchPlan } from "../sample-lunch-plan.ts";
 import {
@@ -104,7 +105,13 @@ type SlackRequestPayload =
 	  >
 	| (Pick<
 			BlockButtonAction | BlockStaticSelectAction,
-			"type" | "team" | "user" | "trigger_id" | "actions" | "api_app_id"
+			| "type"
+			| "team"
+			| "user"
+			| "trigger_id"
+			| "actions"
+			| "api_app_id"
+			| "state"
 	  > & {
 			view?: Pick<
 				NonNullable<BlockButtonAction["view"]>,
@@ -269,6 +276,27 @@ function placeOrderPayload(dialog: ModalView, userId = "U1") {
 	} satisfies SlackRequestPayload;
 }
 
+function saveGoalsPayload(
+	editor: ModalView,
+	values: ViewSubmitAction["view"]["state"]["values"] = {},
+) {
+	assert.equal(editor.submit?.text, "Save goals");
+	assert(editor.callback_id && editor.private_metadata);
+	return {
+		type: "view_submission",
+		api_app_id: "A1",
+		trigger_id: "save-goals",
+		team: { id: "T1", domain: "test-workspace" },
+		user: { id: "U1", name: "Alex" },
+		view: {
+			id: "V1",
+			callback_id: editor.callback_id,
+			private_metadata: editor.private_metadata,
+			state: { values },
+		},
+	} satisfies SlackRequestPayload;
+}
+
 function lunchDialogClosedPayload(
 	dialog: ModalView,
 	screen: "review" | "menu" | "item" | "nutrition",
@@ -303,10 +331,19 @@ function lunchDialogClosedPayload(
 
 function selectDialogOption(view: ModalView, optionLabel: string) {
 	const picker = view.blocks
-		.flatMap((block) =>
-			block.type === "actions" && "elements" in block ? block.elements : [],
-		)
-		.filter((element) => element.type === "static_select")
+		.flatMap((block) => {
+			if (block.type === "actions" && "elements" in block)
+				return block.elements.filter(
+					(element) => element.type === "static_select",
+				);
+			if (
+				block.type === "section" &&
+				"accessory" in block &&
+				block.accessory?.type === "static_select"
+			)
+				return [block.accessory];
+			return [];
+		})
 		.find((element) =>
 			element.options?.some((option) =>
 				option.text.text.startsWith(optionLabel),
@@ -323,7 +360,7 @@ function selectDialogOption(view: ModalView, optionLabel: string) {
 		team: { id: "T1", domain: "test-workspace" },
 		trigger_id: "select-option",
 		view: {
-			id: "menu-dialog",
+			id: view.callback_id === goalEditorId ? "V1" : "menu-dialog",
 			callback_id: view.callback_id,
 			hash: "current-dialog",
 			private_metadata: view.private_metadata ?? "",
@@ -333,7 +370,7 @@ function selectDialogOption(view: ModalView, optionLabel: string) {
 				type: "static_select",
 				action_id: picker.action_id,
 				action_ts: "1797843601.000001",
-				block_id: "vendors",
+				block_id: "select-block",
 				selected_option: { text: option.text, value: option.value },
 			},
 		],
@@ -515,6 +552,16 @@ async function startTestServer(
 		});
 	}
 
+	async function openGoalEditor(home: HomeView) {
+		const settings = await nextHome("U1", homeButtonClick(home, "Settings"));
+		const nextCall = slackApiCalls.length;
+		await postSignedRequest(homeButtonClick(settings, "Edit goals"));
+		await testContext.waitFor(() => assert(slackApiCalls[nextCall + 1]));
+		const editor = slackApiCalls[nextCall + 1]?.args.view;
+		assert(editor?.type === "modal");
+		return editor;
+	}
+
 	async function openLunchDialog(
 		home: HomeView,
 		label: "View details" | "View order" | "Review order",
@@ -673,6 +720,7 @@ async function startTestServer(
 		},
 		nextHome,
 		openHome,
+		openGoalEditor,
 		openLunchDialog,
 		openLunchNutrition,
 		rejectNextViewUpdate(error: string) {
@@ -4390,6 +4438,65 @@ test("opening the Messages tab in Slack does not refresh the lunch plan on Home"
 	assert.deepEqual(slackApiCalls, []);
 });
 
+test("Slack lets the user maximise calories for one lunch without first entering a calorie target", async (testContext) => {
+	testContext.mock.timers.enable({ apis: ["Date"], now: planLoadedAt });
+	const { kitchen } = menusWithNutrition();
+	const user = {
+		...alexFeedrUser,
+		upcomingCcMenus: [lunchOnDate("2026-12-22", kitchen)],
+	} satisfies FeedrAccountData;
+	const server = await startTestServer(testContext, {
+		feedrResponses: [
+			...feedrSignInResponses(user),
+			feedrAccountResponse(user),
+			feedrAccountResponse(user),
+		],
+	});
+	const editor = await server.openGoalEditor(await server.connectMember("U1"));
+	const tuesdayEditor = await server.nextDialog(
+		selectDialogOption(editor, "Tue 22 Dec"),
+		"views.update",
+	);
+	const calorieEditor = await server.nextDialog(
+		selectDialogOption(tuesdayEditor, "Calories"),
+		"views.update",
+	);
+	const calorieInput = calorieEditor.blocks.find(
+		(block) => block.type === "input",
+	);
+	assert(
+		calorieInput?.block_id &&
+			"element" in calorieInput &&
+			calorieInput.element.action_id,
+	);
+	const maximiseCaloriesEditor = await server.nextDialog(
+		{
+			...selectDialogOption(calorieEditor, "Maximise"),
+			state: {
+				values: {
+					[calorieInput.block_id]: {
+						[calorieInput.element.action_id]: { type: "number_input" },
+					},
+				},
+			},
+		},
+		"views.update",
+	);
+	assert.doesNotMatch(
+		JSON.stringify(maximiseCaloriesEditor.blocks),
+		/Calories per lunch/,
+	);
+	const confirmationIndex = server.slackApiCalls.length;
+	await server.postSignedRequest(saveGoalsPayload(maximiseCaloriesEditor));
+	await testContext.waitFor(() =>
+		assert(server.slackApiCalls[confirmationIndex + 1]),
+	);
+	assert.match(
+		JSON.stringify(server.slackApiCalls[confirmationIndex]?.args.view.blocks),
+		/Tue 22 Dec · Maximise calories.*Lentil salad.*Orange juice.*588 kcal/,
+	);
+});
+
 test("saving a protein target in Slack updates Home, the order review, and Full menu without placing an order", async (testContext) => {
 	testContext.mock.timers.enable({ apis: ["Date"], now: planLoadedAt });
 	const { kitchen } = menusWithNutrition();
@@ -4409,15 +4516,7 @@ test("saving a protein target in Slack updates Home, the order review, and Full 
 	const home = await server.connectMember("U1");
 	assert.match(JSON.stringify(home), /Chicken bowl/);
 	assert.doesNotMatch(JSON.stringify(home), /g protein/);
-	const settings = await server.nextHome(
-		"U1",
-		homeButtonClick(home, "Settings"),
-	);
-	const nextCall = server.slackApiCalls.length;
-	await server.postSignedRequest(homeButtonClick(settings, "Edit goals"));
-	await testContext.waitFor(() => assert(server.slackApiCalls[nextCall + 1]));
-	const editor = server.slackApiCalls[nextCall + 1]?.args.view;
-	assert(editor?.type === "modal");
+	const editor = await server.openGoalEditor(home);
 	assert.match(JSON.stringify(editor.blocks), /All lunches.*No goals/);
 	const withProtein = await server.nextDialog(
 		selectDialogOption(editor, "Protein"),
@@ -4431,27 +4530,12 @@ test("saving a protein target in Slack updates Home, the order review, and Full 
 	const blockId = input.block_id;
 	const amountAction = input.element.action_id;
 	assert(blockId && amountAction);
-	assert.equal(withProtein.submit?.text, "Save goals");
-	const { callback_id, private_metadata } = withProtein;
-	assert(callback_id && private_metadata);
 	const submitProteinGoal = (value: string | null) =>
-		server.postSignedRequest({
-			type: "view_submission",
-			api_app_id: "A1",
-			trigger_id: "save-goals",
-			team: { id: "T1", domain: "test-workspace" },
-			user: { id: "U1", name: "Alex" },
-			view: {
-				id: "V1",
-				callback_id,
-				private_metadata,
-				state: {
-					values: {
-						[blockId]: { [amountAction]: { type: "number_input", value } },
-					},
-				},
-			},
-		});
+		server.postSignedRequest(
+			saveGoalsPayload(withProtein, {
+				[blockId]: { [amountAction]: { type: "number_input", value } },
+			}),
+		);
 	const incomplete = await submitProteinGoal(null);
 	assert.partialDeepStrictEqual(await incomplete.json(), {
 		response_action: "errors",

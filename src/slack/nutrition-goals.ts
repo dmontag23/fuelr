@@ -152,13 +152,14 @@ function goalControls(editor: GoalEditor, goal: GoalInput, index: number) {
 function editorView(editor: GoalEditor, notice?: string): ModalView {
 	const { date, lunches, goals, restoreDefaults } = editor;
 	const allLunches = selectOption("All lunches", "all");
-	const dateOptions = Object.keys(lunches).map((day) =>
-		selectOption(
-			formatDeliveryDate(Temporal.PlainDate.from(day)) +
-				(lunches[day] ? " · Own goals" : ""),
+	const dateOptions = Object.entries(lunches).map(([day, customGoals]) => {
+		const label = formatDeliveryDate(Temporal.PlainDate.from(day));
+		if (!customGoals) return selectOption(label, day);
+		return selectOption(
+			`${label} · ${customGoals.length ? "Custom goals" : "Goals off"}`,
 			day,
-		),
-	);
+		);
+	});
 	const blocks: KnownBlock[] = [
 		{
 			type: "section",
@@ -187,6 +188,9 @@ function editorView(editor: GoalEditor, notice?: string): ModalView {
 			const weekday = Temporal.PlainDate.from(date).toLocaleString("en-GB", {
 				weekday: "long",
 			});
+			blocks.push(
+				planContext("Changes to “All lunches” won’t affect this date."),
+			);
 			blocks.push({
 				type: "actions",
 				elements: [
@@ -258,39 +262,39 @@ export function editGoalsView(linkId: string, plan: LunchPlan) {
 	});
 }
 
-// Slack sends number fields separately from the button or list that changed.
-// Read the current amounts before reordering the goals or rebuilding the form.
-const goalAmountFields = z.record(
-	z.string(),
-	z.object({
-		goal_amount: z.object({ value: z.string().nullable() }).optional(),
+const decimalText = z
+	.string()
+	.trim()
+	.regex(/^(?:\d+\.?\d*|\.\d+)$/)
+	.transform(Number);
+const goalAmountBlock = z.object({
+	goal_amount: z.object({
+		value: z.union([z.number(), decimalText]).pipe(z.number().nonnegative()),
 	}),
-);
+});
 
-function readEditor(metadata: string, values: unknown) {
+function readEditor(
+	metadata: string,
+	values: Record<string, unknown> | undefined,
+) {
 	const form = goalEditor.safeParse(parseSlackJson(metadata));
-	const fields = goalAmountFields.safeParse(values ?? {});
-	if (!form.success || !fields.success) return;
+	if (!form.success) return;
 	const editor = form.data;
+	// A user can switch to Maximise or Minimise before entering an amount.
+	// Only “Aim for” needs a valid amount when the user saves the goals.
 	for (const goal of editor.goals) {
 		if (typeof goal.target === "string") continue;
-		const amount =
-			fields.data[
-				amountBlockId(editor, goal.nutrient)
-			]?.goal_amount?.value?.trim();
-		goal.target =
-			amount &&
-			/^(?:\d+\.?\d*|\.\d+)$/.test(amount) &&
-			Number.isFinite(Number(amount))
-				? Number(amount)
-				: null;
+		const field = goalAmountBlock.safeParse(
+			values?.[amountBlockId(editor, goal.nutrient)],
+		);
+		goal.target = field.success ? field.data.goal_amount.value : null;
 	}
 	return editor;
 }
 
 export function updateGoalsView(
 	metadata: string,
-	values: unknown,
+	values: Record<string, unknown> | undefined,
 	action: string,
 	value?: string,
 ) {
@@ -341,7 +345,10 @@ export function updateGoalsView(
 	return editorView(editor);
 }
 
-export function submittedGoals(metadata: string, values: unknown) {
+export function submittedGoals(
+	metadata: string,
+	values: Record<string, unknown>,
+) {
 	const editor = readEditor(metadata, values);
 	if (!editor) return;
 	const { date, goals, officeId, linkId } = editor;

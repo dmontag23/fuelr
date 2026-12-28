@@ -73,11 +73,53 @@ test("Slack keeps typed targets, including zero, when the user reorders goals or
 	);
 });
 
+test("Switching a saved calorie target to Maximise in Slack keeps the other goals for that date", () => {
+	const plan = createSampleLunchPlan();
+	const firstDay = plan.days[0];
+	assert(firstDay);
+	firstDay.hasOwnGoals = true;
+	firstDay.nutritionGoals = [
+		{ nutrient: "calories", target: 982 },
+		proteinGoal,
+	];
+	const editor = editGoals(editGoalsView(linkId, plan), "goal_scope", monday);
+	assert(editor.private_metadata);
+	assert.match(JSON.stringify(editor.blocks), /Mon 21 Dec · Custom goals/);
+	assert.match(
+		JSON.stringify(editor.blocks),
+		/Changes to “All lunches” won’t affect this date/,
+	);
+
+	for (const value of ["982", 982, null]) {
+		const amounts = {
+			[`${monday}_calories`]: { goal_amount: { value } },
+			[`${monday}_protein`]: { goal_amount: { value: 42.5 } },
+		};
+		const updated = updateGoalsView(
+			editor.private_metadata,
+			amounts,
+			"goal_mode_calories",
+			"maximise",
+		);
+		assert(updated?.private_metadata);
+		assert.doesNotMatch(JSON.stringify(updated.blocks), /Calories per lunch/);
+		assert.match(JSON.stringify(updated.blocks), /"initial_value":"42.5"/);
+		const change = submittedGoals(updated.private_metadata, amounts)?.change;
+		assert.equal(change?.lunch?.date, monday);
+		assert.deepEqual(change.previousGoals, firstDay.nutritionGoals);
+		assert.deepEqual(change.goals, [
+			{ nutrient: "calories", target: "maximise" },
+			{ nutrient: "protein", target: 42.5 },
+		]);
+	}
+});
+
 test("Slack distinguishes a day without goals from a day that follows All lunches", () => {
 	const plan = createSampleLunchPlan();
 	plan.defaultNutritionGoals = [proteinGoal];
 	const view = editGoalsView(linkId, plan);
 	const date = editGoals(view, "goal_scope", monday, { all_protein: "45" });
+	assert.doesNotMatch(JSON.stringify(date.blocks), /Custom goals|Goals off/);
 	const withoutGoals = editGoals(date, "goal_remove", "protein");
 	assert(withoutGoals.private_metadata);
 	const lunch = {
@@ -98,7 +140,7 @@ test("Slack distinguishes a day without goals from a day that follows All lunche
 	});
 	assert.match(
 		JSON.stringify(current.blocks),
-		/Clear Monday’s goal change.*No goals/,
+		/Mon 21 Dec · Goals off.*Clear Monday’s goal change.*No goals/,
 	);
 	const restored = editGoals(current, "goal_restore");
 	assert(restored.private_metadata);
@@ -129,7 +171,17 @@ test("Slack asks for a valid target before saving and refuses duplicate or unsup
 		"protein",
 	);
 	assert(view.private_metadata);
-	for (const value of [null, "", "-1", "45 g", "1e9", "NaN"]) {
+	for (const value of [
+		null,
+		undefined,
+		"",
+		"-1",
+		-1,
+		"45 g",
+		"1e9",
+		"NaN",
+		false,
+	]) {
 		const submission = submittedGoals(view.private_metadata, {
 			all_protein: { goal_amount: { value } },
 		});
