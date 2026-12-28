@@ -70,7 +70,11 @@ type SlackRequestPayload =
 	  > & {
 			view: Pick<
 				ViewClosedAction["view"],
-				"id" | "callback_id" | "private_metadata" | "external_id"
+				| "id"
+				| "callback_id"
+				| "private_metadata"
+				| "external_id"
+				| "previous_view_id"
 			>;
 	  })
 	| Pick<
@@ -83,7 +87,7 @@ type SlackRequestPayload =
 	  > & {
 			view?: Pick<
 				NonNullable<BlockButtonAction["view"]>,
-				"private_metadata" | "hash"
+				"private_metadata" | "hash" | "external_id"
 			> & { id?: string };
 	  })
 	| { type: "url_verification"; challenge: string };
@@ -208,6 +212,31 @@ function dialogButtonClick(view: ModalView, label: string) {
 			id: label === "Full menu" ? "V1" : "menu-dialog",
 			hash: "current-dialog",
 			private_metadata: view.private_metadata ?? "",
+			external_id: view.external_id,
+		},
+	} satisfies SlackRequestPayload;
+}
+
+function lunchDialogClosedPayload(
+	dialog: ModalView,
+	screen: "review" | "menu" | "item",
+	action: "back" | "close",
+) {
+	assert(dialog.notify_on_close && dialog.callback_id);
+	return {
+		type: "view_closed",
+		api_app_id: "A1",
+		team: { id: "T1", domain: "test-workspace" },
+		user: { id: "U1", name: "Alex" },
+		is_cleared: action === "close",
+		view: {
+			id: { review: "V1", menu: "menu-dialog", item: "item-dialog" }[screen],
+			previous_view_id: { review: null, menu: "V1", item: "menu-dialog" }[
+				screen
+			],
+			callback_id: dialog.callback_id,
+			private_metadata: dialog.private_metadata ?? "",
+			external_id: dialog.external_id,
 		},
 	} satisfies SlackRequestPayload;
 }
@@ -228,7 +257,11 @@ function selectMenuVendor(view: ModalView, vendor: string) {
 		user: { id: "U1", username: "test-user" },
 		team: { id: "T1", domain: "test-workspace" },
 		trigger_id: "vendor-picker",
-		view: { id: "menu-dialog", hash: "current-dialog", private_metadata: "" },
+		view: {
+			id: "menu-dialog",
+			hash: "current-dialog",
+			private_metadata: view.private_metadata ?? "",
+		},
 		actions: [
 			{
 				type: "static_select",
@@ -1980,6 +2013,45 @@ test("closing the Slack dialog while the review loads discards the review and ke
 	assert.equal(saved.draft_order?.items[0]?.name, "Chicken bowl");
 });
 
+for (const screen of ["menu", "item"] as const) {
+	const screenName = screen === "menu" ? "Full menu" : "Item details";
+	test(`closing the whole dialog from ${screenName} discards only that review, even after fuelr restarts`, async (testContext) => {
+		testContext.mock.timers.enable({ apis: ["Date"], now: planLoadedAt });
+		const server = await startTestServer(testContext, {
+			feedrResponses: [
+				...feedrSignInResponses(accountWithMains),
+				feedrAccountResponse(accountWithMains),
+				feedrAccountResponse(accountWithMains),
+				feedrMenuResponse(menuDelivery),
+			],
+		});
+		const home = await server.connectMember("U1");
+		const phoneReview = await server.openLunchDialog(home, "Review order");
+		const laptopReview = await server.openLunchDialog(home, "Review order");
+		const menu = await server.openMenu(laptopReview.dialog);
+		const visibleDialog =
+			screen === "menu"
+				? menu
+				: await server.nextDialog(
+						dialogButtonClick(menu, "Details for Chicken bowl"),
+						"views.push",
+					);
+		await server.restartServer();
+		const closeDialog = lunchDialogClosedPayload(
+			visibleDialog,
+			screen,
+			"close",
+		);
+		assert.equal((await server.postSignedRequest(closeDialog)).status, 200);
+		await server.stopServer();
+		await using database = await openDatabase(server.databaseUrl);
+		assert.deepEqual(
+			await database.selectFrom("review_part").select("review_id").execute(),
+			[{ review_id: phoneReview.dialog.external_id }],
+		);
+	});
+}
+
 test("sign-in saves the £13 bowl with Rice, and a menu reorder after a restart keeps Rice in the review", async (testContext) => {
 	testContext.mock.timers.enable({ apis: ["Date"], now: planLoadedAt });
 	const kitchen = structuredClone(exampleKitchen);
@@ -2025,6 +2097,7 @@ test("sign-in saves the £13 bowl with Rice, and a menu reorder after a restart 
 		items: [
 			{
 				feedrOfferId: "Chicken bowl",
+				feedrItemId: "bowl",
 				name: "Chicken bowl",
 				quantity: 1,
 				unitPricePence: 1300,
@@ -2032,6 +2105,7 @@ test("sign-in saves the £13 bowl with Rice, and a menu reorder after a restart 
 					{
 						feedrGroupId: "base",
 						feedrOptionId: "rice",
+						feedrItemId: "rice-item",
 						name: "Rice",
 						unitPricePence: 0,
 					},
@@ -2070,23 +2144,24 @@ test("sign-in saves the £13 bowl with Rice, and a menu reorder after a restart 
 		office: "London office",
 		feedrMenuDate: "2026-12-23T00:00:00Z",
 	});
-	assert.match(
-		JSON.stringify(await server.openMenu(dialog)),
-		/Chicken bowl.*Lentil salad/,
+	const fullMenu = await server.openMenu(dialog);
+	assert.match(JSON.stringify(fullMenu), /Chicken bowl.*Lentil salad/);
+	const itemDetails = await server.nextDialog(
+		dialogButtonClick(fullMenu, "Details for Chicken bowl"),
+		"views.push",
 	);
-	const closeReview = {
-		type: "view_closed",
-		api_app_id: "A1",
-		team: { id: "T1", domain: "test-workspace" },
-		user: { id: "U1", name: "Alex" },
-		is_cleared: true,
-		view: {
-			id: "V1",
-			callback_id: dialog.callback_id,
-			private_metadata: dialog.private_metadata,
-			external_id: dialog.external_id,
-		},
-	} satisfies SlackRequestPayload;
+	const backToMenu = lunchDialogClosedPayload(itemDetails, "item", "back");
+	assert.equal((await server.postSignedRequest(backToMenu)).status, 200);
+	const drinks = await server.nextDialog(
+		dialogButtonClick(fullMenu, "Drinks (2)"),
+		"views.update",
+	);
+	assert.match(JSON.stringify(drinks), /Orange juice/);
+	const backToLunch = lunchDialogClosedPayload(drinks, "menu", "back");
+	assert.equal((await server.postSignedRequest(backToLunch)).status, 200);
+	await server.restartServer();
+	assert.deepEqual(await openReviews.execute(), [review]);
+	const closeReview = lunchDialogClosedPayload(dialog, "review", "close");
 	assert.equal((await server.postSignedRequest(closeReview)).status, 200);
 	await testContext.waitFor(async () =>
 		assert.deepEqual(await openReviews.execute(), []),
@@ -3201,6 +3276,7 @@ test("fuelr opens the review while Feedr is responding, then shows the latest dr
 					...monday.items,
 					{
 						feedrOfferId: "Water",
+						feedrItemId: "Water",
 						name: "Water",
 						quantity: 1,
 						unitPricePence: 100,

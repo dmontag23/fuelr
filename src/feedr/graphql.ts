@@ -5,8 +5,8 @@ import {
 	refreshFeedrSession,
 } from "./authentication.ts";
 
-const queryResponse = z.object({
-	data: z.object({ me: z.unknown() }).nullish(),
+const operationResponse = z.object({
+	data: z.record(z.string(), z.unknown()).nullish(),
 	errors: z
 		.array(
 			z.object({
@@ -19,13 +19,17 @@ const queryResponse = z.object({
 
 export class FeedrPaymentRequired extends Error {}
 
-export async function fetchFeedrQuery(
+interface FeedrOperation {
+	operationName: string;
+	query: string;
+	variables: Record<string, unknown>;
+}
+
+// Only reads may renew a session and repeat a request. Feedr may have
+// accepted a purchase even if the reply never reaches fuelr.
+export async function fetchFeedrOperation(
 	session: FeedrSession,
-	operation: {
-		operationName: string;
-		query: string;
-		variables: Record<string, unknown>;
-	},
+	operation: FeedrOperation,
 ) {
 	const response = await fetch("https://feedr.co/api/graphql", {
 		method: "POST",
@@ -40,9 +44,21 @@ export async function fetchFeedrQuery(
 	if (response.status === 401) return "unauthenticated";
 	if (response.status === 402) throw new FeedrPaymentRequired();
 	if (!response.ok) throw new Error("Feedr request failed.");
-	const { data, errors } = queryResponse.parse(await response.json());
-	if (errors?.some((error) => error.extensions?.code === "UNAUTHENTICATED"))
+	const result = operationResponse.parse(await response.json());
+	if (
+		result.errors?.some((error) => error.extensions?.code === "UNAUTHENTICATED")
+	)
 		return "unauthenticated";
+	return result;
+}
+
+export async function fetchFeedrQuery(
+	session: FeedrSession,
+	operation: FeedrOperation,
+) {
+	const result = await fetchFeedrOperation(session, operation);
+	if (result === "unauthenticated") return result;
+	const { data, errors } = result;
 	if (!data?.me) throw new Error("Feedr did not confirm the account.");
 	return { me: data.me, errors };
 }

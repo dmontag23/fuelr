@@ -17,12 +17,13 @@ export const reviewedLunchSchema = z.object({
 export type ReviewedLunch = z.output<typeof reviewedLunchSchema>;
 
 function checkSelectedFood(
-	selected: Pick<LunchItem, "name" | "unitPricePence">,
+	selected: Pick<LunchItem, "feedrItemId" | "name" | "unitPricePence">,
 	current: MenuChoice,
 	profile: FeedrProfile,
 ) {
 	if (current.stock === "unknown") return "unavailable";
 	if (
+		current.feedrItemId !== selected.feedrItemId ||
 		current.name !== selected.name ||
 		current.stock === "sold-out" ||
 		foodConflicts(current, profile).length
@@ -67,11 +68,12 @@ function checkReviewedOptions(
 // Replanning here could substitute a different main or a cheaper option
 // that the user never reviewed.
 export function checkReviewedLunch(
-	{ draft, office, feedrMenuDate }: ReviewedLunch,
+	review: ReviewedLunch,
 	officeId: string,
 	deliveryDate: string,
 	user: VerifiedFeedrUser,
 ) {
+	const { draft, office, feedrMenuDate } = review;
 	if (user.officeId !== officeId || user.office !== office)
 		return "review-changed";
 	const history = user.lunchOrders;
@@ -109,6 +111,7 @@ export function checkReviewedLunch(
 	if (vendors.length !== 1 || vendor?.name !== draft.vendor)
 		return "review-changed";
 	if (!vendor.mains) return "unavailable";
+	const purchaseItems = [];
 	const portionsByItem = new Map<string, { quantity: number; limit: number }>();
 	for (const item of draft.items) {
 		const offer = vendor.mains.find((main) => main.id === item.feedrOfferId);
@@ -129,10 +132,31 @@ export function checkReviewedLunch(
 		);
 		if (quantity > limit) return "review-changed";
 		portionsByItem.set(offer.feedrItemId, { quantity, limit });
+		purchaseItems.push({
+			...item,
+			feedrVariationId: offer.feedrVariationId,
+			feedrSubmenuId: offer.feedrSubmenuId,
+			feedrVendorLocationId: offer.feedrVendorLocationId,
+		});
 	}
 	if (day.creditPence === undefined) return "credit-unavailable";
 	if (priceLunch(draft.items).totalPence > day.creditPence)
 		return "insufficient-credit";
 	if (day.creditPence !== draft.creditPence) return "review-changed";
-	return "verified";
+	return {
+		review,
+		officeId,
+		deliveryStart: day.date
+			.toZonedDateTime({
+				timeZone: user.timeZone,
+				plainTime: delivery.start,
+			})
+			.toInstant(),
+		items: purchaseItems,
+	};
 }
+
+export type CheckedPurchase = Exclude<
+	ReturnType<typeof checkReviewedLunch>,
+	string
+>;

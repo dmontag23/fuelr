@@ -4,14 +4,15 @@ import type {
 	BlockStaticSelectAction,
 	ViewClosedAction,
 } from "@slack/bolt";
+import type { ModalView } from "@slack/types";
 import { z } from "zod";
 import type { AccountAccess } from "#src/accounts/account-access.ts";
 import type { LunchMenu, MenuRequest } from "#src/lunch/menu.ts";
+import type { OrderReviews } from "#src/lunch/order-reviews.ts";
 import { updateDialog } from "./dialog.ts";
 import {
 	fullMenuAction,
 	fullMenuView,
-	menuDialogId,
 	menuItemView,
 	menuMessage,
 	menuNavigation,
@@ -22,6 +23,23 @@ const menuRequest = z.object({
 	feedrMenuDate: z.iso.datetime(),
 }) satisfies z.ZodType<MenuRequest>;
 
+const menuDialogId = "lunch_menu";
+const reviewReference = z.object({ linkId: z.uuid(), reviewId: z.uuid() });
+
+// When × closes the whole dialog, Slack can send just the visible menu
+// or dish. Keep the review reference on every screen, including loading.
+function menuDialog(
+	view: ModalView,
+	reviewMetadata: string | undefined,
+): ModalView {
+	return {
+		...view,
+		callback_id: menuDialogId,
+		notify_on_close: true,
+		private_metadata: reviewMetadata,
+	};
+}
+
 function connectionProblem(sessionExpired: boolean) {
 	return menuMessage(
 		sessionExpired
@@ -30,7 +48,7 @@ function connectionProblem(sessionExpired: boolean) {
 	);
 }
 
-function parseActionValue(value: string | undefined): unknown {
+function parseSlackJson(value: string | undefined): unknown {
 	try {
 		return value && JSON.parse(value);
 	} catch {
@@ -42,6 +60,7 @@ export function registerMenuActions(
 	app: App,
 	accounts: Pick<AccountAccess, "getMemberMenu" | "currentLink">,
 	workspaceId: string,
+	closeOrderReview: OrderReviews["closeOrderReview"],
 ) {
 	// Each menu belongs to one open Slack dialog. A second device can browse independently.
 	const openMenus = new Map<string, { linkId: string; menu: LunchMenu }>();
@@ -51,11 +70,21 @@ export function registerMenuActions(
 		async ({ ack, action, body, client }) => {
 			await ack();
 			const linkId = body.view?.private_metadata;
-			const request = menuRequest.safeParse(parseActionValue(action.value));
+			const request = menuRequest.safeParse(parseSlackJson(action.value));
 			if (!linkId || !request.success) return;
+			const review = reviewReference.safeParse({
+				linkId,
+				reviewId: body.view?.external_id,
+			});
+			const reviewMetadata = review.success
+				? JSON.stringify(review.data)
+				: undefined;
 			const { view } = await client.views.push({
 				trigger_id: body.trigger_id,
-				view: menuMessage("Getting the menu from Feedr…"),
+				view: menuDialog(
+					menuMessage("Getting the menu from Feedr…"),
+					reviewMetadata,
+				),
 			});
 			if (!view?.id) throw new Error("Slack didn’t return the menu dialog ID.");
 			const viewId = view.id;
@@ -71,22 +100,46 @@ export function registerMenuActions(
 								"Couldn’t load the menu from Feedr. Go back and open Full menu again.",
 							)
 						: connectionProblem(result.status === "session-expired");
-				await updateDialog(client, viewId, view.hash, message);
+				await updateDialog(
+					client,
+					viewId,
+					view.hash,
+					menuDialog(message, reviewMetadata),
+				);
 				return;
 			}
 			const menu = result.data;
 			openMenus.set(viewId, { linkId, menu });
 			// Slack may never send a close event if the user loses their connection.
 			setTimeout(() => openMenus.delete(viewId), 15 * 60_000).unref();
-			await updateDialog(client, viewId, view.hash, fullMenuView(menu));
+			const displayed = await updateDialog(
+				client,
+				viewId,
+				view.hash,
+				menuDialog(fullMenuView(menu), reviewMetadata),
+			);
+			if (!displayed) openMenus.delete(viewId);
 		},
 	);
 
 	app.view<ViewClosedAction>(
 		{ callback_id: menuDialogId, type: "view_closed" },
-		async ({ ack, view }) => {
+		async ({ ack, body, view }) => {
 			await ack();
 			openMenus.delete(view.id);
+			if (body.is_cleared !== true) return;
+			if (view.previous_view_id) openMenus.delete(view.previous_view_id);
+			const review = reviewReference.safeParse(
+				parseSlackJson(view.private_metadata),
+			);
+			if (!review.success) return;
+			await closeOrderReview(
+				{
+					member: { workspaceId, userId: body.user.id },
+					linkId: review.data.linkId,
+				},
+				review.data.reviewId,
+			);
 		},
 	);
 
@@ -96,17 +149,21 @@ export function registerMenuActions(
 			await ack();
 			const view = body.view;
 			if (!view?.id) return;
+			const updateMenuDialog = (content: ModalView) =>
+				updateDialog(
+					client,
+					view.id,
+					view.hash,
+					menuDialog(content, view.private_metadata),
+				);
 			const value =
 				action.type === "static_select"
 					? action.selected_option?.value
 					: action.value;
-			const location = menuNavigation.safeParse(parseActionValue(value));
+			const location = menuNavigation.safeParse(parseSlackJson(value));
 			const openMenu = openMenus.get(view.id);
 			if (!openMenu || !location.success) {
-				await updateDialog(
-					client,
-					view.id,
-					view.hash,
+				await updateMenuDialog(
 					menuMessage(
 						"This menu has expired. Go back and open Full menu again.",
 					),
@@ -118,10 +175,7 @@ export function registerMenuActions(
 				userId: body.user.id,
 			});
 			if (!link || link.sessionExpired || link.linkId !== openMenu.linkId) {
-				await updateDialog(
-					client,
-					view.id,
-					view.hash,
+				await updateMenuDialog(
 					connectionProblem(link?.sessionExpired === true),
 				);
 				return;
@@ -129,15 +183,13 @@ export function registerMenuActions(
 			if (action.action_id === "menu_item") {
 				await client.views.push({
 					trigger_id: body.trigger_id,
-					view: menuItemView(openMenu.menu, location.data),
+					view: menuDialog(
+						menuItemView(openMenu.menu, location.data),
+						view.private_metadata,
+					),
 				});
 			} else {
-				await updateDialog(
-					client,
-					view.id,
-					view.hash,
-					fullMenuView(openMenu.menu, location.data),
-				);
+				await updateMenuDialog(fullMenuView(openMenu.menu, location.data));
 			}
 		},
 	);

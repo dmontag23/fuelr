@@ -330,7 +330,7 @@ test("Full menu shows missing stock, price, ingredients, and allergen informatio
 			{
 				...water,
 				quantityRemaining: null,
-				liveVariation: { priceCustomerFacing: null },
+				liveVariation: { ...water.liveVariation, priceCustomerFacing: null },
 				liveMenuItem: {
 					...water.liveMenuItem,
 					allergens: [],

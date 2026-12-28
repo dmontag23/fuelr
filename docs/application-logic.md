@@ -232,6 +232,7 @@ The [API notes](feedr-api.md#operations-seen-in-the-recordings) describe earlier
 **Changing Feedr**
 
 - **New food.** The [recorded order flow](feedr-api.md#placing-an-order) sent several items for one delivery in a single `initiateCCOrder` request. Include the reviewed quantity for each selection. Save the progress ID, follow `ccOrderProgress`, and use the transaction ID for `ccOrderByTransaction`. Check each item and quantity on the receipt.
+- **Portions with options.** Send two bowls with Rice as one line with quantity two and Rice selected once. [The receipt counts Rice twice](feedr-api.md#checking-purchase-receipts). A £2 extra on both bowls adds £4 to the line total. Send a bowl with Rice and a bowl with Greens as separate lines and match each by its choices, even if the receipt lists Greens first.
 - **Cost.** Compare the cost of new food with the remaining employer credit (`availableSubsidy`). Convert the credit from pounds to pence before comparing. Exclude personal funds and omit `minimumPaymentValue` and `topupValue`. After checkout, check `personalCreditsUsed` and any amount still due. A £0 balance alone doesn’t establish who paid.
 - **Cancellations.** Send `deleteCCOrderItem` for one item ID at a time so a refusal can stop the next cancellation. When estimating credit, add back only the subsidy on items being cancelled. Verify the actual balance afterwards.
 - **Profile.** The [recorded saves](feedr-api.md#fuelrs-own-queries) sent all flags for each list separately. Test sending only the groups that changed, preserving untouched flags. A combined request would still need independent results for the two lists and a fresh read of both.
@@ -253,8 +254,7 @@ Example Kitchen and Park Deli both sell £1 Water for Monday’s 12:30–13:00 d
 ### What still needs verification?
 
 - **Vendors and delivery windows.** When a suitable example is available, check how Feedr links each ordered item to its vendor and delivery. Until then, test two vendors in one window, the same vendor in two windows, and an order with no clear match.
-- **Portions with options.** Verify how Feedr records two bowls in a request and receipt, both with matching bases and with different bases. Count each serving and its options once for price and nutrition. One review covers the exact quantities.
-- **A read-only comparison** can test the proposed shorter queries. Compare all dishes, order within each category, options, credit, and placed items. A website recording alone can’t test a query the website never sends.
+- **Failed orders.** The website keeps checking after the status `error`. We haven’t verified whether the order can still succeed. [An uncertain result](user-stories.md#case-46) blocks another order for that date.
 - **What if credit changes after the final check?** Feedr’s response is [unverified](feedr-api.md#not-yet-verified). We [assume an empty personal wallet](technology-stack.md#checkout) and can proceed with confirmed orders that pass the employer credit check. If the outcome is unclear, [check the order without resending](user-stories.md#case-46).
 
 <a id="coverage"></a>

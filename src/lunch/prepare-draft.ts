@@ -46,6 +46,7 @@ function prepareMain(
 			choices.push({
 				feedrGroupId: group.id,
 				feedrOptionId: choice.id,
+				feedrItemId: choice.feedrItemId,
 				name: choice.name,
 				unitPricePence: choice.pricePence,
 			});
@@ -69,6 +70,7 @@ function prepareMain(
 	}
 	return {
 		feedrOfferId: main.id,
+		feedrItemId: main.feedrItemId,
 		name: main.name,
 		unitPricePence: main.pricePence,
 		quantity: 1,

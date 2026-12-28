@@ -11,6 +11,7 @@ import {
 	type ReviewedLunch,
 	reviewedLunchSchema,
 } from "./reviewed-lunch.ts";
+import { submitPurchase } from "./submit-purchase.ts";
 
 interface ReviewOwner {
 	member: SlackMember;
@@ -44,13 +45,14 @@ function findOrderReview(
 			"account_id",
 			"feedr_office_id",
 			"review_snapshot",
-			"confirmed_at",
+			"review_id",
+			"feedr_purchase_status",
 			sql<string>`to_char(delivery_date, 'YYYY-MM-DD')`.as("date"),
 		])
 		.executeTakeFirst();
 }
 
-async function checkConfirmation(
+async function claimPurchase(
 	transaction: Transaction<Database>,
 	owner: ReviewOwner,
 	review: NonNullable<Awaited<ReturnType<typeof findOrderReview>>>,
@@ -70,13 +72,19 @@ async function checkConfirmation(
 		feedr_office_id: review.feedr_office_id,
 		delivery_date: sql<Date>`${review.date}::date`,
 	};
-	const pendingOrder = await transaction
+	const purchase = await transaction
 		.selectFrom("review_part")
-		.select("review_id")
+		.select(["review_id", "feedr_purchase_status"])
 		.where((where) => where.and(lunch))
-		.where("confirmed_at", "is not", null)
+		.where("feedr_purchase_status", "!=", "refused")
 		.executeTakeFirst();
-	if (pendingOrder) return "pending";
+	if (purchase?.feedr_purchase_status) {
+		if (purchase.review_id === review.review_id)
+			return purchase.feedr_purchase_status;
+		return purchase.feedr_purchase_status === "pending"
+			? "pending"
+			: "already-ordered";
+	}
 	if (account.sessionExpired) return "session-expired";
 	if (feedr.status !== "ready") return feedr.status;
 	if (feedr.data === "payment-required") return feedr.data;
@@ -95,12 +103,34 @@ async function checkConfirmation(
 	// A refresh can start on another server while Feedr is responding.
 	// Recheck unchanged lunches against the latest information.
 	if (account.plan_revision !== review.plan_revision) return "recheck";
-	return checkReviewedLunch(
+	const checkedPurchase = checkReviewedLunch(
 		reviewSnapshot.data,
 		review.feedr_office_id,
 		review.date,
-		feedr.data,
+		feedr.data.user,
 	);
+	if (typeof checkedPurchase === "string") return checkedPurchase;
+
+	// Commit the attempt before sending the purchase. If the reply is lost,
+	// this date stays blocked even after a restart.
+	const confirmed = await transaction
+		.updateTable("review_part")
+		.set({
+			confirmed_at: sql<Date>`current_timestamp`,
+			feedr_purchase_status: "pending",
+		})
+		.where("review_id", "=", review.review_id)
+		.where("confirmed_at", "is", null)
+		.executeTakeFirst();
+	if (confirmed.numUpdatedRows !== 1n) return "closed";
+	// If Feedr refuses this order, an older review on another device
+	// must not submit the same purchase again.
+	await transaction
+		.deleteFrom("review_part")
+		.where((where) => where.and(lunch))
+		.where("confirmed_at", "is", null)
+		.execute();
+	return { checkout: feedr.data.checkout, purchase: checkedPurchase };
 }
 
 export function createOrderReviews(
@@ -153,7 +183,7 @@ export function createOrderReviews(
 		while (true) {
 			const review = await findOrderReview(database, owner, reviewId);
 			if (!review) return "closed";
-			if (review.confirmed_at) return "pending";
+			if (review.feedr_purchase_status) return review.feedr_purchase_status;
 
 			// A slow Feedr request must leave the user free to edit or disconnect.
 			const feedr = await accounts.checkFeedrBeforeOrdering(
@@ -163,14 +193,13 @@ export function createOrderReviews(
 			const outcome = await database
 				.transaction()
 				.execute(async (transaction) => {
-					const decision = await checkConfirmation(
+					const decision = await claimPurchase(
 						transaction,
 						owner,
 						review,
 						feedr,
 					);
-					if (decision === "recheck") return decision;
-					if (decision !== "verified") {
+					if (typeof decision === "string" && decision !== "recheck") {
 						// Repeating a failed confirmation must never place an order
 						// later, even if the original price or credit comes back.
 						await transaction
@@ -178,19 +207,17 @@ export function createOrderReviews(
 							.where("review_id", "=", reviewId)
 							.where("confirmed_at", "is", null)
 							.execute();
-						return decision;
 					}
-
-					// Closing the dialog during the Feedr check removes this row.
-					const confirmed = await transaction
-						.updateTable("review_part")
-						.set({ confirmed_at: sql<Date>`current_timestamp` })
-						.where("review_id", "=", reviewId)
-						.where("confirmed_at", "is", null)
-						.executeTakeFirst();
-					return confirmed.numUpdatedRows === 1n ? "confirmed" : "closed";
+					return decision;
 				});
-			if (outcome !== "recheck") return outcome;
+			if (outcome === "recheck") continue;
+			if (typeof outcome === "string") return outcome;
+			return submitPurchase(
+				database,
+				reviewId,
+				outcome.checkout,
+				outcome.purchase,
+			);
 		}
 	}
 

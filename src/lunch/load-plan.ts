@@ -116,12 +116,21 @@ export function createLunchPlanLoader(
 					currentProfileFingerprint,
 				);
 
-			// Slack may never report a closed review if the user loses their connection.
+			// After delivery, keep only purchases whose acceptance or price is still unknown.
 			await transaction
 				.deleteFrom("review_part")
 				.where((where) => where.and(officeKey))
 				.where("delivery_date", "<", sql<Date>`${today}::date`)
-				.where("confirmed_at", "is", null)
+				.where((where) =>
+					where.or([
+						where("confirmed_at", "is", null),
+						where("feedr_purchase_status", "in", [
+							"refused",
+							"ordered",
+							"unexpected-cost",
+						]),
+					]),
+				)
 				.execute();
 			await transaction
 				.deleteFrom("lunch")

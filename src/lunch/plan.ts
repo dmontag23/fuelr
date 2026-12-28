@@ -3,6 +3,8 @@ import type { LunchAvailability } from "./availability.ts";
 import type { LunchOrderDay } from "./orders.ts";
 
 const pricedItem = z.object({
+	// Receipts identify the food itself, even when checkout uses an option ID.
+	feedrItemId: z.string().min(1),
 	name: z.string().min(1),
 	optionGroup: z.string().min(1).optional(),
 	unitPricePence: z.int().nonnegative(),

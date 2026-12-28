@@ -38,6 +38,7 @@ export function createSampleLunchPlan(feedrUserId?: string): LunchPlan {
 					items: [
 						{
 							feedrOfferId: "Chicken wrap",
+							feedrItemId: "Chicken wrap",
 							name: "Chicken wrap",
 							quantity: 1,
 							unitPricePence: 1400,
@@ -69,6 +70,7 @@ export function createSampleLunchPlan(feedrUserId?: string): LunchPlan {
 				items: [
 					{
 						feedrOfferId: "Chicken bowl",
+						feedrItemId: "bowl",
 						name: "Chicken bowl",
 						quantity: 1,
 						unitPricePence: 1300,
@@ -76,6 +78,7 @@ export function createSampleLunchPlan(feedrUserId?: string): LunchPlan {
 							{
 								feedrGroupId: "base",
 								feedrOptionId: "rice",
+								feedrItemId: "rice-item",
 								name: "Rice",
 								optionGroup: "base",
 								unitPricePence: 0,
@@ -83,6 +86,7 @@ export function createSampleLunchPlan(feedrUserId?: string): LunchPlan {
 							{
 								feedrGroupId: "extras",
 								feedrOptionId: "chicken",
+								feedrItemId: "chicken-item",
 								name: "Extra chicken",
 								unitPricePence: 200,
 							},

@@ -289,7 +289,12 @@ export async function createSlackApp({
 		}
 	}
 
-	registerMenuActions(app, accounts, workspaceId);
+	registerMenuActions(
+		app,
+		accounts,
+		workspaceId,
+		orderReviews.closeOrderReview,
+	);
 
 	app.event("app_home_opened", async ({ event, body }) => {
 		if (event.tab !== "home") return;

@@ -24,8 +24,14 @@ function offer(
 ): MenuOffer {
 	return {
 		id: name,
+		submenuId: "123",
+		vendorLocationId: "456",
 		quantityRemaining: 20,
-		liveVariation: { priceCustomerFacing: pricePence, orderLimit: null },
+		liveVariation: {
+			_id: `variation-${name}`,
+			priceCustomerFacing: pricePence,
+			orderLimit: null,
+		},
 		liveMenuItem: {
 			_id: name,
 			name,
@@ -56,6 +62,7 @@ const chickenBowl = {
 						_id: "rice",
 						price: 0,
 						item: {
+							_id: "rice-item",
 							name: "Rice",
 							isActive: true,
 							allergens: ["sesame"],
@@ -66,6 +73,7 @@ const chickenBowl = {
 						_id: "greens",
 						price: 0,
 						item: {
+							_id: "greens-item",
 							name: "Greens",
 							isActive: true,
 							allergens: ["none"],
@@ -84,6 +92,7 @@ const chickenBowl = {
 						_id: "chicken",
 						price: 200,
 						item: {
+							_id: "chicken-item",
 							name: "Extra chicken",
 							isActive: true,
 							allergens: ["none"],
@@ -94,6 +103,7 @@ const chickenBowl = {
 						_id: "cheese",
 						price: 100,
 						item: {
+							_id: "cheese-item",
 							name: "Cheese",
 							isActive: true,
 							allergens: ["milk"],

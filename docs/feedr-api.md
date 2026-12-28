@@ -2,7 +2,7 @@
 
 Feedr has no public API. This document draws on browser recordings of Feedr's web app made in December 2026. The recordings hold personal data and are kept outside the repository.
 
-fuelr uses the sign-in calls, seven queries, and four mutations. Until step 8, fuelr also used the query `DeliverySlots`. The last three sections say what the live checks have confirmed, what was checked against the recordings, and what is still unverified.
+Start with the [live checks](#confirmed-by-live-checks) and [open questions](#not-yet-verified). The numbered steps and commands in the earlier notes describe the former CLI. The Slack service uses different queries.
 
 ## Sign-in
 
@@ -44,6 +44,8 @@ The web app also sends an empty `authorization: Bearer` header, `x-api-key: unde
 Feedr's site sits behind Cloudflare.
 
 ## fuelr's own queries
+
+This section records how the original CLI used Feedr. For the Slack service, see the [current Feedr client](../src/feedr).
 
 fuelr writes smaller queries than the web app, and asks only for the fields that fuelr needs. On 15 December 2026 the maintainer decided that fuelr can use Feedr's API in any way that works, across all of fuelr, and uses a simpler way than the web app's wherever there is one. Until then each query asked only for fields that the web app asks for in the same place, with the arguments that the web app sends. The web app's queries and responses, recorded below, show which fields exist. From step 11, `ItemDetails` gives the vendors and items different aliases so that one request can ask for several items. Until step 8, `Menu` used the web app's own three aliases `mains`, `sides`, and `drinks`, because one request can ask for `menuItems` with three different filters only under three names.
 
@@ -284,6 +286,12 @@ On the recorded account the cut-off was 10:00 on the delivery day, ordering open
 
 ## Confirmed by live checks
 
+### Sign-in and employer credit
+
+Before sign-in, two requests for `me` in the sign-in recording returned HTTP 200 with no account data and the GraphQL error code `UNAUTHENTICATED`. An expired session could produce a different response.
+
+On 28 December 2026, a read of `me.account.topUpEnabled`, `me.wallet.balance`, and `me.subsidySettings.unlimitedSubsidy` confirmed the [checkout assumptions](technology-stack.md#checkout) for the test account. These settings can differ between accounts. Only `availableSubsidy` counts towards lunch.
+
 ### Lunch availability in one request
 
 On 27 December 2026, one read of `me.upcomingCcMenus` returned the same eight dates and publication flags as a separate calendar read. For all six published dates, `lunch.availableSubsidy` and each delivery’s `startTime`, `endTime`, `ordersAreOpen`, and `ordersCloseTime` matched the separate `ccMenu` reads. The two unpublished dates had empty `timeslots` lists. Check `menuIsPublished` before interpreting an empty list.
@@ -298,7 +306,35 @@ On 27 December 2026, a single query for `me.ccOrders(input: $orders)` and `me.up
 - The same item ID appeared in `orderedItems(input: {acrossAllLocations: false})`. The order item’s `accountLocation.id` matched the office. Its `vendor.id` and `ccSupplierOrder { arrivalTime arrivalTimeEnd }` matched the menu vendor and delivery window.
 - Match the ordered item’s `liveMenuItem.coreLiveItem._id` to the offer’s `liveMenuItem._id` for that delivery. The menu entry’s own `id` differed in this check.
 
-This order had no options. Two portions with different options, multiple vendors, and multiple delivery windows still need live examples.
+This order had no options. See [the receipt checks](#checking-purchase-receipts) for portions with options.
+
+On 28 December 2026, the order history covered 91 past lunch dates. On 89 dates, the archived menu still showed the vendor and delivery window on the order. One date had the right window but no vendor, and one had no window. **A missing menu doesn’t mean an order was cancelled.** None of these menus showed more than one vendor or delivery window. The largest category had 58 items.
+
+### Summer delivery dates
+
+On 28 December 2026, two pages of order history returned 92 distinct lunch orders. All 63 British Summer Time orders used 23:00 UTC on the previous day for midnight in London. Convert `date` to the office time zone before taking the calendar day.
+
+For one summer lunch, querying `ccMenu` with the order’s timestamp returned the matching delivery window. fuelr matched the archived menu and all 14 choices to the receipt. The receipt’s `date` matched the order timestamp, and its delivery times matched the local office times.
+
+### Checking purchase receipts
+
+On 27 December 2026, two existing lunches matched their `ccOrderByTransaction` receipts. One included two portions of a drink. The other included 14 options, two of which cost extra.
+
+- **Find the receipt.** The order’s `id` in `me.ccOrders` matched the receipt’s `reference`. The receipt’s `timeSlot.start` and `timeSlot.end` were local office times.
+- **Identify the food.** Match each receipt item’s `liveMenuItem.coreLiveItem._id` to the menu’s `liveMenuItem._id`. For an option, checkout takes the choice’s `_id`, while the receipt’s `liveMenuItem._id` matches the choice’s `item._id`. The receipt also gives each ordered item and option its own numeric `id`.
+- **Check the amounts.** Receipt prices are in pounds. Each item’s `price` already included all portions and paid extras. Adding the item prices gave `subtotal`, which matched `subsidyCreditsUsed`. Both `personalCreditsUsed` and `total` were zero.
+
+On 28 December 2026, fuelr used the menus to reconstruct three purchases from two website recordings. The checkout inputs matched field for field in an offline comparison. For each purchase, Feedr returned `in progress` and then `success`. The transaction ID in `continuationUri` matched the receipt’s `reference`.
+
+| Basket                                             | Checkout                                                             | Receipt                                                   |
+| -------------------------------------------------- | -------------------------------------------------------------------- | --------------------------------------------------------- |
+| One side and two portions of another               | Two lines with quantities 1 and 2, both with empty option lists      | £4.96 and £9.92, totalling £14.88                         |
+| The same dish with two different sauces            | Two lines with the same `coreId` and different `optionItemId` values | Two distinct item IDs at £6.46 each, totalling £12.92     |
+| Two identical salads with the same included choice | One line with `quantity: 2` and a single choice with `quantity: 1`   | One £18 line. Both the salad and the choice had `qty: 2`. |
+
+The website omitted the option counts from its confirmation query. A separate read of the last two receipts and order history confirmed those counts. Compare an option’s `qty` with its line’s `qty` and its `unitPrice` with the price of one choice on the menu. The item’s `price` already includes the extras. The earlier receipt with two paid extras confirmed their individual `unitPrice` values.
+
+**Two portions with the same paid extra.** On 28 December 2026, a website order for two £4.96 sides, each with a £1.25 extra, produced one receipt line. Both the item and the extra had `qty: 2`. The extra’s `unitPrice` was £1.25. The line’s `price` was £12.42, exactly 2 × (£4.96 + £1.25). fuelr matched the receipt to the menu and confirmed that employer credit covered the whole line. The order history also showed £1.25 for the extra’s `price`, so summing that field once would undercount the extras.
 
 ### Browsing a full menu
 
@@ -307,6 +343,10 @@ On 27 December 2026, one `me.ccMenu(input: {date: $date, meal: $meal})` query pe
 - **Menu order.** Request `menuItems` three times in the same query with separate filters for mains, sides, and drinks. On the first date the results matched three separate reads, including item order. With a limit of four, an offset of four returned items five to eight in each category.
 - **Item details.** Ask for ingredients, descriptions, labels, and options directly on `liveMenuItem`. The options and item details for one dish matched a separate vendor lookup. A blank ingredient list gives no information. Optional groups sometimes have a null `maxQty`. The menus included the `kosher` label.
 - **Prices.** Both `liveVariation.priceCustomerFacing` and the option’s `price` are whole pence. Zero means the choice is included. [Accepted order prices](#accepted-orders-and-quantities) use pounds.
+
+On 28 December 2026, a menu with 13 mains, 21 sides, and 13 drinks returned the same items and order with a page size of 10. At offset 20, Feedr returned an empty page for mains and drinks and the last side. Each category kept its original count and reported offset 20.
+
+Across six current menus, 43 of 258 offers had a numeric `orderLimit`. Every offer had a stock count. All 100 option groups used `ticks` with a null `qtyPerPerson`. Two choices were inactive. An inactive choice alone doesn’t tell us whether it sold out.
 
 ### Preparing drafts from the calendar
 
@@ -444,29 +484,24 @@ On 14 December 2026, the request of step 6 that answers a message about one day 
 
 ## Not yet verified
 
-- Whether Feedr accepts an order item from fuelr with a quantity above 1 and option choices. The live check of step 7 ordered two of one drink without option choices.
-- Whether Feedr answers one `OptionGroups` request for each main of a day, about 30 requests in a row, which `ask` sends for a message that needs the options of every main. The live check of step 6 sends them.
-- Whether a Cloud Canteen menu has option groups of the type `numbers`, or with a `qtyPerPerson`. fuelr sends each choice with a quantity of 1, which the canteen's item dialog does only for the type `ticks`.
-- Whether an option choice can sell out, and how Feedr shows that.
-- What `ccOrderProgress` reports for an order that Feedr does not place, and for an order above the credit. The web app's code expects the status `error`, with an `errorMessage` in `detail`, for an order that Feedr does not place. No response with the status `error` has been observed.
-- Whether Feedr takes the part of an order that the credit does not pay from the user's wallet when the order has no `minimumPaymentValue`.
-- Whether the recorded account has `topUpEnabled`, and what the wallet balance of the recorded account is.
-- Which values of `orderSource` Feedr accepts other than `WEB`.
-- What the `date` of an order looks like outside winter time.
-- What `date` looks like outside winter time. The recordings are from December, when London is on UTC. fuelr takes the delivery day from the start of the timeslot in the office's timezone, so the answer does not change the day that fuelr shows.
-- What Feedr returns for a day with several delivery slots or several vendors.
-- What Feedr returns when a day's menu has more than 200 items, the `limit` of the one list of `menuItems`. The largest menu so far had 137 items.
-- Whether the variations with the `varType` `cc` of one item can have different `type`s.
-- In which order the one list of `menuItems` gives the mains, the sides, and the drinks. The live check of step 8 showed that the order of the items of one category can differ from the order of the separate list of the category.
-- What `quantityRemaining` is for a vendor with no limit.
-- What `availableSubsidy` is for an account with unlimited subsidy.
-- How long a refresh token lasts. AWS's default is 30 days.
-- Whether Feedr's client rotates refresh tokens.
-- What the API returns for a missing or expired session.
-- Whether Feedr's sign-in service accepts a sign-in request from a page on another site. Three sources report that Amazon Cognito's endpoint accepts a request from a page on any site. `docs/design.md` names the sources.
-- Whether Feedr's sign-in service would accept a request for a code by email. Feedr's own web app never sends that request, so the request was not tried.
+**Checkout**
+
+- **A failed order.** No live check has returned a `ccOrderProgress` status of `error`. The website [continues checking after an error](#what-the-web-apps-code-shows-about-failed-orders-and-orders-above-the-credit). It’s unclear whether that status alone proves the order failed. Tests simulate receipts that omit food or prices.
+- **Credit changes during checkout.** If the available credit drops after the last check, Feedr could refuse the order, use personal credits, or leave an amount due. A fully covered order can’t settle this question. Simulate these cases without risking a real charge.
+- **Summer checkout.** [Past orders, menus, and receipts](#summer-delivery-dates) agree on the delivery day. The exact timestamp the website submits for a summer purchase still needs a recording.
+
+**Menus and orders**
+
+- **Multiple vendors or delivery windows.** Compare the calendar, each delivery’s menu, and an accepted order for a day with more than one vendor or window. A day with one of each can’t establish how Feedr distinguishes them.
+- **Stock and substitutions.** Check what Feedr returns when a choice sells out, when a vendor substitutes ordered food, and when an upcoming order remains in history after its date disappears from the calendar.
+- **Other menu formats.** The checks haven’t covered a category with more than 200 items, a vendor with unlimited stock, an account with unlimited subsidy, or options that use `numbers` or a non-null `qtyPerPerson`. Smaller pages [verified pagination](#browsing-a-full-menu).
+
+**Sign-in**
+
+- **Session expiry.** Renewal has worked on a live account. The refresh token’s lifetime, whether Feedr replaces it on renewal, and the exact reply to an expired session are still unverified. The [recorded sign-in](#sign-in-and-employer-credit) shows what happens before the user signs in.
+
+**Cancellations**
+
 - What Feedr returns for an item that Feedr does not cancel.
-- For an item with `qty` 2 and option choices, whether each option choice has `qty` 1 or 2. fuelr ignores the `qty` of an option choice.
-- What `amountSubsidised` gives for an item that the user orders on Feedr's website when the item costs more than the credit that is left. From step 9a, fuelr takes `amountSubsidised` as the credit that an item that the user keeps used, as for fuelr's own items. The live check of step 9a orders such an item only when the credit that fuelr's lunch leaves is less than the item's price.
 - What `canCancel` is for an item of an order whose day is still open for ordering, other than `true`.
-- What Feedr's web app does with a ticked dietary preference: whether it sends the preference in the `dietaries` filter, or only orders the items on the page. The values of the recorded user's own preferences were not read from the recordings, so the empty `dietaries` filters do not answer this.
+- How much of a partly self-funded item’s price Feedr reports under `amountSubsidised`.

@@ -8,7 +8,8 @@ import {
 } from "kysely";
 import { DatabaseError } from "pg";
 import type { Database } from "#src/database/postgres.ts";
-import { readConnectedFeedrUser } from "#src/feedr/account.ts";
+import { readFeedrUserAndSession } from "#src/feedr/account.ts";
+import { createFeedrCheckout } from "#src/feedr/checkout.ts";
 import { FeedrPaymentRequired } from "#src/feedr/graphql.ts";
 import { readConnectedMenu } from "#src/feedr/lunch-menu.ts";
 import { readConnectedProfile } from "#src/feedr/profile.ts";
@@ -396,7 +397,12 @@ export function createAccountAccess(
 		// A Home refresh already in progress may predate the confirmation.
 		return readMemberLunchData(member, linkId, async (account, saveSession) => {
 			try {
-				return await readConnectedFeedrUser(account, saveSession);
+				const connected = await readFeedrUserAndSession(account, saveSession);
+				if (connected === "session-expired") return connected;
+				return {
+					user: connected.user,
+					checkout: createFeedrCheckout(connected.session),
+				};
 			} catch (error) {
 				if (error instanceof FeedrPaymentRequired)
 					return "payment-required" as const;

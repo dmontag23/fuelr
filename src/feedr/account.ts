@@ -277,24 +277,40 @@ export async function signInToFeedr(
 	}
 }
 
+function matchesConnectedAccount(
+	user: VerifiedFeedrUser,
+	account: VerifiedFeedrAccount,
+) {
+	return user.userId === account.userId && user.companyId === account.companyId;
+}
+
+export async function readFeedrUserAndSession(
+	account: VerifiedFeedrAccount,
+	saveFeedrSession: (session: string) => Promise<void>,
+) {
+	return readWithFeedrSession(
+		account.feedrSession,
+		saveFeedrSession,
+		async (session) => {
+			const user = await readFeedrAccount(session);
+			if (user === "unauthenticated") return user;
+			if (!matchesConnectedAccount(user, account))
+				return "session-expired" as const;
+			return { user, session };
+		},
+	);
+}
+
 export async function readConnectedFeedrUser(
 	account: VerifiedFeedrAccount,
 	saveFeedrSession: (session: string) => Promise<void>,
 	verifiedUser?: VerifiedFeedrUser,
 ): Promise<VerifiedFeedrUser | "session-expired"> {
 	// Sign-in just checked this user. Later visits always check Feedr again.
-	const user =
-		verifiedUser ??
-		(await readWithFeedrSession(
-			account.feedrSession,
-			saveFeedrSession,
-			readFeedrAccount,
-		));
-	if (
-		user === "session-expired" ||
-		user.userId !== account.userId ||
-		user.companyId !== account.companyId
-	)
-		return "session-expired";
-	return user;
+	if (verifiedUser)
+		return matchesConnectedAccount(verifiedUser, account)
+			? verifiedUser
+			: "session-expired";
+	const connected = await readFeedrUserAndSession(account, saveFeedrSession);
+	return connected === "session-expired" ? connected : connected.user;
 }

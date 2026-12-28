@@ -7,13 +7,13 @@ export function menuItemFilters(...categories: MenuCategory[]) {
 }
 
 export const menuOfferFields = `
-	id quantityRemaining
-	liveVariation { priceCustomerFacing orderLimit }
+	id submenuId vendorLocationId quantityRemaining
+	liveVariation { _id priceCustomerFacing orderLimit }
 	liveMenuItem {
 		_id name isActive allergens dietaries
 		options {
 			_id name minQty maxQty
-			items { _id price item { name isActive allergens dietaries } }
+			items { _id price item { _id name isActive allergens dietaries } }
 		}
 	}
 `;
@@ -22,7 +22,10 @@ const requiredText = z.string().trim().min(1);
 const optionalText = z.string().trim().nullish();
 const quantity = z.int().nonnegative();
 const pricePence = z.int().nonnegative().nullish().catch(undefined);
-const menuFood = vendorFoodLabels.extend({ name: requiredText });
+const menuFood = vendorFoodLabels.extend({
+	_id: requiredText,
+	name: requiredText,
+});
 
 function uniqueIds(selections: { _id: string }[]) {
 	return (
@@ -49,13 +52,15 @@ const optionGroup = z
 
 const menuOffer = z.object({
 	id: requiredText,
+	submenuId: requiredText,
+	vendorLocationId: requiredText,
 	quantityRemaining: quantity.nullish(),
 	liveVariation: z.object({
+		_id: requiredText,
 		priceCustomerFacing: pricePence,
 		orderLimit: quantity.nullish(),
 	}),
 	liveMenuItem: menuFood.extend({
-		_id: requiredText,
 		isActive: z.boolean().nullish(),
 		description: optionalText,
 		shortDescription: optionalText,
@@ -75,6 +80,8 @@ export const categoryPage = z.object({
 
 export function readMenuItem({
 	id,
+	submenuId,
+	vendorLocationId,
 	liveMenuItem,
 	liveVariation,
 	quantityRemaining,
@@ -96,6 +103,9 @@ export function readMenuItem({
 	return {
 		id,
 		feedrItemId: liveMenuItem._id,
+		feedrVariationId: liveVariation._id,
+		feedrSubmenuId: submenuId,
+		feedrVendorLocationId: vendorLocationId,
 		quantityRemaining: quantityRemaining ?? undefined,
 		name,
 		pricePence: liveVariation.priceCustomerFacing ?? undefined,
@@ -116,6 +126,7 @@ export function readMenuItem({
 			maximum: group.maxQty ?? undefined,
 			choices: group.items.map(({ _id, price, item }) => ({
 				id: _id,
+				feedrItemId: item._id,
 				stock:
 					item.isActive == null
 						? "unknown"

@@ -335,6 +335,7 @@ test("a 50p Chilli dip leaves £17.50 of the £18 employer credit reported by Fe
 		items: [
 			{
 				feedrOfferId: "Chilli dip",
+				feedrItemId: "Chilli dip",
 				name: "Chilli dip",
 				quantity: 1,
 				unitPricePence: 50,

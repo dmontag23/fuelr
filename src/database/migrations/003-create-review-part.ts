@@ -14,14 +14,22 @@ export async function up(database: Kysely<unknown>) {
 		.addColumn("delivery_date", "date", (column) => column.notNull())
 		.addColumn("review_snapshot", "jsonb", (column) => column.notNull())
 		.addColumn("confirmed_at", "timestamptz")
+		.addColumn("feedr_purchase_status", "text")
+		.addColumn("feedr_purchase_evidence", "jsonb")
+		.addCheckConstraint(
+			"confirmed_purchase_status",
+			sql`(confirmed_at is null) = (feedr_purchase_status is null)
+				and feedr_purchase_status in ('pending', 'refused', 'awaiting-price', 'ordered', 'unexpected-cost')`,
+		)
 		.execute();
 
-	// Two devices can open different reviews for the same lunch.
+	// Two devices can open reviews for the same lunch. Only one purchase
+	// can be waiting for Feedr to confirm the food or the final amount.
 	await database.schema
 		.createIndex("one_pending_order_per_lunch")
 		.on("review_part")
 		.columns(["account_id", "feedr_office_id", "delivery_date"])
 		.unique()
-		.where(sql<boolean>`confirmed_at is not null`)
+		.where(sql<boolean>`feedr_purchase_status in ('pending', 'awaiting-price')`)
 		.execute();
 }

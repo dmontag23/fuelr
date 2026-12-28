@@ -41,7 +41,6 @@ import {
 } from "./format.ts";
 
 export const fullMenuAction = "full_menu";
-export const menuDialogId = "lunch_menu";
 export const menuNavigation = z.object({
 	vendorIndex: z.int().nonnegative(),
 	category: z.enum(menuCategories),
@@ -249,8 +248,6 @@ export function fullMenuView(
 			text: `Full menu · ${formatDeliveryDate(menu.date)}`,
 		},
 		close: { type: "plain_text", text: "Back to lunch" },
-		callback_id: menuDialogId,
-		notify_on_close: true,
 		blocks: [],
 	};
 	const categories = menuCategories.filter(
