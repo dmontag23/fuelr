@@ -69,7 +69,7 @@ test("without a goal, fuelr picks the first suitable main and the cheapest requi
 	const replacement = prepareDraft(
 		{ ...lunch, creditPence: 1399 },
 		noRestrictions,
-		draftSnapshot(draft),
+		{ previousDraft: draftSnapshot(draft) },
 	);
 	assert(replacement.status === "draft");
 	assert.deepEqual(
@@ -199,11 +199,9 @@ test("a missing first vendor does not block a saved draft from the second vendor
 	const kitchen = delivery.vendorMenus?.[0];
 	assert(kitchen);
 	kitchen.vendor = null;
-	const checked = prepareDraft(
-		scheduledLunch(delivery),
-		noRestrictions,
-		draftSnapshot(draft),
-	);
+	const checked = prepareDraft(scheduledLunch(delivery), noRestrictions, {
+		previousDraft: draftSnapshot(draft),
+	});
 	assert(checked.status === "draft");
 	assert.equal(checked.vendor, "Park Deli");
 });
@@ -330,11 +328,9 @@ test("when the early delivery has no bases left, fuelr can only suggest the bowl
 	assert.equal(draft.items[0]?.options?.[0]?.name, "Rice");
 	const closed = { ...late, ordersAreOpen: false };
 	const { details } = lunchScreens(
-		prepareDraft(
-			scheduledLunch(early, closed),
-			noRestrictions,
-			draftSnapshot(draft),
-		),
+		prepareDraft(scheduledLunch(early, closed), noRestrictions, {
+			previousDraft: draftSnapshot(draft),
+		}),
 	);
 	assert.match(details, /Base.*1 required.*0 in stock/);
 });

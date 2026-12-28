@@ -49,6 +49,8 @@ export interface LunchDelivery {
 		id?: string;
 		name?: string;
 		mains?: readonly MenuItem[];
+		sides?: readonly MenuItem[];
+		drinks?: readonly MenuItem[];
 	}[];
 	status: "open" | "empty-menu" | "not-accepting-orders" | "ended" | "unknown";
 }

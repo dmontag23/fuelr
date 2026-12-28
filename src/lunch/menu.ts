@@ -49,3 +49,70 @@ export interface LunchMenu {
 	profile: FeedrProfile;
 	vendors: readonly VendorMenu[];
 }
+
+const condimentGroupName = /\b(?:sauces?|dips?|dressings?|condiments?)\b/i;
+
+export function findCondimentItemIds(
+	mains: readonly MenuItem[],
+	sides: readonly MenuItem[],
+) {
+	// A vendor can sell a sauce on its own and offer it with wings. Feedr
+	// gives both the same item ID, even when the name is just a flavour.
+	const condimentItemIds = new Set<string>();
+	for (const dish of [...mains, ...sides]) {
+		for (const group of dish.options ?? []) {
+			if (!condimentGroupName.test(group.name)) continue;
+			for (const choice of group.choices)
+				condimentItemIds.add(choice.feedrItemId);
+		}
+	}
+	for (const side of sides) {
+		if (isCondiment(side, { mains })) condimentItemIds.add(side.feedrItemId);
+	}
+	return condimentItemIds;
+}
+
+export function isCondiment(
+	food: Pick<MenuItem, "name" | "description">,
+	{ mains, groupName }: { mains?: readonly MenuItem[]; groupName?: string },
+) {
+	if (groupName && condimentGroupName.test(groupName)) return true;
+	const name = food.name
+		.toLowerCase()
+		.replace(/\s*(?:\([^()]*\)|\[[^\]]*\])/g, "")
+		.replace(/(?: made with\b|: ).*$/, "")
+		.replace(/\s*\d+\s*(?:ml|oz)$/, "")
+		.replace(/ pot$/, "")
+		.trim();
+	// "Wings with sauce" and "Wings + sauce pot" describe the whole dish.
+	if (!name || /\b(?:with|in)\b|\bw\/|(?:\band|[&+]) (?:dip|sauce)$/.test(name))
+		return false;
+	if (/\b(?:dip|sauce|dressing|condiment|sachet|spread)$/.test(name))
+		return true;
+	// An ingredient alone is weak evidence in a combination like
+	// "Mash & Gravy" or a flavour like "Salt & Vinegar".
+	if (/\band\b|[&+]/.test(name)) return false;
+	if (
+		/\b(?:aioli|chimichurri|chutney|glaze|gravy|ketchup|mayo|mayonnaise|mustard|nuoc cham|oil|raita|relish|tzatziki|vinaigrette|vinegar)$/.test(
+			name,
+		) ||
+		/\bpot of (?:guacamole|salsa|sour cream)$/.test(name)
+	)
+		return true;
+	if (
+		/^(?:house )?(?:dipping sauce\b|(?:sauce|dip|dressing)\s*:)|\b[12]\s*oz ramekin\b/i.test(
+			food.description ?? "",
+		)
+	)
+		return true;
+	if (/^extra .+ pot\b.*\d+\s*ml\b/i.test(food.name)) return true;
+
+	// Some sides have only a flavour name. The same vendor may describe
+	// "Green Goddess" as "green goddess dressing" on a salad.
+	if (!mains) return false;
+	const flavour = new RegExp(
+		`\\b${RegExp.escape(name)} (?:dressing|sauce)\\b`,
+		"i",
+	);
+	return mains.some((main) => flavour.test(main.description ?? ""));
+}

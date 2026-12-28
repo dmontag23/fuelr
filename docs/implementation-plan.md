@@ -154,13 +154,28 @@ Compare whole lunches across vendors, including required options, extras, and an
 
 ### E3 · Set priorities for all lunches or one date
 
-Let the user set, rank, or remove goals for calories, protein, carbs, and fat in **Settings → Edit goals**. A date can override the saved list. Reconsider affected drafts. Show active goals in priority order and explain when figures are missing.
+Let the user set, rank, or remove goals for calories, protein, carbs, and fat in **Settings → Edit goals**. A date can override the saved list. For lunches with goals, load sides and drinks alongside mains. Reconsider affected drafts. Show active goals in priority order and explain when figures are missing. Recheck every item and option at checkout.
 
 - Set a 45 g protein target for all lunches and 40 g for Monday. Monday gets the salad. Tuesday gets the wrap. Clear Monday’s override and check that both days get the wrap. Reverse two priorities. Remove all goals and check that nutrition stays hidden until requested. [53](user-stories.md#case-53) · [54](user-stories.md#case-54) · [55](user-stories.md#case-55)
+
+#### Live checks for E2 and E3
+
+E3 is the first chance to test the [E2 planner](../test/unit/lunch-goals.test.ts) in Slack. Cover every planner case the current Feedr menus allow. For each check, name the dates, goals, expected food and options, nutrition, price, and remaining credit. Include what stays unchanged and how to restore the starting settings.
+
+- **Change goals.** Try a target, maximise, and minimise. Cover all four nutrients. Reverse two priorities, override one date, clear it, and remove all goals. Check other dates and placed orders each time.
+- **Compare whole lunches.** Check required choices, paid extras, opting out, and multiple distinct sides and drinks. Keep one vendor and delivery. Leave credit unused when spending more won’t help.
+- **Distinguish a sauce from a side.** Set a target that a sauce sold separately would hit exactly. Check that the sauce stays in **Full menu** and out of the draft order. Then set a target that makes a side served with sauce the best choice. Check that fuelr picks the side.
+- **Check close calls.** Try equal scores, a better alternative, exact credit, and too little credit. Check the [tie rules](application-logic.md#saved-rules). Refresh twice to verify that a tie keeps the saved food and delivery.
+- **Check missing information.** Compare zero, missing figures, and choices the vendor might already have counted. Check the next goal and the fallback when no goal can be measured. Recheck after a restriction changes or stock returns.
+- **Verify checkout.** Open a review on the Mac. Change a goal on the iPhone so the food changes. Try the old confirmation and verify no order on Feedr. Confirm the new lunch and match every portion, option, and credit deduction to one receipt.
+
+List any cases the live menus couldn’t exercise and the automated checks covering them. Repeat the comparison with estimates in E4 and with the user’s own item, portion, option, and vendor choices in G1–G3. Include an explicit request for the sauce.
 
 ### E4 · Fill gaps with labelled estimates
 
 Introduce the optional language service for missing figures. Mark estimates and totals that use them. Explain data use in **Privacy** and keep saved restrictions out of requests.
+
+On unfamiliar menus, test whether the model can distinguish condiments from sides when the vendor’s wording is unclear. Compare the lunches with and without the model’s help. Check how often it rules out genuine sides and what it costs in time and money.
 
 - With the example estimates, the bowl with Rice and Extra chicken has about 686 kcal and 50 g of protein. Disable estimates. The vendor’s figures stay available. Missing figures say **Unavailable**. [06](user-stories.md#case-06) · [19](user-stories.md#case-19) · [21](user-stories.md#case-21)
 

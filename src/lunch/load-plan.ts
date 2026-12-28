@@ -200,12 +200,10 @@ export function createLunchPlanLoader(
 				const date = day.date.toString();
 				const lunch =
 					day.status === "scheduled"
-						? prepareDraft(
-								day,
-								user.profile,
-								savedDrafts.get(date),
+						? prepareDraft(day, user.profile, {
+								previousDraft: savedDrafts.get(date),
 								profileChanged,
-							)
+							})
 						: day;
 				return {
 					...lunch,

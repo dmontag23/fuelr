@@ -60,7 +60,7 @@ export function orderSelection(draft: SavedDraft) {
 	};
 }
 
-interface NutritionGoal {
+export interface NutritionGoal {
 	nutrient: Nutrient;
 	target: number | "maximise" | "minimise";
 }
