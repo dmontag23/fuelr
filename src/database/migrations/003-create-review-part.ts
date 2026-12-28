@@ -16,20 +16,25 @@ export async function up(database: Kysely<unknown>) {
 		.addColumn("confirmed_at", "timestamptz")
 		.addColumn("feedr_purchase_status", "text")
 		.addColumn("feedr_purchase_evidence", "jsonb")
+		.addColumn("next_feedr_purchase_status_check_at", "timestamptz")
 		.addCheckConstraint(
 			"confirmed_purchase_status",
 			sql`(confirmed_at is null) = (feedr_purchase_status is null)
-				and feedr_purchase_status in ('pending', 'refused', 'awaiting-price', 'ordered', 'unexpected-cost')`,
+				and feedr_purchase_status in ('checking', 'not-sent', 'pending', 'refused', 'awaiting-price', 'ordered', 'unexpected-cost')`,
+		)
+		.addCheckConstraint(
+			"unfinished_purchase_needs_check",
+			sql`(next_feedr_purchase_status_check_at is not null) = coalesce(
+				feedr_purchase_status in ('checking', 'pending', 'awaiting-price'), false)`,
 		)
 		.execute();
 
-	// Two devices can open reviews for the same lunch. Only one purchase
-	// can be waiting for Feedr to confirm the food or the final amount.
+	// Two devices can open reviews for the same lunch. Only one can start checkout.
 	await database.schema
 		.createIndex("one_pending_order_per_lunch")
 		.on("review_part")
 		.columns(["account_id", "feedr_office_id", "delivery_date"])
 		.unique()
-		.where(sql<boolean>`feedr_purchase_status in ('pending', 'awaiting-price')`)
+		.where(sql<boolean>`next_feedr_purchase_status_check_at is not null`)
 		.execute();
 }

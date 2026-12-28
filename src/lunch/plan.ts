@@ -1,6 +1,11 @@
 import { z } from "zod";
 import type { LunchAvailability } from "./availability.ts";
-import type { LunchOrderDay } from "./orders.ts";
+import type { LunchOrderDay, OrderedFoodWarning } from "./orders.ts";
+import type { CheckoutProblem, ReviewedLunch } from "./reviewed-lunch.ts";
+import type {
+	FeedrPurchaseEvidence,
+	PurchaseStatus,
+} from "./submit-purchase.ts";
 
 const pricedItem = z.object({
 	// Receipts identify the food itself, even when checkout uses an option ID.
@@ -49,6 +54,7 @@ interface NutritionTotal {
 
 export interface DraftLunch {
 	status: "draft";
+	checkoutProblem?: CheckoutProblem;
 	date: Temporal.PlainDate;
 	feedrMenuDate: Temporal.Instant;
 	vendorId: string;
@@ -74,7 +80,23 @@ export function draftSnapshot(draft: DraftLunch): SavedDraft {
 	};
 }
 
-export type LunchDay = (DraftLunch | LunchOrderDay | LunchAvailability) & {
+export interface PurchaseDay {
+	status: "purchase";
+	date: Temporal.PlainDate;
+	feedrMenuDate?: Temporal.Instant;
+	purchaseStatus: Exclude<PurchaseStatus, "not-sent" | "refused">;
+	review: ReviewedLunch;
+	evidence: FeedrPurchaseEvidence | null;
+	foodWarnings: readonly OrderedFoodWarning[];
+}
+
+export type LunchDay = (
+	| DraftLunch
+	| LunchOrderDay
+	| LunchAvailability
+	| PurchaseDay
+) & {
+	previousAttempt?: "not-sent" | "refused";
 	partialMenu?: { loadedVendorNames: readonly string[] };
 };
 

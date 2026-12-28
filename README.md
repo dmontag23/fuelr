@@ -41,13 +41,15 @@ CI builds the same image, compares its Node.js version with the runner’s, and 
 
 Point the host’s health check at `GET /health` on `PORT` (default `3000`). Once startup succeeds, it returns HTTP 200 and `{"status":"ok"}`. The check makes no external requests.
 
-On `SIGTERM` or `SIGINT`, fuelr stops accepting new requests and waits for active Slack handlers to finish. The host sets the deadline for forced termination.
+On `SIGTERM` or `SIGINT`, fuelr stops accepting new requests and waits for active Slack handlers and order checks to finish. The host sets the deadline for forced termination.
 
 ## Slack app setup
 
 Use a Slack workspace where you can install a development app, or [create a test workspace](https://slack.com/help/articles/206845317-Create-a-Slack-workspace).
 
 **Signing in from Slack connects a real Feedr account.** Use an authorised account with email and password sign-in. fuelr sends the password to Feedr’s sign-in service and stores the encrypted session. It reads the company and user IDs from Feedr. Never put a Feedr password in Slack or `.env`.
+
+**Place order sends a real order.** If the result is unclear, fuelr keeps checking Feedr without submitting the order again. Keep the database and session key intact so checks can resume after a restart.
 
 ### Expose the local server over HTTPS
 

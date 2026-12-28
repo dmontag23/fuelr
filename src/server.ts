@@ -12,6 +12,7 @@ import {
 import { SignIns } from "#src/accounts/sign-in.ts";
 import { feedrSignInRouter } from "#src/browser/feedr-sign-in.ts";
 import { openDatabase } from "#src/database/postgres.ts";
+import { checkDuePurchases } from "#src/lunch/check-purchases.ts";
 import { createLunchPlanLoader } from "#src/lunch/load-plan.ts";
 import { createOrderReviews } from "#src/lunch/order-reviews.ts";
 import { createSlackApp } from "#src/slack/app.ts";
@@ -79,11 +80,33 @@ export async function createService(
 		"/connect",
 		feedrSignInRouter(signIns, publicUrl.origin, slack.updateSignInHome),
 	);
+	let purchaseTimer: NodeJS.Timeout | undefined;
+	let activeChecks: Promise<void> | undefined;
+	function checkPurchases() {
+		if (activeChecks) return;
+		activeChecks = checkDuePurchases(
+			database,
+			accounts,
+			slack.workspaceId,
+			slack.refreshPurchaseHome,
+		)
+			.catch(() => console.error("Could not finish checking Feedr orders."))
+			.finally(() => {
+				activeChecks = undefined;
+			});
+	}
+
 	return {
-		start: slack.start,
+		async start(...args: Parameters<typeof slack.start>) {
+			const server = await slack.start(...args);
+			checkPurchases();
+			purchaseTimer = setInterval(checkPurchases, 2000).unref();
+			return server;
+		},
 		async stop() {
+			clearInterval(purchaseTimer);
 			try {
-				await slack.stop();
+				await Promise.all([slack.stop(), activeChecks]);
 			} finally {
 				await database.destroy();
 			}

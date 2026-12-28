@@ -7,6 +7,7 @@ import {
 	type BlockStaticSelectAction,
 	type EnvelopedEvent,
 	type ViewClosedAction,
+	type ViewSubmitAction,
 	webApi,
 } from "@slack/bolt";
 import type {
@@ -52,6 +53,13 @@ import {
 	wednesdayOrders,
 } from "../simulated-feedr-api-responses.ts";
 import {
+	mondayReceipt,
+	orderProgress,
+	purchaseStarted,
+	receiptResponse,
+	receiptResponses,
+} from "../simulated-feedr-checkout.ts";
+import {
 	categoryPage,
 	exampleKitchen,
 	feedrMenuData,
@@ -64,6 +72,15 @@ import {
 import { createTestDatabase } from "./database.ts";
 
 type SlackRequestPayload =
+	| (Pick<
+			ViewSubmitAction,
+			"type" | "user" | "team" | "api_app_id" | "trigger_id"
+	  > & {
+			view: Pick<
+				ViewSubmitAction["view"],
+				"id" | "callback_id" | "private_metadata" | "external_id"
+			>;
+	  })
 	| (Pick<
 			ViewClosedAction,
 			"type" | "user" | "team" | "api_app_id" | "is_cleared"
@@ -213,6 +230,24 @@ function dialogButtonClick(view: ModalView, label: string) {
 			hash: "current-dialog",
 			private_metadata: view.private_metadata ?? "",
 			external_id: view.external_id,
+		},
+	} satisfies SlackRequestPayload;
+}
+
+function placeOrderPayload(dialog: ModalView, userId = "U1") {
+	assert.equal(dialog.submit?.text, "Place order");
+	assert(dialog.callback_id && dialog.external_id && dialog.private_metadata);
+	return {
+		type: "view_submission",
+		api_app_id: "A1",
+		trigger_id: "place-order",
+		team: { id: "T1", domain: "test-workspace" },
+		user: { id: userId, name: "Alex" },
+		view: {
+			id: "V1",
+			callback_id: dialog.callback_id,
+			external_id: dialog.external_id,
+			private_metadata: dialog.private_metadata,
 		},
 	} satisfies SlackRequestPayload;
 }
@@ -386,7 +421,9 @@ async function startTestServer(
 		signingSecret = testEnvironment.SLACK_SIGNING_SECRET,
 	) {
 		const isInteraction =
-			payload.type === "block_actions" || payload.type === "view_closed";
+			payload.type === "block_actions" ||
+			payload.type === "view_closed" ||
+			payload.type === "view_submission";
 		const endpoint = isInteraction
 			? manifest.settings.interactivity
 			: manifest.settings.event_subscriptions;
@@ -1986,12 +2023,338 @@ for (const { testName, lateResponse } of [
 	});
 }
 
+const lunchToOrder = lunchOnDate("2026-12-23", exampleKitchen);
+const accountBeforePurchase = {
+	...alexFeedrUser,
+	upcomingCcMenus: [lunchToOrder],
+} satisfies FeedrAccountData;
+const wednesdayReceipt = { ...mondayReceipt, date: wednesdayMenu.date };
+const accountAfterPurchase = {
+	...accountBeforePurchase,
+	upcomingCcMenus: [
+		{ ...lunchToOrder, lunch: { ...lunchToOrder.lunch, availableSubsidy: 5 } },
+	],
+	ccOrders: wednesdayOrders({
+		...orderedChickenBowl,
+		price: 13,
+		options: { items: orderedChickenBowl.options.items.slice(0, 1) },
+	}),
+} satisfies FeedrAccountData;
+
+async function openCheckout(
+	testContext: TestContext,
+	...responses: (Response | Promise<Response>)[]
+) {
+	testContext.mock.timers.enable({ apis: ["Date"], now: planLoadedAt });
+	const server = await startTestServer(testContext, {
+		feedrResponses: [
+			...feedrSignInResponses(accountBeforePurchase),
+			feedrAccountResponse(accountBeforePurchase),
+			...responses,
+		],
+	});
+	const home = await server.connectMember("U1");
+	const { dialog } = await server.openLunchDialog(home, "Review order");
+	const submission = placeOrderPayload(dialog);
+	server.slackApiCalls.length = 0;
+	server.feedrRequests.length = 0;
+	return { ...server, submission };
+}
+
+test("Place order acknowledges Slack before checking Feedr, then shows the confirmed bowl and remaining credit on Home and in the dialog", async (testContext) => {
+	const finalCheck = Promise.withResolvers<Response>();
+	const server = await openCheckout(
+		testContext,
+		finalCheck.promise,
+		...receiptResponses(wednesdayReceipt),
+		feedrAccountResponse(accountAfterPurchase),
+		feedrAccountResponse(accountAfterPurchase),
+	);
+	const response = await server.postSignedRequest(server.submission);
+	assert.equal(response.status, 200);
+	assert.partialDeepStrictEqual(await response.json(), {
+		response_action: "update",
+		view: { type: "modal" },
+	});
+	await testContext.waitFor(() => assert.equal(server.feedrRequests.length, 1));
+	assert.equal(server.slackApiCalls.length, 0);
+	finalCheck.resolve(feedrAccountResponse(accountBeforePurchase));
+	await testContext.waitFor(() => assert.equal(server.slackApiCalls.length, 2));
+	const [home, receipt] = server.slackApiCalls;
+	assert(home?.method === "views.publish" && home.args.view.type === "home");
+	assert.match(
+		JSON.stringify(home.args.view),
+		/Ordered on Feedr.*Chicken bowl.*Rice.*£5 credit left.*View order/,
+	);
+	assert(
+		receipt?.method === "views.update" && receipt.args.view.type === "modal",
+	);
+	assert.match(
+		JSON.stringify(receipt.args.view),
+		/Ordered on Feedr.*Chicken bowl.*Rice.*£13 total.*£5 credit left/,
+	);
+	assert.equal(receipt.args.view.submit, undefined);
+	await server.postSignedRequest(server.submission);
+	await server.stopServer();
+	const requests = await Promise.all(
+		server.feedrRequests.map((request) => request.text()),
+	);
+	assert.equal(requests.filter((body) => body.includes("mutation ")).length, 1);
+	assert.match(
+		JSON.stringify(server.slackApiCalls.at(-1)?.args.view),
+		/Ordered on Feedr/,
+	);
+});
+
+test("a personal Feedr balance leaves the draft available to browse without offering Place order", async (testContext) => {
+	testContext.mock.timers.enable({ apis: ["Date"], now: planLoadedAt });
+	const personalCredit = {
+		...accountBeforePurchase,
+		wallet: { balance: 5 },
+	} satisfies FeedrAccountData;
+	const server = await startTestServer(testContext, {
+		feedrResponses: [
+			...feedrSignInResponses(personalCredit),
+			feedrAccountResponse(personalCredit),
+		],
+	});
+	const home = await server.connectMember("U1");
+	const { dialog } = await server.openLunchDialog(home, "Review order");
+	assert.match(
+		JSON.stringify(dialog),
+		/Chicken bowl.*Full menu.*personal Feedr wallet.*Open Feedr/,
+	);
+	assert.equal(dialog.submit, undefined);
+	assert.equal(dialog.external_id, undefined);
+	await using database = await openDatabase(server.databaseUrl);
+	assert.equal(
+		await database
+			.selectFrom("review_part")
+			.select("review_id")
+			.executeTakeFirst(),
+		undefined,
+	);
+});
+
+test("if Feedr uses personal credit and leaves money due, Slack shows both amounts and offers an email the user can review", async (testContext) => {
+	const server = await openCheckout(
+		testContext,
+		feedrAccountResponse(accountBeforePurchase),
+		...receiptResponses({
+			...wednesdayReceipt,
+			subsidyCreditsUsed: 11,
+			personalCreditsUsed: 0.85,
+			total: 1.15,
+		}),
+		feedrAccountResponse(accountAfterPurchase),
+	);
+	await server.postSignedRequest(server.submission);
+	await server.stopServer();
+	const [home, receipt] = server.slackApiCalls;
+	for (const view of [home?.args.view, receipt?.args.view]) {
+		assert.match(
+			JSON.stringify(view),
+			/Ordered on Feedr.*Don’t order again.*£0\.85 of personal credit used.*£1\.15 still due/,
+		);
+		assert.doesNotMatch(
+			JSON.stringify(view),
+			/Place order|Review order|You approved £13. Feedr reported £13/,
+		);
+	}
+	const email = decodeURIComponent(JSON.stringify(receipt?.args.view));
+	assert.match(
+		email,
+		/mailto:.*2026-12-23.*TEST123.*£13.*£0\.85.*£1\.15.*Chicken bowl.*Rice.*Contact Feedr/s,
+	);
+});
+
+test("when the plan fails to load after checkout, Slack still shows the confirmed bowl, the amount due, and Contact Feedr", async (testContext) => {
+	const server = await openCheckout(
+		testContext,
+		feedrAccountResponse(accountBeforePurchase),
+		...receiptResponses({
+			...wednesdayReceipt,
+			subsidyCreditsUsed: 12,
+			total: 1,
+		}),
+		new Response(null, { status: 503 }),
+	);
+	await server.postSignedRequest(server.submission);
+	await server.stopServer();
+	const [home, receipt] = server.slackApiCalls;
+	assert.match(
+		JSON.stringify(home?.args.view),
+		/Couldn’t load your lunch plan/,
+	);
+	assert.match(
+		JSON.stringify(receipt?.args.view),
+		/Ordered on Feedr.*£1 still due.*Chicken bowl.*£13.*Contact Feedr/,
+	);
+	assert.doesNotMatch(
+		JSON.stringify(receipt?.args.view),
+		/Place order|Review order|Full menu/,
+	);
+});
+
+test("when Feedr confirms Wednesday’s bowl without the final price, Slack shows the food as ordered and never offers a second order", async (testContext) => {
+	const server = await openCheckout(
+		testContext,
+		feedrAccountResponse(accountBeforePurchase),
+		...receiptResponses({ ...wednesdayReceipt, total: null }),
+		feedrAccountResponse(accountAfterPurchase),
+	);
+	await server.postSignedRequest(server.submission);
+	await server.stopServer();
+	const [home, receipt] = server.slackApiCalls;
+	for (const view of [home?.args.view, receipt?.args.view]) {
+		assert.match(
+			JSON.stringify(view),
+			/Ordered on Feedr.*Waiting for the final amount/,
+		);
+		assert.doesNotMatch(
+			JSON.stringify(view),
+			/Place order|Review order|£13 total/,
+		);
+	}
+	assert.match(
+		JSON.stringify(receipt?.args.view),
+		/Chicken bowl.*Rice.*Contact Feedr/,
+	);
+});
+
+test("a Slack submission from another member cannot order the reviewed lunch or see its contents", async (testContext) => {
+	const server = await openCheckout(testContext);
+	await server.postSignedRequest({
+		...server.submission,
+		user: { id: "U2", name: "Sam" },
+	});
+	await server.stopServer();
+	assert.equal(server.feedrRequests.length, 0);
+	assert.doesNotMatch(
+		JSON.stringify(server.slackApiCalls),
+		/Chicken bowl|Alex Morgan/,
+	);
+});
+
+test("when Wednesday’s bowl rises to £14, Slack shows a new review and only that review can order the bowl", async (testContext) => {
+	const updatedMenu = structuredClone(exampleKitchen);
+	const bowl = updatedMenu.main.items[0];
+	assert(bowl);
+	bowl.liveVariation.priceCustomerFacing = 1400;
+	const updatedAccount = {
+		...alexFeedrUser,
+		upcomingCcMenus: [lunchOnDate("2026-12-23", updatedMenu)],
+	};
+	const server = await openCheckout(
+		testContext,
+		feedrAccountResponse(updatedAccount),
+		feedrAccountResponse(updatedAccount),
+	);
+	await server.postSignedRequest(server.submission);
+	await server.stopServer();
+	const dialog = server.slackApiCalls.at(-1)?.args.view;
+	assert(dialog?.type === "modal");
+	assert.notEqual(dialog.external_id, server.submission.view.external_id);
+	assert.match(
+		JSON.stringify(dialog),
+		/Wednesday now costs £14.*Review the new price/,
+	);
+	assert.equal(dialog.submit?.text, "Place order");
+	assert.equal(server.feedrRequests.length, 2);
+	for (const request of server.feedrRequests)
+		assert.doesNotMatch(await request.text(), /mutation /);
+});
+
+test("if employer credit drops to £12, Slack explains why the £13 bowl wasn’t ordered and offers Open Feedr", async (testContext) => {
+	const lessCredit = {
+		...alexFeedrUser,
+		upcomingCcMenus: [
+			{
+				...lunchToOrder,
+				lunch: { ...lunchToOrder.lunch, availableSubsidy: 12 },
+			},
+		],
+	};
+	const server = await openCheckout(
+		testContext,
+		feedrAccountResponse(lessCredit),
+		feedrAccountResponse(lessCredit),
+	);
+	await server.postSignedRequest(server.submission);
+	await server.stopServer();
+	const dialog = server.slackApiCalls.at(-1)?.args.view;
+	assert(dialog?.type === "modal");
+	assert.match(
+		JSON.stringify(dialog),
+		/Order not placed.*full £13.*£12 left.*Open Feedr/,
+	);
+	assert.equal(dialog.submit, undefined);
+	for (const request of server.feedrRequests)
+		assert.doesNotMatch(await request.text(), /mutation /);
+});
+
+test("after Slack closes and fuelr restarts, Home shows the order Feedr accepted without a second purchase", async (testContext) => {
+	const server = await openCheckout(
+		testContext,
+		feedrAccountResponse(accountBeforePurchase),
+		purchaseStarted(),
+		orderProgress("in progress"),
+		feedrAccountResponse(accountBeforePurchase),
+		orderProgress("success", "/order/confirmation/cc?transactionId=TEST123"),
+		receiptResponse(wednesdayReceipt),
+		feedrAccountResponse(accountAfterPurchase),
+	);
+	await server.postSignedRequest(server.submission);
+	await server.stopServer();
+	const firstHome = server.slackApiCalls.find(
+		(call) => call.method === "views.publish",
+	);
+	assert.match(
+		JSON.stringify(firstHome?.args.view),
+		/Checking Wednesday’s order on Feedr. Don’t order again/,
+	);
+	assert.doesNotMatch(
+		JSON.stringify(firstHome?.args.view),
+		/Review order|Place order/,
+	);
+	const dialog = server.slackApiCalls.find(
+		(call) => call.method === "views.update",
+	);
+	assert.match(
+		JSON.stringify(dialog?.args.view),
+		/Chicken bowl.*Waiting for Feedr.*CC Orders.*mailto:.*Contact Feedr.*Full menu/,
+	);
+	await using database = await openDatabase(server.databaseUrl);
+	await database
+		.updateTable("review_part")
+		.set({ next_feedr_purchase_status_check_at: sql<Date>`current_timestamp` })
+		.where("review_id", "=", server.submission.view.external_id)
+		.execute();
+	server.slackApiCalls.length = 0;
+	await server.restartServer();
+	await testContext.waitFor(() => assert.equal(server.slackApiCalls.length, 1));
+	const home = server.slackApiCalls[0];
+	assert(
+		home?.method === "views.publish" &&
+			"user_id" in home.args &&
+			home.args.user_id === "U1",
+	);
+	assert.match(
+		JSON.stringify(home.args.view),
+		/Ordered on Feedr.*Chicken bowl.*View order/,
+	);
+	const requests = await Promise.all(
+		server.feedrRequests.map((request) => request.text()),
+	);
+	assert.equal(requests.filter((body) => body.includes("mutation ")).length, 1);
+});
+
 test("closing the Slack dialog while the review loads discards the review and keeps the draft", async (testContext) => {
 	testContext.mock.timers.enable({ apis: ["Date"], now: planLoadedAt });
 	const server = await startTestServer(testContext, {
 		feedrResponses: [
-			...feedrSignInResponses(accountWithMains),
-			feedrAccountResponse(accountWithMains),
+			...feedrSignInResponses(accountBeforePurchase),
+			feedrAccountResponse(accountBeforePurchase),
 		],
 		viewUpdateError: new webApi.WebAPIPlatformError({
 			ok: false,
@@ -2019,9 +2382,9 @@ for (const screen of ["menu", "item"] as const) {
 		testContext.mock.timers.enable({ apis: ["Date"], now: planLoadedAt });
 		const server = await startTestServer(testContext, {
 			feedrResponses: [
-				...feedrSignInResponses(accountWithMains),
-				feedrAccountResponse(accountWithMains),
-				feedrAccountResponse(accountWithMains),
+				...feedrSignInResponses(accountBeforePurchase),
+				feedrAccountResponse(accountBeforePurchase),
+				feedrAccountResponse(accountBeforePurchase),
 				feedrMenuResponse(menuDelivery),
 			],
 		});
@@ -2061,7 +2424,7 @@ test("sign-in saves the £13 bowl with Rice, and a menu reorder after a restart 
 	const server = await startTestServer(testContext, {
 		feedrResponses: [
 			cognitoTokenResponse(),
-			feedrAccountResponse(accountWithMains),
+			feedrAccountResponse(accountBeforePurchase),
 			feedrAccountResponse({
 				...alexFeedrUser,
 				upcomingCcMenus: [
@@ -2069,7 +2432,7 @@ test("sign-in saves the £13 bowl with Rice, and a menu reorder after a restart 
 						...wednesdayMenu,
 						lunch: {
 							...wednesdayMenu.lunch,
-							timeslots: [lunchDelivery(parkDeli, kitchen)],
+							timeslots: [lunchDelivery(kitchen)],
 						},
 					},
 				],
@@ -2124,11 +2487,8 @@ test("sign-in saves the £13 bowl with Rice, and a menu reorder after a restart 
 		JSON.stringify(dialog),
 		/Review order.*12:30–13:00.*Example Kitchen.*1 × Chicken bowl.*with Rice.*£13.*£5 of £18 credit left/,
 	);
-	assert.doesNotMatch(
-		JSON.stringify(dialog),
-		/Greens|protein|kcal|Place order/,
-	);
-	assert.equal(dialog.submit, undefined);
+	assert.doesNotMatch(JSON.stringify(dialog), /Greens|protein|kcal/);
+	assert.equal(dialog.submit?.text, "Place order");
 	assert(
 		dialog.notify_on_close &&
 			dialog.callback_id &&

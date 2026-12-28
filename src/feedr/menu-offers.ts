@@ -12,7 +12,7 @@ export const menuOfferFields = `
 	liveMenuItem {
 		_id name isActive allergens dietaries
 		options {
-			_id name minQty maxQty
+			_id name minQty maxQty optionType qtyPerPerson
 			items { _id price item { _id name isActive allergens dietaries } }
 		}
 	}
@@ -46,6 +46,8 @@ const optionGroup = z
 		name: requiredText,
 		minQty: quantity,
 		maxQty: quantity.nullable(),
+		optionType: z.string().nullish(),
+		qtyPerPerson: quantity.nullish(),
 		items: z.array(optionChoice).refine(uniqueIds),
 	})
 	.refine(({ minQty, maxQty }) => maxQty === null || minQty <= maxQty);
@@ -122,6 +124,8 @@ export function readMenuItem({
 		options: options?.map((group) => ({
 			id: group._id,
 			name: group.name,
+			requiresCustomQuantity:
+				group.optionType !== "ticks" || group.qtyPerPerson !== null,
 			minimum: group.minQty,
 			maximum: group.maxQty ?? undefined,
 			choices: group.items.map(({ _id, price, item }) => ({

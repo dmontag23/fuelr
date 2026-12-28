@@ -1,70 +1,199 @@
-import type { Kysely } from "kysely";
+import { type Kysely, sql } from "kysely";
+import type {
+	AccountAccess,
+	SlackMember,
+} from "#src/accounts/account-access.ts";
 import type { Database } from "#src/database/postgres.ts";
-import type { FeedrCheckout } from "#src/feedr/checkout.ts";
+import type { placeOrder } from "#src/feedr/checkout.ts";
 import type { CheckedReceipt } from "#src/feedr/order-receipt.ts";
 import type { CheckedPurchase } from "./reviewed-lunch.ts";
 
-export type PurchaseStatus = "refused" | CheckedReceipt["status"];
+export type PurchaseStatus =
+	"checking" | "not-sent" | "refused" | CheckedReceipt["status"];
+
 export interface FeedrPurchaseEvidence {
-	progressId: string;
+	progressId?: string;
 	transactionId?: string;
 	receipt?: CheckedReceipt["receipt"];
 }
 
-export async function submitPurchase(
+type PurchaseReader = Pick<
+	AccountAccess,
+	"findOrderTransaction" | "readOrderReceipt"
+>;
+
+interface PurchaseAttempt {
+	reviewId: string;
+	member: SlackMember;
+	linkId: string;
+}
+
+async function recordPurchaseResult(
 	database: Kysely<Database>,
 	reviewId: string,
-	checkout: FeedrCheckout,
-	purchase: CheckedPurchase,
-): Promise<PurchaseStatus> {
-	// A reply can still settle the original attempt after a disconnect.
-	// Only start the next request if the original link is still active.
-	async function recordPurchaseProgress(
-		evidence: FeedrPurchaseEvidence,
-		status: PurchaseStatus = "pending",
-	) {
-		const review = await database
-			.updateTable("review_part")
-			.set({
-				feedr_purchase_status: status,
-				feedr_purchase_evidence: JSON.stringify(evidence),
-			})
-			.where("review_id", "=", reviewId)
-			.where("feedr_purchase_status", "=", "pending")
-			.returning(({ exists, selectFrom }) =>
-				exists(
-					selectFrom("account")
-						.select("id")
-						.whereRef("account.id", "=", "review_part.account_id")
-						.whereRef("account.slack_link_id", "=", "review_part.slack_link_id")
-						.where("encrypted_feedr_session", "is not", null),
-				).as("stillConnected"),
-			)
-			.executeTakeFirstOrThrow();
-		return review.stillConnected;
-	}
+	previous: FeedrPurchaseEvidence | null,
+	evidence: FeedrPurchaseEvidence,
+	status: CheckedReceipt["status"],
+) {
+	// A late reply must not overwrite newer information from another server.
+	const saved = await database
+		.updateTable("review_part")
+		.set({
+			feedr_purchase_status: status,
+			feedr_purchase_evidence: JSON.stringify(evidence),
+			...(status === "pending" || status === "awaiting-price"
+				? {}
+				: { next_feedr_purchase_status_check_at: null }),
+		})
+		.where("review_id", "=", reviewId)
+		.where(
+			"feedr_purchase_status",
+			"in",
+			status === "pending" ? ["pending"] : ["pending", "awaiting-price"],
+		)
+		.where(
+			sql<boolean>`(feedr_purchase_status,feedr_purchase_evidence) is distinct from (${status}::text,${JSON.stringify(evidence)}::jsonb)`,
+		)
+		.where(
+			sql<boolean>`feedr_purchase_evidence is not distinct from ${previous && JSON.stringify(previous)}::jsonb`,
+		)
+		.executeTakeFirst();
+	return saved.numUpdatedRows === 1n;
+}
 
-	const attempt = await checkout.placeOrder(purchase).catch(() => undefined);
-	if (!attempt || !(await recordPurchaseProgress(attempt))) return "pending";
-
-	const progress = await checkout
-		.checkOrderProgress(attempt.progressId)
-		.catch(() => undefined);
-	if (!progress) return "pending";
-	if (progress === "refused") {
-		await recordPurchaseProgress(attempt, "refused");
-		return "refused";
-	}
-
-	const references = { ...attempt, ...progress };
-	if (!(await recordPurchaseProgress(references))) return "pending";
-	const result = await checkout
-		.checkOrderReceipt(progress.transactionId, purchase)
-		.catch(() => undefined);
-	if (!result) return "pending";
-	await recordPurchaseProgress(
-		{ ...references, receipt: result.receipt },
-		result.status,
+function lostAcceptedItems(
+	previous: FeedrPurchaseEvidence | null,
+	receipt: CheckedReceipt["receipt"],
+) {
+	return previous?.receipt?.acceptedItems.some(
+		(saved) =>
+			!receipt.acceptedItems.some(
+				(item) =>
+					item.feedrOrderItemId === saved.feedrOrderItemId &&
+					item.reviewItemIndex === saved.reviewItemIndex &&
+					item.quantity >= saved.quantity,
+			),
 	);
-	return result.status;
+}
+
+// This path runs both immediately after submission and after a restart.
+// It has access only to Feedr reads, even when no progress ID came back.
+export async function checkSubmittedPurchase(
+	database: Kysely<Database>,
+	accounts: PurchaseReader,
+	{ reviewId, member, linkId }: PurchaseAttempt,
+	purchase: Pick<CheckedPurchase, "review" | "officeId">,
+	previous: FeedrPurchaseEvidence | null,
+) {
+	let evidence = previous;
+	let transactionId = evidence?.transactionId;
+	if (!transactionId) {
+		const lookup = await accounts.findOrderTransaction(
+			member,
+			linkId,
+			purchase,
+			evidence?.progressId,
+		);
+		if (lookup.status !== "ready" || lookup.data.source === "unknown") return;
+		transactionId = lookup.data.transactionId;
+		if (lookup.data.source === "progress") {
+			const references = { ...evidence, transactionId };
+			if (
+				!(await recordPurchaseResult(
+					database,
+					reviewId,
+					evidence,
+					references,
+					"pending",
+				))
+			)
+				return;
+			evidence = references;
+		}
+	}
+
+	const result = await accounts.readOrderReceipt(
+		member,
+		linkId,
+		purchase,
+		transactionId,
+	);
+	if (result.status !== "ready") return;
+	const { status, receipt } = result.data;
+	// The user may have bought something else on Feedr. A history entry alone
+	// can't identify our purchase. Match the whole lunch before using that receipt.
+	if (
+		status === "pending" &&
+		(!evidence?.transactionId || lostAcceptedItems(evidence, receipt))
+	)
+		return;
+	if (
+		await recordPurchaseResult(
+			database,
+			reviewId,
+			evidence,
+			{ ...evidence, transactionId, receipt },
+			status,
+		)
+	)
+		return status;
+}
+
+export async function submitPurchase(
+	database: Kysely<Database>,
+	accounts: PurchaseReader,
+	attempt: PurchaseAttempt,
+	purchase: CheckedPurchase,
+	sendOrder: (purchase: CheckedPurchase) => ReturnType<typeof placeOrder>,
+): Promise<CheckedReceipt["status"] | "refused"> {
+	const { reviewId } = attempt;
+	const response = await sendOrder(purchase).catch(() => undefined);
+	if (response === "refused") {
+		// Only a refusal allows a fresh attempt. Close the other devices’ old
+		// reviews before that date becomes available for ordering again.
+		return database.transaction().execute(async (transaction) => {
+			const lunch = await transaction
+				.updateTable("review_part")
+				.set({
+					feedr_purchase_status: "refused",
+					next_feedr_purchase_status_check_at: null,
+				})
+				.where("review_id", "=", reviewId)
+				.where("feedr_purchase_status", "=", "pending")
+				.where("feedr_purchase_evidence", "is", null)
+				.returning(["account_id", "feedr_office_id", "delivery_date"])
+				.executeTakeFirst();
+			if (!lunch) return "pending" as const;
+			await transaction
+				.deleteFrom("review_part")
+				.where((where) => where.and(lunch))
+				.where("confirmed_at", "is", null)
+				.execute();
+			return "refused" as const;
+		});
+	}
+	let status: CheckedReceipt["status"] | undefined;
+	if (
+		response &&
+		(await recordPurchaseResult(database, reviewId, null, response, "pending"))
+	) {
+		status = await checkSubmittedPurchase(
+			database,
+			accounts,
+			attempt,
+			purchase,
+			response,
+		);
+	}
+	// The initial request has finished. There is no need to wait for the full
+	// interruption timeout before checking an incomplete result.
+	await database
+		.updateTable("review_part")
+		.set({
+			next_feedr_purchase_status_check_at: sql<Date>`current_timestamp + interval '2 seconds'`,
+		})
+		.where("review_id", "=", reviewId)
+		.where("next_feedr_purchase_status_check_at", "is not", null)
+		.execute();
+	return status ?? "pending";
 }

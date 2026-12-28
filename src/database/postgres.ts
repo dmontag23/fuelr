@@ -54,6 +54,7 @@ export interface Database {
 		review_snapshot: JSONColumnType<ReviewedLunch, string, never>;
 		confirmed_at: Date | null;
 		feedr_purchase_status: PurchaseStatus | null;
+		next_feedr_purchase_status_check_at: Date | null;
 		feedr_purchase_evidence: JSONColumnType<
 			FeedrPurchaseEvidence | null,
 			string | null,

@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { VerifiedFeedrUser } from "#src/accounts/account-access.ts";
+import type { LunchAvailability } from "./availability.ts";
 import type { MenuChoice, MenuItem } from "./menu.ts";
 import { type LunchItem, priceLunch, savedDraftSchema } from "./plan.ts";
 import {
@@ -15,6 +16,35 @@ export const reviewedLunchSchema = z.object({
 });
 
 export type ReviewedLunch = z.output<typeof reviewedLunchSchema>;
+
+// The verified checkout sends a UTC midnight menu date, one delivery, and
+// one vendor. Feedr's quantity controls can require a different order input.
+export function checkoutProblem(
+	user: VerifiedFeedrUser,
+	day: Extract<LunchAvailability, { status: "scheduled" }>,
+	items: readonly LunchItem[],
+) {
+	if (user.checkoutProblem) return user.checkoutProblem;
+	const delivery = day.deliveries[0];
+	if (!delivery || day.deliveries.length !== 1 || delivery.vendors.length !== 1)
+		return "multiple-menus";
+	if (
+		!day.feedrMenuDate.equals(`${day.date}T00:00:00Z`) ||
+		day.feedrMenuDate.toZonedDateTimeISO(user.timeZone).offsetNanoseconds !== 0
+	)
+		return "delivery-time";
+	const mains = delivery.vendors[0]?.mains;
+	if (
+		items.some((item) =>
+			mains
+				?.find((offer) => offer.id === item.feedrOfferId)
+				?.options?.some((group) => group.requiresCustomQuantity),
+		)
+	)
+		return "option-quantities";
+}
+
+export type CheckoutProblem = NonNullable<ReturnType<typeof checkoutProblem>>;
 
 function checkSelectedFood(
 	selected: Pick<LunchItem, "feedrItemId" | "name" | "unitPricePence">,
@@ -143,6 +173,8 @@ export function checkReviewedLunch(
 	if (priceLunch(draft.items).totalPence > day.creditPence)
 		return "insufficient-credit";
 	if (day.creditPence !== draft.creditPence) return "review-changed";
+	const problem = checkoutProblem(user, day, draft.items);
+	if (problem) return problem;
 	return {
 		review,
 		officeId,

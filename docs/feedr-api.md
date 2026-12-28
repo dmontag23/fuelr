@@ -209,12 +209,12 @@ Read on 14 December 2026 from the JavaScript that two of Feedr's pages load with
 - **The confirmation page.** The page shows `subtotal` as "Subtotal", `personalCreditsUsed` as "Personal credits used", `subsidyCreditsUsed` as "Free credits used", and `personalCreditsUsed` again as "Total Paid". The page reads `total` and does not show `total`.
 - **An older way to order.** The web app sends `initiateCCOrder` only for an account that has the feature flag `USE_SYNCHRONOUS_CC_ORDER_PLACEMENT`. The recordings show `initiateCCOrder`, so the recorded account has the flag. For an account without the flag, the web app sends an older request. The web app then opens `/payments?authToken=<token>` when the user has an amount to pay, and `/order/confirmation/cc?transactionId=<id>` when the user has none. The error codes of the older request in the code are `OUT_OF_STOCK`, `400.19`, `400.25`, and a code that contains `PASSED_CUT_OFF`.
 
-What the points mean for an order from fuelr:
+### How fuelr checks checkout
 
-- fuelr orders a lunch only when the lunch costs no more than `availableSubsidy`. An order from fuelr is therefore above the credit only when the credit goes down between the moment fuelr reads the menu and the moment Feedr places the order.
-- For an account with `topUpEnabled` and enough money in the wallet, such an order from fuelr has the same fields as the order that the web app sends. Feedr then presumably takes the rest from the wallet and reports the rest as `personalCreditsUsed`.
-- For any other account, the web app never sends such an order, because the web app turns the Checkout button off or adds `minimumPaymentValue`. What Feedr returns for such an order from fuelr is not known. Feedr potentially returns the status `error`.
-- fuelr reads neither `topUpEnabled` nor `wallet { balance }`. This document does not record the `topUpEnabled` or the wallet balance of the recorded account.
+- The last plan read before ordering includes `me.wallet.balance`, `me.subsidySettings.unlimitedSubsidy`, and the delivery day’s `availableSubsidy`. fuelr requires an empty wallet, a capped employer allowance, and enough remaining credit for the exact lunch. It sends neither payment nor top-up fields. The live checks covered an account with top-ups enabled.
+- A change in price or available credit between that read and checkout is still possible. The receipt determines the actual cost. fuelr checks `subtotal`, `subsidyCreditsUsed`, `personalCreditsUsed`, and `total` separately.
+- A read-only request can combine `ccOrderProgress` with `me.ccOrders` for the reviewed menu date. The history query uses a window from one millisecond before the menu timestamp to one millisecond after it. With no progress ID, the request skips `ccOrderProgress`. A live winter receipt matched the order ID, date, office, delivery time, food, and prices.
+- A missing response, an empty history, or a progress error leaves the result uncertain. fuelr checks again without resending the order. If the only evidence is an order in history, fuelr requires a single candidate for that lunch and verifies the whole receipt before treating it as the reviewed order.
 
 ### Reading and cancelling orders
 

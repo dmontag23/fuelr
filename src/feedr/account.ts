@@ -24,6 +24,11 @@ const requiredText = z.string().trim().min(1);
 const feedrUser = feedrProfileData.extend({
 	fullName: requiredText,
 	account: z.object({ id: requiredText, name: requiredText }),
+	wallet: z.object({ balance: z.number() }).nullish().catch(undefined),
+	subsidySettings: z
+		.object({ unlimitedSubsidy: z.boolean() })
+		.nullish()
+		.catch(undefined),
 	accountLocation: z.object({
 		id: requiredText,
 		label: requiredText,
@@ -53,6 +58,8 @@ async function fetchLunchPlanPage(
 		query: `query FuelrLunchPlan($main: CCMenuItemFilters!, $otherItems: CCMenuItemFilters!, $orders: CCUserOrderQueryInput!, $includeCalendar: Boolean!) {
 			me {
 				id fullName account { id name } accountLocation { id label timezone }
+				wallet { balance }
+				subsidySettings { unlimitedSubsidy }
 				${profileSelection}
 				ccOrders(input: $orders) {
 					pageInfo { offset count hasMore }
@@ -104,6 +111,13 @@ async function fetchLunchPlanPage(
 	// A failed lunch check must not prevent sign-in or imply a cancellation.
 	for (const { path } of errors ?? []) {
 		if (discardFailedProfileField(user, path)) continue;
+		if (
+			path?.[0] === "me" &&
+			(path[1] === "wallet" || path[1] === "subsidySettings")
+		) {
+			user[path[1]] = undefined;
+			continue;
+		}
 		if (path?.[0] === "me" && path[1] === "ccOrders") {
 			const order =
 				path[2] === "orders" && typeof path[3] === "number"
@@ -243,6 +257,13 @@ async function readFeedrAccount(session: FeedrSession) {
 		office: user.accountLocation.label,
 		timeZone,
 		profile: feedrProfile(user),
+		checkoutProblem:
+			(user.wallet?.balance ?? 0) > 0
+				? "personal-credit"
+				: user.wallet?.balance !== 0 ||
+						user.subsidySettings?.unlimitedSubsidy !== false
+					? "credit-settings"
+					: undefined,
 		hasLunchReadErrors: user.hasLunchReadErrors,
 		lunchCalendar:
 			calendar &&

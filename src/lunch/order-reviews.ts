@@ -5,7 +5,13 @@ import type {
 	SlackMember,
 } from "#src/accounts/account-access.ts";
 import type { Database } from "#src/database/postgres.ts";
-import { type DraftLunch, draftSnapshot, type LunchPlan } from "./plan.ts";
+import {
+	type DraftLunch,
+	draftSnapshot,
+	type LunchPlan,
+	type PurchaseDay,
+	priceLunch,
+} from "./plan.ts";
 import {
 	checkReviewedLunch,
 	type ReviewedLunch,
@@ -47,15 +53,85 @@ function findOrderReview(
 			"review_snapshot",
 			"review_id",
 			"feedr_purchase_status",
+			"feedr_purchase_evidence",
 			sql<string>`to_char(delivery_date, 'YYYY-MM-DD')`.as("date"),
 		])
 		.executeTakeFirst();
 }
 
+type StoredReview = NonNullable<Awaited<ReturnType<typeof findOrderReview>>>;
+
+function lunchKey(review: StoredReview) {
+	return {
+		account_id: review.account_id,
+		feedr_office_id: review.feedr_office_id,
+		delivery_date: sql<Date>`${review.date}::date`,
+	};
+}
+
+async function beginConfirmation(
+	transaction: Transaction<Database>,
+	owner: ReviewOwner,
+	reviewId: string,
+) {
+	// Two devices can submit different reviews for the same lunch at once.
+	// Decide which one may proceed before making any requests to Feedr.
+	const account = await linkedAccount(transaction, owner)
+		.select("id")
+		.forUpdate()
+		.executeTakeFirst();
+	if (!account) return;
+	const review = await findOrderReview(transaction, owner, reviewId);
+	if (!review) return;
+	if (review.feedr_purchase_status) {
+		return {
+			review,
+			status:
+				review.feedr_purchase_status === "checking"
+					? "pending"
+					: review.feedr_purchase_status,
+		} as const;
+	}
+	const previousPurchase = await transaction
+		.selectFrom("review_part")
+		.select("feedr_purchase_status")
+		.where((where) => where.and(lunchKey(review)))
+		.where("feedr_purchase_status", "not in", ["refused", "not-sent"])
+		.executeTakeFirst();
+	if (previousPurchase) {
+		await transaction
+			.deleteFrom("review_part")
+			.where("review_id", "=", reviewId)
+			.execute();
+		return {
+			review,
+			status:
+				previousPurchase.feedr_purchase_status === "checking" ||
+				previousPurchase.feedr_purchase_status === "pending"
+					? "pending"
+					: "already-ordered",
+		} as const;
+	}
+
+	// If the service stops during these checks, no purchase was sent.
+	const confirmation = await transaction
+		.updateTable("review_part")
+		.set({
+			confirmed_at: sql<Date>`current_timestamp`,
+			feedr_purchase_status: "checking",
+			next_feedr_purchase_status_check_at: sql<Date>`current_timestamp + interval '1 minute'`,
+		})
+		.where("review_id", "=", reviewId)
+		.where("confirmed_at", "is", null)
+		.executeTakeFirst();
+	if (confirmation.numUpdatedRows === 1n)
+		return { review, status: "checking" } as const;
+}
+
 async function claimPurchase(
 	transaction: Transaction<Database>,
 	owner: ReviewOwner,
-	review: NonNullable<Awaited<ReturnType<typeof findOrderReview>>>,
+	review: StoredReview,
 	feedr: Awaited<ReturnType<AccountAccess["checkFeedrBeforeOrdering"]>>,
 ) {
 	const account = await linkedAccount(transaction, owner)
@@ -67,24 +143,7 @@ async function claimPurchase(
 		.forUpdate()
 		.executeTakeFirst();
 	if (!account) return "closed";
-	const lunch = {
-		account_id: review.account_id,
-		feedr_office_id: review.feedr_office_id,
-		delivery_date: sql<Date>`${review.date}::date`,
-	};
-	const purchase = await transaction
-		.selectFrom("review_part")
-		.select(["review_id", "feedr_purchase_status"])
-		.where((where) => where.and(lunch))
-		.where("feedr_purchase_status", "!=", "refused")
-		.executeTakeFirst();
-	if (purchase?.feedr_purchase_status) {
-		if (purchase.review_id === review.review_id)
-			return purchase.feedr_purchase_status;
-		return purchase.feedr_purchase_status === "pending"
-			? "pending"
-			: "already-ordered";
-	}
+	const lunch = lunchKey(review);
 	if (account.sessionExpired) return "session-expired";
 	if (feedr.status !== "ready") return feedr.status;
 	if (feedr.data === "payment-required") return feedr.data;
@@ -116,26 +175,22 @@ async function claimPurchase(
 	const confirmed = await transaction
 		.updateTable("review_part")
 		.set({
-			confirmed_at: sql<Date>`current_timestamp`,
 			feedr_purchase_status: "pending",
+			next_feedr_purchase_status_check_at: sql<Date>`current_timestamp + interval '1 minute'`,
 		})
 		.where("review_id", "=", review.review_id)
-		.where("confirmed_at", "is", null)
+		.where("feedr_purchase_status", "=", "checking")
 		.executeTakeFirst();
 	if (confirmed.numUpdatedRows !== 1n) return "closed";
-	// If Feedr refuses this order, an older review on another device
-	// must not submit the same purchase again.
-	await transaction
-		.deleteFrom("review_part")
-		.where((where) => where.and(lunch))
-		.where("confirmed_at", "is", null)
-		.execute();
-	return { checkout: feedr.data.checkout, purchase: checkedPurchase };
+	return { placeOrder: feedr.data.placeOrder, purchase: checkedPurchase };
 }
 
 export function createOrderReviews(
 	database: Kysely<Database>,
-	accounts: Pick<AccountAccess, "checkFeedrBeforeOrdering">,
+	accounts: Pick<
+		AccountAccess,
+		"checkFeedrBeforeOrdering" | "readOrderReceipt" | "findOrderTransaction"
+	>,
 ) {
 	async function openOrderReview(
 		owner: ReviewOwner,
@@ -175,16 +230,27 @@ export function createOrderReviews(
 			.where("review_id", "=", reviewId)
 			.where("account_id", "in", linkedAccount(database, owner).select("id"))
 			.where("slack_link_id", "=", owner.linkId)
-			.where("confirmed_at", "is", null)
+			.where((where) =>
+				where.or([
+					where("confirmed_at", "is", null),
+					where("feedr_purchase_status", "=", "checking"),
+				]),
+			)
 			.execute();
 	}
 
 	async function confirmOrderReview(owner: ReviewOwner, reviewId: string) {
+		const confirmation = await database
+			.transaction()
+			.execute((transaction) =>
+				beginConfirmation(transaction, owner, reviewId),
+			);
+		if (!confirmation) return { status: "closed" } as const;
+		const { date } = confirmation.review;
+		if (confirmation.status !== "checking")
+			return { status: confirmation.status, date } as const;
+		let review = confirmation.review;
 		while (true) {
-			const review = await findOrderReview(database, owner, reviewId);
-			if (!review) return "closed";
-			if (review.feedr_purchase_status) return review.feedr_purchase_status;
-
 			// A slow Feedr request must leave the user free to edit or disconnect.
 			const feedr = await accounts.checkFeedrBeforeOrdering(
 				owner.member,
@@ -200,26 +266,77 @@ export function createOrderReviews(
 						feedr,
 					);
 					if (typeof decision === "string" && decision !== "recheck") {
-						// Repeating a failed confirmation must never place an order
-						// later, even if the original price or credit comes back.
+						// A failed check consumes the confirmation, even if credit or stock returns later.
 						await transaction
 							.deleteFrom("review_part")
 							.where("review_id", "=", reviewId)
-							.where("confirmed_at", "is", null)
+							.where("feedr_purchase_status", "=", "checking")
 							.execute();
 					}
 					return decision;
 				});
-			if (outcome === "recheck") continue;
-			if (typeof outcome === "string") return outcome;
-			return submitPurchase(
+			if (outcome === "recheck") {
+				const updatedReview = await findOrderReview(database, owner, reviewId);
+				if (updatedReview?.feedr_purchase_status !== "checking")
+					return { status: "closed" } as const;
+				review = updatedReview;
+				continue;
+			}
+			if (typeof outcome === "string") {
+				if (
+					outcome === "insufficient-credit" &&
+					feedr.status === "ready" &&
+					feedr.data !== "payment-required"
+				) {
+					const day = feedr.data.user.lunchCalendar?.find(
+						(day) => day.date.toString() === date,
+					);
+					return {
+						status: outcome,
+						date,
+						totalPence: priceLunch(review.review_snapshot.draft.items)
+							.totalPence,
+						creditPence:
+							day?.status === "scheduled" ? day.creditPence : undefined,
+					} as const;
+				}
+				return { status: outcome, date } as const;
+			}
+			const status = await submitPurchase(
 				database,
-				reviewId,
-				outcome.checkout,
+				accounts,
+				{ ...owner, reviewId },
 				outcome.purchase,
+				outcome.placeOrder,
 			);
+			return { status, date } as const;
 		}
 	}
 
-	return { openOrderReview, closeOrderReview, confirmOrderReview };
+	// Feedr can return a receipt and then fail to load the calendar. In that case
+	// show the result of this confirmation without offering any new actions.
+	async function getPurchaseResult(
+		owner: ReviewOwner,
+		reviewId: string,
+	): Promise<PurchaseDay | undefined> {
+		const review = await findOrderReview(database, owner, reviewId);
+		const status = review?.feedr_purchase_status;
+		if (!review || !status || status === "not-sent" || status === "refused")
+			return;
+		return {
+			status: "purchase",
+			date: Temporal.PlainDate.from(review.date),
+			purchaseStatus: status,
+			review: review.review_snapshot,
+			evidence: review.feedr_purchase_evidence,
+			foodWarnings: [],
+		};
+	}
+
+	return {
+		openOrderReview,
+		closeOrderReview,
+		confirmOrderReview,
+		getPurchaseResult,
+	};
 }

@@ -12,15 +12,15 @@ import {
 } from "#src/accounts/feedr-session-encryption.ts";
 import { type Database, openDatabase } from "#src/database/postgres.ts";
 import { type FeedrAccountData, signInToFeedr } from "#src/feedr/account.ts";
-import { readFeedrSession } from "#src/feedr/authentication.ts";
-import { createFeedrCheckout } from "#src/feedr/checkout.ts";
 import type { FeedrLunchCalendar } from "#src/feedr/lunch-calendar.ts";
+import { checkDuePurchases } from "#src/lunch/check-purchases.ts";
 import { createLunchPlanLoader } from "#src/lunch/load-plan.ts";
 import {
 	createOrderReviews,
 	type OrderReviews,
 } from "#src/lunch/order-reviews.ts";
 import { type DraftLunch, draftSnapshot } from "#src/lunch/plan.ts";
+import { lunchDetailsView } from "#src/slack/lunch-availability.ts";
 import {
 	alexFeedrUser,
 	cognitoTokenResponse,
@@ -34,6 +34,7 @@ import {
 	mondayReceipt,
 	orderProgress,
 	purchaseStarted,
+	receiptResponse,
 	receiptResponses,
 	riceOnReceipt,
 	tuesdayReceipt,
@@ -61,7 +62,28 @@ async function startOrderService(database: Kysely<Database>) {
 		await importFeedrSessionKey(sessionKey),
 		createLunchPlanLoader(database, deriveProfileCheckKey(sessionKey)),
 	);
-	return { accounts, ...createOrderReviews(database, accounts) };
+	const reviews = createOrderReviews(database, accounts);
+	return {
+		accounts,
+		...reviews,
+		async confirmOrderReview(
+			...args: Parameters<OrderReviews["confirmOrderReview"]>
+		) {
+			return (await reviews.confirmOrderReview(...args)).status;
+		},
+	};
+}
+
+async function makePurchaseCheckDue(
+	database: Kysely<Database>,
+	reviewId: string,
+) {
+	await database
+		.updateTable("review_part")
+		.set({ next_feedr_purchase_status_check_at: sql<Date>`current_timestamp` })
+		.where("review_id", "=", reviewId)
+		.where("next_feedr_purchase_status_check_at", "is not", null)
+		.execute();
 }
 
 async function openMondayReview(
@@ -140,9 +162,19 @@ test("fuelr sends only the reviewed £13 bowl with Rice and records the receipt 
 		...receiptResponses(),
 	);
 	const { owner, reviewId, requests } = service;
+	const phoneReviewId = await service.openOrderReview(
+		owner,
+		service.account,
+		service.bowl,
+	);
+	assert(phoneReviewId);
 	assert.equal(await service.confirmOrderReview(owner, reviewId), "ordered");
 	const restarted = await startOrderService(database);
 	assert.equal(await restarted.confirmOrderReview(owner, reviewId), "ordered");
+	assert.equal(
+		await restarted.confirmOrderReview(owner, phoneReviewId),
+		"already-ordered",
+	);
 	assert.equal(requests.length, 4);
 	const [, purchase, progress, receipt] = requests;
 	assert(purchase && progress && receipt);
@@ -216,25 +248,25 @@ test("when Feedr is still processing lunch, the saved progress ID lets fuelr fin
 		purchaseStarted(),
 		orderProgress("in progress", ""),
 		orderProgress("success", "/order/confirmation/cc?transactionId=TEST123"),
-		Response.json({ data: { ccOrderByTransaction: mondayReceipt } }),
+		receiptResponse(mondayReceipt),
 	);
-	const { owner, reviewId, requests, login } = service;
+	const { owner, reviewId, requests } = service;
 	assert.equal(await service.confirmOrderReview(owner, reviewId), "pending");
-	const savedReview = await database
-		.selectFrom("review_part")
-		.select(["feedr_office_id", "review_snapshot", "feedr_purchase_evidence"])
-		.where("review_id", "=", reviewId)
-		.executeTakeFirstOrThrow();
-	assert(savedReview.feedr_purchase_evidence);
-	const { progressId } = savedReview.feedr_purchase_evidence;
-	const checkout = createFeedrCheckout(readFeedrSession(login.feedrSession));
-	const progress = await checkout.checkOrderProgress(progressId);
-	assert(progress && progress !== "refused");
-	const result = await checkout.checkOrderReceipt(progress.transactionId, {
-		officeId: savedReview.feedr_office_id,
-		review: savedReview.review_snapshot,
-	});
-	assert.equal(result?.status, "ordered");
+	const { progressId } = await readPurchaseEvidence(database, reviewId);
+	assert.equal(progressId, "test-progress");
+	await makePurchaseCheckDue(database, reviewId);
+	const restarted = await startOrderService(database);
+	const refreshedHomes: SlackMember[] = [];
+	await checkDuePurchases(
+		database,
+		restarted.accounts,
+		member.workspaceId,
+		async (user) => {
+			refreshedHomes.push(user);
+		},
+	);
+	assert.deepEqual(refreshedHomes, [member]);
+	assert.equal(await restarted.confirmOrderReview(owner, reviewId), "ordered");
 	const operations = await Promise.all(
 		requests.map((request) => request.json()),
 	);
@@ -242,13 +274,283 @@ test("when Feedr is still processing lunch, the saved progress ID lets fuelr fin
 	assert.partialDeepStrictEqual(operations, [
 		{ operationName: "FuelrLunchPlan" },
 		{ operationName: "FuelrPlaceOrder" },
-		{ operationName: "FuelrOrderProgress", variables: { progressId } },
-		{ operationName: "FuelrOrderProgress", variables: { progressId } },
+		{ operationName: "FuelrFindOrder", variables: { progressId } },
+		{ operationName: "FuelrFindOrder", variables: { progressId } },
 		{
 			operationName: "FuelrOrderReceipt",
 			variables: { transactionId: mondayReceipt.reference },
 		},
 	]);
+});
+
+async function checkAfterRestart(database: Kysely<Database>) {
+	const { accounts } = await startOrderService(database);
+	const refreshedHomes: { member: SlackMember; linkId: string }[] = [];
+	await checkDuePurchases(
+		database,
+		accounts,
+		member.workspaceId,
+		async (member, linkId) => {
+			refreshedHomes.push({ member, linkId });
+		},
+	);
+	return refreshedHomes;
+}
+
+function mondayOrderHistory(...references: string[]) {
+	return Response.json({
+		data: {
+			me: {
+				id: alexFeedrUser.id,
+				account: { id: alexFeedrUser.account.id },
+				ccOrders: {
+					pageInfo: { count: references.length, hasMore: false, offset: 0 },
+					orders: references.map((id) => ({
+						id,
+						date: monday.date,
+						meal: "lunch",
+						items: [
+							{ accountLocation: { id: alexFeedrUser.accountLocation.id } },
+						],
+					})),
+				},
+			},
+		},
+	});
+}
+
+test("if fuelr stops before sending Monday’s order, the user can review it again and a late check can’t buy it", async (testContext) => {
+	await using database = await openDatabase(
+		await createTestDatabase(testContext),
+	);
+	const slowFinalCheck = Promise.withResolvers<Response>();
+	const service = await openMondayReview(
+		testContext,
+		database,
+		slowFinalCheck.promise,
+		feedrAccountResponse(accountWithLunches),
+		feedrAccountResponse(accountWithLunches),
+		...receiptResponses(),
+	);
+	const { owner, reviewId, requests } = service;
+	const firstConfirmation = service.confirmOrderReview(owner, reviewId);
+	await testContext.waitFor(() => assert.equal(requests.length, 1));
+	await makePurchaseCheckDue(database, reviewId);
+	assert.deepEqual(await checkAfterRestart(database), [owner]);
+	slowFinalCheck.resolve(feedrAccountResponse(accountWithLunches));
+	assert.equal(await firstConfirmation, "closed");
+	assert.equal(await service.confirmOrderReview(owner, reviewId), "not-sent");
+	assert.equal(requests.length, 1);
+	const plan = await service.accounts.getMemberPlan(member);
+	assert(plan.status === "ready");
+	const [mondayDraft] = plan.data.days;
+	assert(
+		mondayDraft?.status === "draft" &&
+			mondayDraft.previousAttempt === "not-sent",
+	);
+	const newReview = await service.openOrderReview(
+		owner,
+		plan.data.account,
+		mondayDraft,
+	);
+	assert(newReview);
+	assert.equal(await service.confirmOrderReview(owner, newReview), "ordered");
+});
+
+test("when the purchase reply is lost, fuelr checks history without resending and ignores an empty history, ambiguous matches, and a different lunch", async (testContext) => {
+	await using database = await openDatabase(
+		await createTestDatabase(testContext),
+	);
+	const service = await openMondayReview(
+		testContext,
+		database,
+		feedrAccountResponse(accountWithLunches),
+		new Response(null, { status: 503 }),
+		mondayOrderHistory(),
+		mondayOrderHistory("TEST123", "OTHER"),
+		mondayOrderHistory("OTHER"),
+		receiptResponse({
+			...mondayReceipt,
+			reference: "OTHER",
+			itemsByVendor: [
+				{
+					vendor: { id: "kitchen" },
+					items: [{ ...bowlOnReceipt, name: "Lentil salad" }],
+				},
+			],
+		}),
+		mondayOrderHistory(mondayReceipt.reference),
+		receiptResponse(mondayReceipt),
+	);
+	const { reviewId, owner, requests } = service;
+	const phoneReviewId = await service.openOrderReview(
+		owner,
+		service.account,
+		service.bowl,
+	);
+	assert(phoneReviewId);
+	assert.equal(await service.confirmOrderReview(owner, reviewId), "pending");
+	assert.equal(
+		await service.confirmOrderReview(owner, phoneReviewId),
+		"pending",
+	);
+	assert.deepEqual(await checkAfterRestart(database), []);
+	assert.equal(requests.length, 2);
+	for (let check = 0; check < 3; check++) {
+		await makePurchaseCheckDue(database, reviewId);
+		assert.deepEqual(await checkAfterRestart(database), []);
+		assert.equal(await service.confirmOrderReview(owner, reviewId), "pending");
+	}
+	await makePurchaseCheckDue(database, reviewId);
+	assert.deepEqual(await checkAfterRestart(database), [owner]);
+	assert.equal(await service.confirmOrderReview(owner, reviewId), "ordered");
+	assert.equal(
+		(await readPurchaseEvidence(database, reviewId)).transactionId,
+		mondayReceipt.reference,
+	);
+	const bodies = await Promise.all(requests.map((request) => request.text()));
+	assert.equal(bodies.filter((body) => body.includes("mutation ")).length, 1);
+	assert.equal(
+		bodies.filter((body) => body.includes("query FuelrFindOrder")).length,
+		4,
+	);
+	assert.equal(
+		bodies.filter((body) => body.includes("query FuelrOrderReceipt")).length,
+		2,
+	);
+});
+
+test("after an error from Feedr, only the current Slack connection receives the recovered order and only one server looks it up", async (testContext) => {
+	const url = await createTestDatabase(testContext);
+	await using database = await openDatabase(url);
+	await using secondDatabase = await openDatabase(url);
+	const service = await openMondayReview(
+		testContext,
+		database,
+		feedrAccountResponse(accountWithLunches),
+		purchaseStarted(),
+		orderProgress("error"),
+		orderProgress("error", "/order/confirmation/cc?transactionId=TEST123"),
+		receiptResponse(mondayReceipt),
+	);
+	const { accounts, reviewId, owner, requests } = service;
+	assert.equal(await service.confirmOrderReview(owner, reviewId), "pending");
+	await makePurchaseCheckDue(database, reviewId);
+	await accounts.disconnect(member, owner.linkId);
+	assert.deepEqual(await checkAfterRestart(database), []);
+	assert.equal(requests.length, 3);
+	await accounts.connect(member, service.login);
+	const link = await accounts.currentLink(member);
+	assert(link && link.linkId !== owner.linkId);
+	const results = await Promise.all([
+		checkAfterRestart(database),
+		checkAfterRestart(secondDatabase),
+	]);
+	assert.deepEqual(results.flat(), [{ member, linkId: link.linkId }]);
+	assert.equal(requests.length, 5);
+	assert.equal(await service.confirmOrderReview(owner, reviewId), "closed");
+	assert.equal(
+		(await readPurchaseEvidence(database, reviewId)).receipt?.subtotalPence,
+		1300,
+	);
+});
+
+test("signing back in after Feedr access expires resumes Monday’s receipt check immediately without buying the bowl again", async (testContext) => {
+	await using database = await openDatabase(
+		await createTestDatabase(testContext),
+	);
+	const service = await openMondayReview(
+		testContext,
+		database,
+		feedrAccountResponse(accountWithLunches),
+		purchaseStarted(),
+		orderProgress("success", "/order/confirmation/cc?transactionId=TEST123"),
+		new Response(null, { status: 401 }),
+		Response.json({ __type: "NotAuthorizedException" }, { status: 400 }),
+		receiptResponse(mondayReceipt),
+	);
+	const { owner, reviewId, accounts, requests } = service;
+	assert.equal(await service.confirmOrderReview(owner, reviewId), "pending");
+	const expiredLink = await accounts.currentLink(member);
+	assert(expiredLink?.sessionExpired);
+	assert.deepEqual(await checkAfterRestart(database), []);
+	assert.equal(
+		await accounts.connect(member, service.login, expiredLink),
+		"connected",
+	);
+	assert.deepEqual(await checkAfterRestart(database), [owner]);
+	assert.equal(await service.confirmOrderReview(owner, reviewId), "ordered");
+	const bodies = await Promise.all(requests.map((request) => request.text()));
+	assert.equal(bodies.filter((body) => body.includes("mutation ")).length, 1);
+	assert.match(bodies.at(-1) ?? "", /query FuelrOrderReceipt/);
+});
+
+test("while Monday’s price is missing, an incomplete receipt cannot undo the confirmed bowl or trigger duplicate Home updates", async (testContext) => {
+	await using database = await openDatabase(
+		await createTestDatabase(testContext),
+	);
+	const missingTotal = { ...mondayReceipt, total: null };
+	const service = await openMondayReview(
+		testContext,
+		database,
+		feedrAccountResponse(accountWithLunches),
+		...receiptResponses(missingTotal),
+		receiptResponse(missingTotal),
+		receiptResponse({ ...mondayReceipt, itemsByVendor: [] }),
+		receiptResponse(mondayReceipt),
+	);
+	const { owner, reviewId, requests } = service;
+	assert.equal(
+		await service.confirmOrderReview(owner, reviewId),
+		"awaiting-price",
+	);
+	for (let check = 0; check < 2; check++) {
+		await makePurchaseCheckDue(database, reviewId);
+		assert.deepEqual(await checkAfterRestart(database), []);
+		assert.equal(
+			await service.confirmOrderReview(owner, reviewId),
+			"awaiting-price",
+		);
+	}
+	await makePurchaseCheckDue(database, reviewId);
+	assert.deepEqual(await checkAfterRestart(database), [owner]);
+	assert.equal(await service.confirmOrderReview(owner, reviewId), "ordered");
+	const finalResult = await database
+		.selectFrom("review_part")
+		.select("next_feedr_purchase_status_check_at")
+		.where("review_id", "=", reviewId)
+		.executeTakeFirstOrThrow();
+	assert.equal(finalResult.next_feedr_purchase_status_check_at, null);
+	assert.equal(requests.length, 7);
+	for (const request of requests.slice(4))
+		assert.match(await request.text(), /query FuelrOrderReceipt/);
+});
+
+test("a receipt returned with a different Feedr account can’t settle the user’s order", async (testContext) => {
+	await using database = await openDatabase(
+		await createTestDatabase(testContext),
+	);
+	const service = await openMondayReview(
+		testContext,
+		database,
+		feedrAccountResponse(accountWithLunches),
+		purchaseStarted(),
+		orderProgress("success", "/order/confirmation/cc?transactionId=TEST123"),
+		Response.json({
+			data: {
+				me: { id: "another-person", account: alexFeedrUser.account },
+				ccOrderByTransaction: mondayReceipt,
+			},
+		}),
+	);
+	assert.equal(
+		await service.confirmOrderReview(service.owner, service.reviewId),
+		"pending",
+	);
+	assert.equal(
+		(await readPurchaseEvidence(database, service.reviewId)).receipt,
+		undefined,
+	);
 });
 
 test("after Feedr refuses the order, only a fresh review can order Monday’s lunch", async (testContext) => {
@@ -259,8 +561,9 @@ test("after Feedr refuses the order, only a fresh review can order Monday’s lu
 		testContext,
 		database,
 		feedrAccountResponse(accountWithLunches),
-		purchaseStarted(),
-		orderProgress("error"),
+		Response.json({
+			errors: [{ extensions: { code: "GRAPHQL_VALIDATION_FAILED" } }],
+		}),
 		feedrAccountResponse(accountWithLunches),
 		...receiptResponses(),
 	);
@@ -277,7 +580,7 @@ test("after Feedr refuses the order, only a fresh review can order Monday’s lu
 		await service.confirmOrderReview(owner, previousPhoneReview),
 		"closed",
 	);
-	assert.equal(service.requests.length, 3);
+	assert.equal(service.requests.length, 2);
 	const freshReview = await service.openOrderReview(owner, account, bowl);
 	assert(freshReview);
 	assert.equal(await service.confirmOrderReview(owner, freshReview), "ordered");
@@ -317,7 +620,7 @@ test("fuelr records the personal credit Feedr used and the amount still due with
 		await service.confirmOrderReview(owner, secondReviewId),
 		"already-ordered",
 	);
-	assert.equal(service.requests.length, 5);
+	assert.equal(service.requests.length, 4);
 });
 
 test("if Feedr confirms one of two bowls, fuelr records one accepted portion and keeps Monday blocked", async (testContext) => {
@@ -365,6 +668,14 @@ test("if Feedr confirms one of two bowls, fuelr records one accepted portion and
 		{ reviewItemIndex: 0, quantity: 1, costPence: 1300 },
 	]);
 	const restarted = await startOrderService(database);
+	const plan = await restarted.accounts.getMemberPlan(member);
+	assert(plan.status === "ready");
+	const receipt = lunchDetailsView(plan.data.account, plan.data.days[0]);
+	assert.match(
+		JSON.stringify(receipt),
+		/2 × Chicken bowl.*confirmed 1 of 2.*Still checking.*Contact Feedr/,
+	);
+	assert.equal(receipt.submit, undefined);
 	const anotherReview = await restarted.openOrderReview(
 		owner,
 		service.account,
@@ -454,13 +765,11 @@ for (const reviews of ["the same review", "two separate reviews"]) {
 		await using database = await openDatabase(url);
 		await using secondDatabase = await openDatabase(url);
 		const firstCheck = Promise.withResolvers<Response>();
-		const secondCheck = Promise.withResolvers<Response>();
 		const purchaseReply = Promise.withResolvers<Response>();
 		const laptop = await openMondayReview(
 			testContext,
 			database,
 			firstCheck.promise,
-			secondCheck.promise,
 			purchaseReply.promise,
 			feedrAccountResponse(accountWithLunches),
 			...receiptResponses(tuesdayReceipt),
@@ -476,10 +785,9 @@ for (const reviews of ["the same review", "two separate reviews"]) {
 			laptop.confirmOrderReview(owner, laptop.reviewId),
 			phone.confirmOrderReview(owner, phoneReview),
 		]);
-		await testContext.waitFor(() => assert.equal(requests.length, 2));
+		await testContext.waitFor(() => assert.equal(requests.length, 1));
 		firstCheck.resolve(feedrAccountResponse(accountWithLunches));
-		secondCheck.resolve(feedrAccountResponse(accountWithLunches));
-		await testContext.waitFor(() => assert.equal(requests.length, 3));
+		await testContext.waitFor(() => assert.equal(requests.length, 2));
 		// A separate connection must already see the attempt while Feedr is responding.
 		const pending = await secondDatabase
 			.selectFrom("review_part")
@@ -498,7 +806,7 @@ for (const reviews of ["the same review", "two separate reviews"]) {
 			await restarted.confirmOrderReview(owner, confirmedReviewId),
 			"pending",
 		);
-		assert.equal(requests.length, 3);
+		assert.equal(requests.length, 2);
 
 		const tuesdayReview = await restarted.openOrderReview(owner, account, wrap);
 		assert(tuesdayReview);
@@ -506,11 +814,10 @@ for (const reviews of ["the same review", "two separate reviews"]) {
 			await restarted.confirmOrderReview(owner, tuesdayReview),
 			"ordered",
 		);
-		assert.equal(requests.length, 7);
+		assert.equal(requests.length, 6);
 		assert.partialDeepStrictEqual(
 			await Promise.all(requests.map((request) => request.json())),
 			[
-				{ operationName: "FuelrLunchPlan" },
 				{ operationName: "FuelrLunchPlan" },
 				{
 					operationName: "FuelrPlaceOrder",
@@ -521,7 +828,7 @@ for (const reviews of ["the same review", "two separate reviews"]) {
 					operationName: "FuelrPlaceOrder",
 					variables: { input: { date: tuesday.date } },
 				},
-				{ operationName: "FuelrOrderProgress" },
+				{ operationName: "FuelrFindOrder" },
 				{ operationName: "FuelrOrderReceipt" },
 			],
 		);
@@ -908,7 +1215,7 @@ function mondayAtConfirmation() {
 
 type ConfirmationResult = Awaited<
 	ReturnType<OrderReviews["confirmOrderReview"]>
->;
+>["status"];
 
 function testRejectedOrder(
 	change: string,
@@ -921,16 +1228,58 @@ function testRejectedOrder(
 		);
 		const currentLunch = mondayAtConfirmation();
 		changeFeedr(currentLunch);
-		const { owner, reviewId, confirmOrderReview } = await openMondayReview(
-			testContext,
-			database,
-			feedrAccountResponse(currentLunch.account),
-		);
+		const { owner, reviewId, confirmOrderReview, requests } =
+			await openMondayReview(
+				testContext,
+				database,
+				feedrAccountResponse(currentLunch.account),
+			);
 		assert.equal(await confirmOrderReview(owner, reviewId), reason);
 		assert.equal(await confirmOrderReview(owner, reviewId), "closed");
+		for (const request of requests)
+			assert.doesNotMatch(await request.text(), /\bmutation\b/);
 	});
 }
 
+testRejectedOrder(
+	"Feedr now shows a non-empty personal wallet",
+	"personal-credit",
+	({ account }) => {
+		account.wallet = { balance: 1 };
+	},
+);
+testRejectedOrder(
+	"Feedr no longer reports the personal wallet balance",
+	"credit-settings",
+	({ account }) => {
+		account.wallet = null;
+	},
+);
+testRejectedOrder(
+	"Feedr reports an unlimited allowance",
+	"credit-settings",
+	({ account }) => {
+		account.subsidySettings = { unlimitedSubsidy: true };
+	},
+);
+testRejectedOrder(
+	"a second vendor joins Monday’s delivery",
+	"multiple-menus",
+	({ menu, kitchen }) => {
+		menu.timeslots = lunchOnDate(
+			"2026-12-21",
+			kitchen,
+			parkDeli,
+		).lunch.timeslots;
+	},
+);
+testRejectedOrder(
+	"the vendor starts asking how many portions of each base to add",
+	"option-quantities",
+	({ bases }) => {
+		bases.optionType = "numbers";
+	},
+);
 testRejectedOrder(
 	"the bowl falls from £13 to £12",
 	"price-changed",

@@ -28,6 +28,11 @@ import {
 	noLunchPlannedLabel,
 	partialMenuNotice,
 } from "./missing-draft.ts";
+import {
+	purchaseSummary,
+	unsentOrderMessage,
+	waitingForFeedr,
+} from "./purchase.ts";
 
 export const homeHelpAction = "home_help";
 export const refreshPlanAction = "refresh_plan";
@@ -66,6 +71,7 @@ export const planUnavailableView = {
 
 const statusLabels = {
 	draft: "📝 Draft order",
+	purchase: waitingForFeedr,
 	...orderLabels,
 	...availabilityLabels,
 } satisfies Record<LunchDay["status"], string>;
@@ -90,6 +96,7 @@ export const homeHelp = {
 					"*Refresh plan* checks Feedr for changes and prepares any new draft orders. It never places an order.",
 					`*${statusLabels.draft}*\nfuelr checks your credit, allergies, and dietary preferences before suggesting a main. You haven’t ordered it yet.`,
 					`*${noLunchPlannedLabel}*\nOrdering is open, but fuelr couldn’t suggest a main. Choose View details to see why and browse the menu.`,
+					`*${waitingForFeedr}*\nfuelr is checking your order. Don’t order again. The result will appear on Home.`,
 					`*${statusLabels.ordered}*\nFeedr has confirmed your order for this date.`,
 					`*${statusLabels.cancelled}*\nFeedr no longer lists the order. fuelr won’t prepare a replacement automatically.`,
 					`*${statusLabels["order-unknown"]}*\nChoose Try again to check the order on Feedr.`,
@@ -113,7 +120,8 @@ function planHeading({ days, hasFailedChecks }: LunchPlan) {
 		(day) =>
 			day.status === "draft" ||
 			hasNoSuitableMain(day) ||
-			(day.status === "ordered" && day.foodWarnings.length > 0),
+			(day.status === "purchase" && day.purchaseStatus === "unexpected-cost") ||
+			("foodWarnings" in day && day.foodWarnings.length > 0),
 	).length;
 	if (daysToReview)
 		return `🍱 Lunch plan · ${daysToReview} day${daysToReview > 1 ? "s" : ""} to review`;
@@ -128,6 +136,7 @@ function planHeading({ days, hasFailedChecks }: LunchPlan) {
 }
 
 function lunchSummary(day: LunchDay) {
+	if (day.status === "purchase") return purchaseSummary(day);
 	if (showsOrderStatus(day)) return orderSummary(day);
 	if (day.status !== "draft") return availabilitySummary(day);
 	const items = day.items.map(({ name, quantity, options }) => {
@@ -158,6 +167,8 @@ function lunchRow(days: readonly LunchDay[]): LayoutBlock {
 	for (const day of days) {
 		const date = formatDeliveryDate(day.date);
 		const { status, details } = lunchSummary(day);
+		if (day.previousAttempt)
+			details.unshift(planContext(unsentOrderMessage(day.previousAttempt)));
 		const notice = partialMenuNotice(day);
 		if (notice) details.push(planContext(notice));
 		const card: ContainerBlock = {
@@ -175,7 +186,7 @@ function lunchRow(days: readonly LunchDay[]): LayoutBlock {
 		const isDraft = day.status === "draft";
 		const label = isDraft
 			? "Review order"
-			: day.status === "ordered"
+			: day.status === "ordered" || day.status === "purchase"
 				? "View order"
 				: "View details";
 		const button: Button = {

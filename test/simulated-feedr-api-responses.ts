@@ -48,6 +48,8 @@ export const alexFeedrUser = {
 	id: "91",
 	fullName: "Alex Morgan",
 	account: { id: "25", name: "Example Company" },
+	wallet: { balance: 0 },
+	subsidySettings: { unlimitedSubsidy: false },
 	allergens: {
 		celery: false,
 		cereals: false,

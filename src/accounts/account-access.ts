@@ -9,8 +9,15 @@ import {
 import { DatabaseError } from "pg";
 import type { Database } from "#src/database/postgres.ts";
 import { readFeedrUserAndSession } from "#src/feedr/account.ts";
-import { createFeedrCheckout } from "#src/feedr/checkout.ts";
-import { FeedrPaymentRequired } from "#src/feedr/graphql.ts";
+import {
+	checkOrderReceipt,
+	findPurchaseTransaction,
+	placeOrder,
+} from "#src/feedr/checkout.ts";
+import {
+	FeedrPaymentRequired,
+	readWithFeedrSession,
+} from "#src/feedr/graphql.ts";
 import { readConnectedMenu } from "#src/feedr/lunch-menu.ts";
 import { readConnectedProfile } from "#src/feedr/profile.ts";
 import type { LunchAvailability } from "#src/lunch/availability.ts";
@@ -18,6 +25,7 @@ import type { MenuRequest } from "#src/lunch/menu.ts";
 import type { LunchOrderHistory } from "#src/lunch/orders.ts";
 import type { LunchPlan } from "#src/lunch/plan.ts";
 import type { FeedrProfile } from "#src/lunch/restrictions.ts";
+import type { CheckedPurchase } from "#src/lunch/reviewed-lunch.ts";
 import {
 	decryptFeedrSession,
 	encryptFeedrSession,
@@ -43,6 +51,7 @@ export type VerifiedFeedrUser = LunchPlan["account"] & {
 	companyId: string;
 	userId: string;
 	timeZone: string;
+	checkoutProblem?: "personal-credit" | "credit-settings";
 	hasLunchReadErrors?: boolean;
 	lunchCalendar: readonly LunchAvailability[] | undefined;
 	lunchOrders: LunchOrderHistory | undefined;
@@ -83,7 +92,12 @@ function discardOpenReviews(
 	return transaction
 		.deleteFrom("review_part")
 		.where("slack_link_id", "=", linkId)
-		.where("confirmed_at", "is", null)
+		.where((where) =>
+			where.or([
+				where("confirmed_at", "is", null),
+				where("feedr_purchase_status", "=", "checking"),
+			]),
+		)
 		.execute();
 }
 
@@ -183,23 +197,14 @@ export function createAccountAccess(
 					currentAccount?.sessionExpired !== expectedLink?.sessionExpired
 				)
 					return "superseded";
-				if (currentAccount?.sessionExpired) {
-					// Expiry pauses access. Only the original account can resume this link.
-					if (!currentAccount.isTarget) return "different-account";
-					await transaction
-						.updateTable("account")
-						.set({
-							encrypted_feedr_session: connection.encrypted_feedr_session,
-						})
-						.where("id", "=", currentAccount.id)
-						.execute();
-					return "connected";
-				}
+				// Expiry pauses access. Only the original account can resume this link.
+				if (currentAccount?.sessionExpired && !currentAccount.isTarget)
+					return "different-account";
 				const requestedAccount = accounts.find((account) => account.isTarget);
 				if (requestedAccount?.slack_link_id && !requestedAccount.isCurrent)
 					return "already-linked";
 
-				if (currentAccount?.slack_link_id)
+				if (currentAccount?.slack_link_id && !currentAccount.sessionExpired)
 					await discardOpenReviews(transaction, currentAccount.slack_link_id);
 				if (currentAccount && !currentAccount.isTarget) {
 					await transaction
@@ -211,8 +216,22 @@ export function createAccountAccess(
 				if (requestedAccount) {
 					await transaction
 						.updateTable("account")
-						.set(connection)
+						.set(
+							currentAccount?.sessionExpired
+								? {
+										encrypted_feedr_session: connection.encrypted_feedr_session,
+									}
+								: connection,
+						)
 						.where("id", "=", requestedAccount.id)
+						.execute();
+					await transaction
+						.updateTable("review_part")
+						.set({
+							next_feedr_purchase_status_check_at: sql<Date>`current_timestamp`,
+						})
+						.where("account_id", "=", requestedAccount.id)
+						.where("feedr_purchase_status", "in", ["pending", "awaiting-price"])
 						.execute();
 				} else {
 					await transaction
@@ -401,7 +420,8 @@ export function createAccountAccess(
 				if (connected === "session-expired") return connected;
 				return {
 					user: connected.user,
-					checkout: createFeedrCheckout(connected.session),
+					placeOrder: (purchase: CheckedPurchase) =>
+						placeOrder(connected.session, purchase),
 				};
 			} catch (error) {
 				if (error instanceof FeedrPaymentRequired)
@@ -409,6 +429,30 @@ export function createAccountAccess(
 				throw error;
 			}
 		});
+	}
+
+	function findOrderTransaction(
+		member: SlackMember,
+		linkId: string,
+		purchase: Pick<CheckedPurchase, "officeId" | "review">,
+		progressId?: string,
+	) {
+		return readMemberLunchData(member, linkId, (account, saveSession) =>
+			findPurchaseTransaction(account, saveSession, purchase, progressId),
+		);
+	}
+
+	function readOrderReceipt(
+		member: SlackMember,
+		linkId: string,
+		purchase: Pick<CheckedPurchase, "officeId" | "review">,
+		transactionId: string,
+	) {
+		return readMemberLunchData(member, linkId, (account, saveSession) =>
+			readWithFeedrSession(account.feedrSession, saveSession, (session) =>
+				checkOrderReceipt(session, account, transactionId, purchase),
+			),
+		);
 	}
 
 	return {
@@ -419,5 +463,7 @@ export function createAccountAccess(
 		getMemberMenu,
 		getMemberProfile,
 		checkFeedrBeforeOrdering,
+		findOrderTransaction,
+		readOrderReceipt,
 	};
 }

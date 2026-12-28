@@ -22,6 +22,11 @@ import {
 	partialMenuNotice,
 } from "./missing-draft.ts";
 import { orderReviewView } from "./order-review.ts";
+import {
+	checkoutUnavailable,
+	purchaseView,
+	unsentOrderMessage,
+} from "./purchase.ts";
 
 export const availabilityLabels = {
 	"no-service": "🏢 No lunch delivery",
@@ -135,6 +140,8 @@ export function lunchDetailsView(
 	day: LunchDay | undefined,
 ): ModalView {
 	const view = lunchDialog(account, day);
+	if (day?.previousAttempt)
+		view.blocks.unshift(planContext(unsentOrderMessage(day.previousAttempt)));
 	const notice = day && partialMenuNotice(day);
 	if (notice) view.blocks.unshift(planContext(notice));
 	return view;
@@ -144,7 +151,18 @@ function lunchDialog(
 	account: LunchPlan["account"],
 	day: LunchDay | undefined,
 ): ModalView {
-	if (day?.status === "draft") return orderReviewView(day, account);
+	if (day?.status === "draft") {
+		const view = orderReviewView(day, account);
+		if (day.checkoutProblem)
+			view.blocks.push(checkoutUnavailable(day.checkoutProblem));
+		return view;
+	}
+	if (day?.status === "purchase") {
+		const view = purchaseView(day);
+		if (day.feedrMenuDate)
+			view.blocks.push(fullMenuButton(account.officeId, day.feedrMenuDate));
+		return view;
+	}
 	if (day && showsOrderStatus(day)) {
 		const view = lunchOrderView(day, account.office);
 		if (day.feedrMenuDate)

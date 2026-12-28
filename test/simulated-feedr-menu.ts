@@ -55,6 +55,8 @@ const chickenBowl = {
 			{
 				_id: "base",
 				name: "Base",
+				optionType: "ticks",
+				qtyPerPerson: null,
 				minQty: 1,
 				maxQty: 1,
 				items: [
@@ -85,6 +87,8 @@ const chickenBowl = {
 			{
 				_id: "extras",
 				name: "Extras",
+				optionType: "ticks",
+				qtyPerPerson: null,
 				minQty: 0,
 				maxQty: null,
 				items: [

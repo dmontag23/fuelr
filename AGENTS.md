@@ -28,7 +28,11 @@ Before asking for review, reread the whole change, including new files. What wou
 
 Consult `CLAUDE.md` for local workflow and engineering conventions when present. Use the [implementation plan](docs/implementation-plan.md) for the PR sequence and verification steps. Keep each PR focused on one outcome a reviewer can verify independently.
 
-When handing off a change, include a short live check on Feedr whenever possible. For each delivery date, say what Slack should show before and after the check, including which lunches should stay the same. Use the current dishes and prices when available. Distinguish what was verified live from what was simulated, and flag any cases the current menu cannot cover. Explain any changes to the account or orders and how to restore temporary settings.
+For every step, compare the full change with the relevant user stories. Give the maintainer a live check for every new or changed behaviour that can be tested on the running system, even if automated tests already cover it. Include alternative paths, boundary cases, conflicting actions, failures, and recovery where relevant. Make each check trigger the behaviour it claims to test. Combine checks when one journey proves several outcomes.
+
+Use the normal Slack and Feedr flows. The maintainer can test on a Mac and iPhone, place real orders using employer credit, and cancel them afterwards. Do not add test-only code, temporary scripts, or purchase blockers for live checks.
+
+For each check, give the starting conditions, exact actions, expected results, what should stay unchanged, and how to undo temporary changes. Use current dates, dishes, and prices when available. Say what to verify in Slack and on Feedr for each affected date. Distinguish what passed live, what remains for the maintainer to try, and what was only simulated. For anything a live check cannot prove, explain why, what evidence covers it, and any remaining gap.
 
 Use the Oxford comma in replies, documentation, and other user-facing text.
 

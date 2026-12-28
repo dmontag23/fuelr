@@ -25,13 +25,14 @@ Start with the [Slack app setup](../README.md#slack-app-setup). Use fictional ac
 
 ## How to use this plan
 
-Each numbered heading is one proposed PR. Its check gives a concrete example. The linked [scenarios](user-stories.md#review-index) define the full behaviour. Use the [example menu](user-stories.md#review-example) unless a live check is specified.
+Each numbered heading is one proposed PR. The checks below are examples. The linked [scenarios](user-stories.md#review-index) define the full behaviour. Use the [example menu](user-stories.md#review-example) for automated checks and the current menu for live checks.
 
 - **Keep a decision and its proof together.** A two-date confirmation includes the result for each date. Recovering a lost receipt gets a separate PR because testing it requires interrupting the service.
 - **Adjust the boundaries as the code takes shape.** Split a PR if a second decision could ship independently and needs different evidence. Combine adjacent steps if one would only prepare unused code for the next.
 - **Include only what the outcome needs.** Add each permission, migration, and [retention rule](data-model.md#retention) with its first use. Extend earlier checks when a new feature affects them. Keep unfinished actions out of Slack.
 - **Decide who retries.** If lunch won’t load, the user tries again. After a restart, fuelr resumes checks on uncertain changes, scheduled runs, and pending private updates. If a change might have reached Feedr, check the result without sending the change again.
-- **Verify each change.** Run `npm run check`. Use signed Slack requests, simulated Feedr responses, a controlled clock, and real PostgreSQL for concurrency. CI needs no live credentials. For a visible change, include a short Slack walkthrough and expected result in the PR. A focused automated test is enough for an internal decision or failure.
+- **Verify each change.** Run `npm run check`. Use signed Slack requests, simulated Feedr responses, a controlled clock, and real PostgreSQL for concurrency. CI needs no live credentials.
+- **Include live checks for every step.** Walk through every new or changed behaviour that can be tested on the running system, including edge cases and recovery. Give the starting conditions, actions, expected results, and cleanup. Identify anything that cannot be verified live and explain how it was tested.
 - **Keep live changes separate from merging.** Use the [live checks](#live-checks) before enabling each type of Feedr change. [Hosting](#handover) can proceed independently.
 
 <a id="connect"></a>
@@ -131,7 +132,9 @@ Record the attempt before making the request. Use the real checkout code with si
 
 Start the service timer here. Once an order might have reached Feedr, the user can close Slack and still expect an answer. Save the next check time with the [uncertain order](data-model.md#results). After a restart or reconnection, check Feedr’s progress and order history without repeating the purchase. Show the result on Home. Offer **Contact Feedr** when the user needs help. Enable **Place order** only for combinations that pass the [live checks](#live-checks).
 
-- Stop the service before and after recording a possible send. Distinguish unsent food, missing acceptance, and an accepted order awaiting its price. An empty history cannot settle an uncertain purchase. Verify one live order from the same review. [05](user-stories.md#case-05) · [46](user-stories.md#case-46) · [47](user-stories.md#case-47)
+- Open the same draft on two devices. Press **Place order** on both at the same time. Repeat on another date, waiting for the first device to show **Ordered on Feedr** before confirming on the second. For each date, verify one order on Feedr and use automated tests to count outgoing purchase requests. [38](user-stories.md#case-38)
+- Close Slack while fuelr checks the order. Check that Home shows the result when the user returns. [46](user-stories.md#case-46)
+- Interrupt the service before and after it records that an order might have reached Feedr. After a restart or reconnection, distinguish an unsent order, an order awaiting confirmation, and an accepted order awaiting its price. An empty history cannot settle an uncertain purchase. [05](user-stories.md#case-05) · [46](user-stories.md#case-46) · [47](user-stories.md#case-47)
 
 <a id="goals"></a>
 
@@ -322,12 +325,12 @@ Send only changed lists after **Save changes on Feedr**. Preserve untouched flag
 
 ## Before enabling a live action
 
-These checks belong to the PR that introduces the action. Simulate failures and keep unverified combinations disabled for real accounts. Use an authorised account for live checks. Only confirm a change the user intends to keep.
+These checks belong to the PR that introduces the action. Simulate failures that are hard to reproduce and keep unverified combinations disabled for real accounts. Use an authorised account for live checks. Explain how to undo temporary changes, including which orders to cancel.
 
 | Action           | Evidence to review                                                                                                                                                                                                                      |
 | ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Sign in and read | Compare each read with Feedr as it is introduced. Check identity, both lists, deliveries, menu order, options, orders, and employer credit. Keep recordings and secrets out of Git.                                                     |
-| Place an order   | Verify [coverage and payment behaviour](technology-stack.md#checkout), including the empty personal wallet assumption. Check the receipt against each reviewed portion and option. Confirm once and check the result without resending. |
+| Place an order   | Verify [coverage and payment behaviour](technology-stack.md#checkout), including the empty personal wallet assumption. Match the receipt to every reviewed portion and option. Check for duplicate purchases and credit deductions.     |
 | Change an order  | Verify the [vendor, window, and cancellation groups](application-logic.md#verify). Prove a failed cancellation stops the sequence and a replacement requires fresh credit.                                                              |
 | Save the profile | Check both lists after a single-list save, a partial result, and a lost reply. Confirm that retries cannot send a second save.                                                                                                          |
 

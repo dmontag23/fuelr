@@ -29,6 +29,7 @@ export interface MenuItem extends MenuChoice {
 		name: string;
 		minimum: number;
 		maximum?: number;
+		requiresCustomQuantity?: boolean;
 		choices: readonly MenuChoice[];
 	}[];
 }

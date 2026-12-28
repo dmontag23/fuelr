@@ -13,6 +13,7 @@ import {
 } from "./plan.ts";
 import { prepareDraft } from "./prepare-draft.ts";
 import type { FeedrProfile } from "./restrictions.ts";
+import { checkoutProblem } from "./reviewed-lunch.ts";
 
 function calculateProfileFingerprint(
 	key: ArrayBuffer,
@@ -121,16 +122,7 @@ export function createLunchPlanLoader(
 				.deleteFrom("review_part")
 				.where((where) => where.and(officeKey))
 				.where("delivery_date", "<", sql<Date>`${today}::date`)
-				.where((where) =>
-					where.or([
-						where("confirmed_at", "is", null),
-						where("feedr_purchase_status", "in", [
-							"refused",
-							"ordered",
-							"unexpected-cost",
-						]),
-					]),
-				)
+				.where("next_feedr_purchase_status_check_at", "is", null)
 				.execute();
 			await transaction
 				.deleteFrom("lunch")
@@ -174,6 +166,21 @@ export function createLunchPlanLoader(
 				today,
 				user.profile,
 			);
+			const confirmations = await transaction
+				.selectFrom("review_part")
+				.select([
+					sql<string>`to_char(delivery_date, 'YYYY-MM-DD')`.as("date"),
+					"review_snapshot",
+					"feedr_purchase_status",
+					"feedr_purchase_evidence",
+				])
+				.where((where) => where.and(officeKey))
+				.where("confirmed_at", "is not", null)
+				.orderBy("confirmed_at")
+				.execute();
+			const latestPurchases = new Map(
+				confirmations.map((review) => [review.date, review]),
+			);
 			const days = checkedDays.map((day): LunchDay => {
 				const date = day.date.toString();
 				const lunch =
@@ -185,7 +192,14 @@ export function createLunchPlanLoader(
 								profileChanged,
 							)
 						: day;
-				return { ...lunch, partialMenu: partialMenu(calendar.get(date)) };
+				return {
+					...lunch,
+					...(day.status === "scheduled" &&
+						lunch.status === "draft" && {
+							checkoutProblem: checkoutProblem(user, day, lunch.items),
+						}),
+					partialMenu: partialMenu(calendar.get(date)),
+				};
 			});
 			const hasFailedChecks =
 				!lunchCalendar ||
@@ -258,9 +272,40 @@ export function createLunchPlanLoader(
 					)
 					.execute();
 			}
+			// Keep the exact reviewed items visible until Feedr accounts for them.
+			// The calendar can omit a day, and order history can lag behind the receipt.
+			const planByDate = new Map(days.map((day) => [day.date.toString(), day]));
+			for (const [date, purchase] of latestPurchases) {
+				const day = planByDate.get(date);
+				const status = purchase.feedr_purchase_status;
+				if (!status) continue;
+				if (status === "refused" || status === "not-sent") {
+					if (day && day.status !== "ordered" && day.status !== "cancelled")
+						day.previousAttempt = status;
+					continue;
+				}
+				if (
+					status === "ordered" &&
+					(day?.status === "ordered" || day?.status === "cancelled")
+				)
+					continue;
+				const menu = calendar.get(date);
+				planByDate.set(date, {
+					status: "purchase",
+					date: Temporal.PlainDate.from(date),
+					feedrMenuDate:
+						menu?.status === "scheduled" ? menu.feedrMenuDate : undefined,
+					purchaseStatus: status,
+					review: purchase.review_snapshot,
+					evidence: purchase.feedr_purchase_evidence,
+					foodWarnings: day && "foodWarnings" in day ? day.foodWarnings : [],
+				});
+			}
 			return {
 				account: { name, company, office, officeId },
-				days,
+				days: [...planByDate.values()].sort((a, b) =>
+					Temporal.PlainDate.compare(a.date, b.date),
+				),
 				hasFailedChecks,
 			};
 		});

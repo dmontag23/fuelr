@@ -96,7 +96,7 @@ function cancellationMessage(date: Temporal.PlainDate) {
 
 const unlabelledFoodList = new Intl.ListFormat("en", { type: "disjunction" });
 
-function orderWarningDetails(
+export function orderWarningDetails(
 	warnings: readonly OrderedFoodWarning[],
 	weekday: string,
 ) {
@@ -146,7 +146,7 @@ const warningHeading = {
 	"order-unknown": "⚠️ Check your last known order",
 };
 
-function orderWarningSummary(warnings: readonly OrderedFoodWarning[]) {
+export function orderWarningSummary(warnings: readonly OrderedFoodWarning[]) {
 	const reasons = new Set(warnings.map(({ conflict }) => conflict.reason));
 	if (reasons.has("allergy"))
 		return "The vendor lists at least one of your allergens.";

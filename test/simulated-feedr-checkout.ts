@@ -62,7 +62,10 @@ export function purchaseStarted() {
 
 export function orderProgress(status: string, continuationUri?: string) {
 	return Response.json({
-		data: { ccOrderProgress: { status, continuationUri } },
+		data: {
+			me: { id: alexFeedrUser.id, account: { id: alexFeedrUser.account.id } },
+			ccOrderProgress: { status, continuationUri },
+		},
 	});
 }
 
@@ -73,6 +76,15 @@ export function receiptResponses(receipt: FeedrReceiptData = mondayReceipt) {
 			"success",
 			`/order/confirmation/cc?transactionId=${receipt.reference}`,
 		),
-		Response.json({ data: { ccOrderByTransaction: receipt } }),
+		receiptResponse(receipt),
 	];
+}
+
+export function receiptResponse(receipt: FeedrReceiptData) {
+	return Response.json({
+		data: {
+			me: { id: alexFeedrUser.id, account: { id: alexFeedrUser.account.id } },
+			ccOrderByTransaction: receipt,
+		},
+	});
 }
