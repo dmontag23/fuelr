@@ -1,6 +1,6 @@
 # fuelr architecture
 
-**Slack design · 23 December 2026** · [Three user journeys](user-stories.md#review-stories)
+[Three user journeys](user-stories.md#review-stories) · [Implementation plan](implementation-plan.md)
 
 **Slack is where people plan, edit, and order lunch.** Each company runs one always-on fuelr service and one PostgreSQL database for its Slack workspace. A browser opens only to connect Feedr. Once connected, the user can open Slack on any device without setting up fuelr again.
 
@@ -15,7 +15,7 @@ flowchart LR
     browser["Browser<br/>Sign-in only"]
     subgraph service["fuelr service"]
         requests["Slack requests<br/>and replies"]
-        timer["Daily timer<br/>and retries"]
+        timer["Daily preparation<br/>and recovery"]
         signin["Link accounts"]
         app["Check, plan,<br/>review, and apply"]
         requests <--> app
@@ -29,7 +29,13 @@ flowchart LR
     app <-.-> language["Optional language<br/>service"]
 ```
 
-The timer runs inside the service, even when every user’s device is off. Slack sends requests over HTTPS. **Connect Feedr** opens a short-lived link to the same service in a browser. Each [installation](technology-stack.md#ownership) has its own Slack app, database, keys, and Feedr sessions.
+Slack sends requests over HTTPS. **Connect Feedr** opens a short-lived link to the same service in a browser. Each [installation](technology-stack.md#ownership) has its own Slack app, database, keys, and Feedr sessions.
+
+### Why one service and one database?
+
+The user can close Slack on Friday and still expect a lunch update on Monday. That needs a service that runs independently of the user’s devices. Running the timer inside that service lets a scheduled check and a Home visit use the same planner.
+
+Two copies of the service can overlap during a deployment. Both need to agree on which confirmation can order lunch. PostgreSQL can make that decision and record the attempt together. It can also save a new draft and its pending notification together. Moving delivery to a separate queue would introduce a second place to keep in sync.
 
 ## Where does each action belong?
 
@@ -41,11 +47,18 @@ The timer runs inside the service, even when every user’s device is off. Slack
 
 One Slack member can link to one Feedr account at a time. The [account](data-model.md#account) owns the lunches. A thread can switch from Monday to Tuesday, but a button issued for Monday always refers to Monday.
 
-## What runs without the user?
+## What happens if a request fails?
 
-The [office schedule](user-stories.md#case-08), a Home visit, and **Refresh plan** use the same checks and planner. The planner compares whole lunches, respects [choices the user made](domain-model.md#choices), and leaves placed orders alone. The service saves results before publishing Home.
+The planner checks current menus, credit, orders, and restrictions. It respects [choices the user made](domain-model.md#choices) and leaves placed orders alone. The reason for the check determines who retries it.
 
-A scheduled run can also produce [one private summary](user-stories.md#case-09). Slack handles notifications on each device. The service can retry a missed message without preparing lunch again. During a Slack outage, planning can continue. The user can still use Feedr directly. The next check reconciles any orders placed there.
+| What failed                                                      | Who acts next?                                                                  | What survives a restart?                                 |
+| ---------------------------------------------------------------- | ------------------------------------------------------------------------------- | -------------------------------------------------------- |
+| [Monday’s lunch won’t load in Home](user-stories.md#case-11)     | The user can choose **Try again** or reopen Home. Tuesday still works.          | The saved lunch stays intact. No retry is scheduled.     |
+| [Monday’s scheduled preparation](user-stories.md#case-08)        | The timer retries while preparation is enabled and the lunch is still relevant. | The account’s next run.                                  |
+| [Slack didn’t confirm a private update](user-stories.md#case-09) | The timer checks for the original message before sending anything again.        | Which changes still need a message.                      |
+| [Feedr didn’t confirm an order](user-stories.md#case-46)         | The timer checks what Feedr accepted. It never sends the order again.           | The confirmed terms, attempted steps, and known results. |
+
+The service stores due work [with the account, update, or review](data-model.md#tables). It can finish preparing lunches during a Slack outage. If the user orders on Feedr directly, the next check picks that up.
 
 ## What makes an order safe to send?
 

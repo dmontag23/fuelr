@@ -6,10 +6,11 @@ import {
 	type Receiver,
 	webApi,
 } from "@slack/bolt";
-import type { ModalView } from "@slack/types";
+import type { HomeView, ModalView } from "@slack/types";
 import type {
 	AccountAccess,
 	FeedrLink,
+	SlackMember,
 	VerifiedFeedrUser,
 } from "#src/accounts/account-access.ts";
 import type {
@@ -57,6 +58,13 @@ interface SlackOptions {
 	>;
 	signIns: SignIns;
 	publicOrigin: string;
+}
+
+interface HomeRequest {
+	target: SlackHomeTarget;
+	expectedLinkId?: string;
+	verifiedUser?: VerifiedFeedrUser;
+	homeHash?: string;
 }
 
 function lunchDialogMessage(text: string): ModalView {
@@ -134,15 +142,41 @@ export async function createSlackApp({
 		return { member: { workspaceId, userId }, appId };
 	}
 
-	function publishSignIn(target: SlackHomeTarget, expectedLink?: FeedrLink) {
+	async function publishHomeView(
+		userId: string,
+		view: HomeView,
+		homeHash?: string,
+	) {
+		try {
+			await client.views.publish({
+				user_id: userId,
+				...(homeHash && { hash: homeHash }),
+				view,
+			});
+		} catch (error) {
+			// The user may have opened Settings or refreshed Home while Feedr was responding.
+			if (
+				!(error instanceof webApi.WebAPIPlatformError) ||
+				error.data.error !== "hash_conflict"
+			)
+				throw error;
+		}
+	}
+
+	function publishSignIn(
+		target: SlackHomeTarget,
+		expectedLink?: FeedrLink,
+		homeHash?: string,
+	) {
 		const prompt = signIns.getPrompt(target, expectedLink);
-		return client.views.publish({
-			user_id: target.member.userId,
-			view: {
+		return publishHomeView(
+			target.member.userId,
+			{
 				...signInView(prompt, publicOrigin, expectedLink),
 				private_metadata: expectedLink?.linkId,
 			},
-		});
+			homeHash,
+		);
 	}
 
 	// A delayed click or browser response must not restart a cancelled Feedr account switch.
@@ -160,11 +194,12 @@ export async function createSlackApp({
 		return true;
 	}
 
-	async function loadCurrentPlan(
-		target: SlackHomeTarget,
-		expectedLinkId?: string,
-		verifiedUser?: VerifiedFeedrUser,
-	) {
+	async function loadCurrentPlan({
+		target,
+		expectedLinkId,
+		verifiedUser,
+		homeHash,
+	}: HomeRequest) {
 		const result = await accounts.getMemberPlan(
 			target.member,
 			expectedLinkId,
@@ -172,18 +207,24 @@ export async function createSlackApp({
 		);
 		if (result.status === "ready")
 			return { plan: result.data, linkId: result.linkId };
-		if (result.status === "signed-out") await publishSignIn(target);
+		if (result.status === "signed-out")
+			await publishSignIn(target, undefined, homeHash);
 		if (result.status === "session-expired") {
-			await publishSignIn(target, {
-				linkId: result.linkId,
-				sessionExpired: true,
-			});
+			await publishSignIn(
+				target,
+				{
+					linkId: result.linkId,
+					sessionExpired: true,
+				},
+				homeHash,
+			);
 		}
 		if (result.status === "unavailable") {
-			await client.views.publish({
-				user_id: target.member.userId,
-				view: { ...planUnavailableView, private_metadata: result.linkId },
-			});
+			await publishHomeView(
+				target.member.userId,
+				{ ...planUnavailableView, private_metadata: result.linkId },
+				homeHash,
+			);
 		}
 	}
 
@@ -211,24 +252,21 @@ export async function createSlackApp({
 	}
 
 	async function publishCheckedPlan(
-		target: SlackHomeTarget,
+		member: SlackMember,
 		{ plan, linkId }: { plan: LunchPlan; linkId: string },
 		homeHash?: string,
 	) {
-		await client.views.publish({
-			user_id: target.member.userId,
-			...(homeHash && { hash: homeHash }),
-			view: { ...homeView(plan, new Date()), private_metadata: linkId },
-		});
+		await publishHomeView(
+			member.userId,
+			{ ...homeView(plan, new Date()), private_metadata: linkId },
+			homeHash,
+		);
 	}
 
-	async function publishHome(
-		target: SlackHomeTarget,
-		expectedLinkId?: string,
-		verifiedUser?: VerifiedFeedrUser,
-	) {
-		const result = await loadCurrentPlan(target, expectedLinkId, verifiedUser);
-		if (result) await publishCheckedPlan(target, result);
+	async function publishHome(request: HomeRequest) {
+		const result = await loadCurrentPlan(request);
+		if (result)
+			await publishCheckedPlan(request.target.member, result, request.homeHash);
 	}
 
 	async function updateSignInHome({
@@ -238,9 +276,9 @@ export async function createSlackApp({
 		verifiedUser,
 	}: SignInUpdate) {
 		if (status === "connected") {
-			await publishHome(target, undefined, verifiedUser);
+			await publishHome({ target, verifiedUser });
 		} else if (status === "cancelled" && expectedLink) {
-			await publishHome(target, expectedLink.linkId);
+			await publishHome({ target, expectedLinkId: expectedLink.linkId });
 		} else {
 			await refreshSignIn(target);
 		}
@@ -253,7 +291,11 @@ export async function createSlackApp({
 		const target = homeTarget(event.user, body.api_app_id);
 		if (signIns.pendingFeedrLink(event.user) && (await refreshSignIn(target)))
 			return;
-		await publishHome(target);
+		const homeHash =
+			event.view && "hash" in event.view && typeof event.view.hash === "string"
+				? event.view.hash
+				: undefined;
+		await publishHome({ target, homeHash });
 	});
 
 	// Slack opens the URL itself. Only a stale button needs Home to change.
@@ -355,10 +397,11 @@ export async function createSlackApp({
 
 	app.action<BlockButtonAction>(refreshPlanAction, async ({ ack, body }) => {
 		await ack();
-		await publishHome(
-			homeTarget(body.user.id, body.api_app_id),
-			buttonLinkId(body),
-		);
+		await publishHome({
+			target: homeTarget(body.user.id, body.api_app_id),
+			expectedLinkId: buttonLinkId(body),
+			homeHash: body.view?.hash,
+		});
 	});
 
 	app.action<BlockButtonAction>(
@@ -373,10 +416,11 @@ export async function createSlackApp({
 				view: lunchDialogMessage("Checking Feedr…"),
 			});
 			if (!view?.id) throw new Error("Slack didn’t return a dialog ID.");
-			const result = await loadCurrentPlan(
-				connection.target,
-				connection.feedrLink.linkId,
-			);
+			const result = await loadCurrentPlan({
+				target: connection.target,
+				expectedLinkId: connection.feedrLink.linkId,
+				homeHash: body.view?.hash,
+			});
 			await updateDialog(
 				client,
 				view.id,
@@ -391,18 +435,12 @@ export async function createSlackApp({
 						),
 			);
 			// If Feedr reports a change, the card behind the dialog should agree.
-			// Slack rejects the old hash if the user has since opened a newer view.
-			if (result && body.view?.hash) {
-				try {
-					await publishCheckedPlan(connection.target, result, body.view.hash);
-				} catch (error) {
-					if (
-						!(error instanceof webApi.WebAPIPlatformError) ||
-						error.data.error !== "hash_conflict"
-					)
-						throw error;
-				}
-			}
+			if (result && body.view?.hash)
+				await publishCheckedPlan(
+					connection.target.member,
+					result,
+					body.view.hash,
+				);
 		},
 	);
 

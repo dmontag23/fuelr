@@ -77,7 +77,7 @@ function exclusionReason(conflict: MenuConflict) {
 export function menuExclusion(conflicts: readonly MenuConflict[]) {
 	const reasons = conflicts.map(exclusionReason).filter(Boolean);
 	return reasons.length
-		? `Excluded from drafts · ${reasons.join(" · ")}`
+		? `Excluded from draft orders · ${reasons.join(" · ")}`
 		: undefined;
 }
 

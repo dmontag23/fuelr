@@ -105,7 +105,7 @@ function isSoldOutForDelivery(
 		offer.liveMenuItem._id === menuItemId;
 	const offer =
 		menu?.main?.items.find(matchesItem) ??
-		menu?.otherItems.items?.find(matchesItem);
+		menu?.otherItems?.items?.find(matchesItem);
 	// An item missing from a menu can still be part of an accepted order.
 	return offer?.quantityRemaining === 0;
 }
@@ -195,5 +195,5 @@ export function readLunchOrders(
 		.toZonedDateTimeISO(timeZone)
 		.toPlainDate()
 		.subtract({ days: 1 });
-	return { checkedAt, throughDate, itemsByDate, soldOutOrderItemIds };
+	return { throughDate, itemsByDate, soldOutOrderItemIds };
 }

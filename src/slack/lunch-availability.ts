@@ -19,6 +19,7 @@ import {
 	explainMissingDraft,
 	hasNoSuitableMain,
 	noLunchPlannedLabel,
+	partialMenuNotice,
 } from "./missing-draft.ts";
 import { orderReviewView } from "./order-review.ts";
 
@@ -60,7 +61,7 @@ function missingDeliveryReason(day: LunchAvailability) {
 		case "waiting-for-time":
 			return `Feedr hasn’t given a delivery time for ${weekday}, so fuelr can’t show you the vendors or dishes.`;
 		default:
-			return `fuelr couldn’t check ${weekday}’s lunch. Choose Refresh plan on Home to try again.`;
+			return `fuelr couldn’t check ${weekday}’s lunch. Choose Try again on Home to check Feedr now.`;
 	}
 }
 
@@ -134,6 +135,16 @@ export function lunchDetailsView(
 	deliveryDate: string | undefined,
 ): ModalView {
 	const day = plan.days.find((lunch) => lunch.date.toString() === deliveryDate);
+	const view = lunchDialog(plan, day);
+	const notice = day && partialMenuNotice(day);
+	if (notice) view.blocks.unshift(planContext(notice));
+	return view;
+}
+
+function lunchDialog(
+	plan: LunchPlan,
+	day: LunchPlan["days"][number] | undefined,
+): ModalView {
 	if (day?.status === "draft") return orderReviewView(day, plan.account);
 	if (day && showsOrderStatus(day)) {
 		const view = lunchOrderView(day, plan.account.office);

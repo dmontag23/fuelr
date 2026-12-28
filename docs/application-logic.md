@@ -41,7 +41,7 @@ Verify the request, workspace, member, and [current link](data-model.md#account)
 | Entry point                         | What fuelr does                                                                                                                                                                                                                          |
 | ----------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Connect Feedr**                   | Bind the browser sign-in to the requesting member. Verify Feedr before committing the link. On expiry, switching, or disconnecting, follow [the account rules](user-stories.md#case-05).                                                 |
-| **Home** or **Refresh plan**        | Run Check and Plan for upcoming dates. Publish the latest saved plan. Opening **Messages** doesn’t refresh the plan.                                                                                                                     |
+| **Home** or **Refresh plan**        | Check upcoming dates and show the current results. Offer **Try again** if a check fails. Opening **Messages** doesn’t refresh the plan.                                                                                                  |
 | Private message                     | Reply in its thread. A question reads the plan. A clear draft edit saves immediately and offers Undo. For an existing order, update only the proposed change. A request to order offers **Review order**. A typed “yes” can’t submit it. |
 | **Edit draft** or **Type a change** | Keep a preview for this editor only. Discarding changes nothing. **Save draft order** commits the changes together and returns to the updated review.                                                                                    |
 | **Save in fuelr**                   | Save local settings. Reconsider the affected dates for changes to tastes, goals, repeats, or office days. A time or notification change ends there. On failure, show the actual saved settings.                                          |
@@ -77,7 +77,9 @@ Read just what’s needed. **Full menu** can show both vendors even on a skipped
 
 **Is the sold-out Chicken bowl still coming?** Check the order on Feedr. A sell-out only means the user can’t buy another bowl.
 
-If Monday’s check fails, show the last good draft with its timestamp. Pause orders and cancellations for Monday, offer **Try again**, and continue with Tuesday. If just Park Deli fails to load, keep any Park Deli draft until it can be checked.
+**If a view fails, the user decides when to try again.** When Feedr is unreachable, [Home](user-stories.md#case-11) offers **Try again** and **Settings**. If Monday alone fails, keep the saved lunch, hide unverified food, and continue with Tuesday. If only Park Deli fails, name the vendors that loaded and keep the saved wrap until it can be checked. A missing response cannot establish a sell-out or cancellation. Keep any food warning about the last known order clearly labelled.
+
+**If fuelr has already accepted work, it follows up automatically.** Finish a [scheduled run](#notifications), recover a pending message, or [verify a change](#apply) that may have reached Feedr. A failed check before checkout never authorises a later purchase.
 
 <a id="plan"></a>
 
@@ -185,7 +187,7 @@ Only the confirmation on the review gives permission. Closing it or typing “ye
 
 ## When does fuelr send a private update?
 
-**Prepare and save.** The timer uses [office time](user-stories.md#case-08). It checks when preparation is due or an earlier read needs a retry. Save changed lunches and any [pending updates](data-model.md#updates) together. When the user signs in, opens **Home**, or chooses **Refresh plan**, show the updated plan in Home without sending a separate message.
+**Prepare and save.** The timer uses [office time](user-stories.md#case-08). It retries unfinished scheduled checks while the dates are still relevant and daily preparation is enabled. Save changed lunches and any [pending updates](data-model.md#updates) together. When the user signs in, opens **Home**, or chooses **Refresh plan**, show the updated plan in Home without sending a separate message.
 
 **Send one summary.** With **Private lunch updates** on, combine new drafts, replacements, changes to placed orders, and eligible offers from one check. Keep multiple changes to one lunch together. A price drop alone stays quiet. For a notification covering just Monday, initialise the thread to Monday. A [two-day summary](user-stories.md#case-09) starts without a default date.
 
@@ -200,7 +202,7 @@ Only the confirmation on the review gives permission. Closing it or typing “ye
 | A draft changes after a message was sent                   | Remove obsolete buttons from the earlier message. Always recheck on click, even if updating the message failed. A thread keeps its current date.                                                       |
 | Private updates are switched off                           | Drop pending summaries. Continue to show results of requested actions and warnings on affected orders.                                                                                                 |
 
-**One timer handles due work.** After restart, resume due checks and pending deliveries from the database. A summary is due as soon as preparation finishes. A future delivery schedule could change that time independently of the office schedule.
+**One timer handles due work.** After restart, resume scheduled preparation, pending deliveries, and checks on unresolved changes from the database. A summary is due as soon as preparation finishes. A future delivery schedule could change that time independently of the office schedule.
 
 <a id="feedr"></a>
 
@@ -222,7 +224,7 @@ The [API notes](feedr-api.md#operations-seen-in-the-recordings) describe earlier
 
 **Reading from Feedr**
 
-- **Known dates.** Try asking for Monday and Tuesday under separate names for `me.ccMenu` in one GraphQL query. Include the account fields from `me` when the dates are already known. If one date fails, retry the missing reads individually.
+- **Known dates.** Try asking for Monday and Tuesday under separate names for `me.ccMenu` in one GraphQL query. Include the account fields from `me` when the dates are already known. If one date fails, keep the valid results for the others.
 - **One menu.** [Past checks](feedr-api.md#confirmed-by-live-checks) returned the delivery slot and items together without a separate lookup for the start time. Check every window, vendor, and page. One combined item list changed the order used for ties, so try three category lists in one request if needed.
 - **Item details.** The [recorded menu](feedr-api.md#a-days-menu) lacked nutrition figures. Test requesting options, ingredients, and nutrition directly on each menu item. Otherwise group [detail reads](feedr-api.md#one-item) by vendor and item. A missing field in a partial response is still unknown.
 - **Existing orders.** The notes show a day query that includes orders across offices. Check the office, vendor, delivery, and cancellation groups before using those items. If necessary, read the relevant dates from [order history](feedr-api.md#reading-and-cancelling-orders), including all pages. An uncertain match can’t authorise a change.
@@ -278,7 +280,7 @@ Open a group to find the operation responsible for a decision. Each number links
 | [08 · Daily check](user-stories.md#case-08)     | Check → Plan  | Use 09:00 at the office even while traveling. If 08:30 fails to save, show 09:00. With daily preparation off, **Home** and **Refresh plan** still prepare drafts.                |
 | [09 · Updates](user-stories.md#case-09)         | Plan          | Group dates into one private summary. Retry only current, unseen changes. No repeat after quiet hours or a manual refresh. Reading a message never orders food.                  |
 | [10 · Missing draft](user-stories.md#case-10)   | Check         | Distinguish no service, unpublished menu, missing time, no dishes, closed ordering, and a passed deadline. Show a deadline only if supplied.                                     |
-| [11 · Incomplete data](user-stories.md#case-11) | Check         | Show the time of the last good check. Retry the missing reads. Retain an unchecked vendor’s draft and keep other dates usable.                                                   |
+| [11 · Incomplete data](user-stories.md#case-11) | Check         | Hide unverified food. Keep other dates usable. Let the user retry from Home. A failed visit schedules no work.                                                                   |
 
 </details>
 

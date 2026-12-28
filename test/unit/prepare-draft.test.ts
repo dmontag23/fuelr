@@ -124,10 +124,10 @@ test("when different allergens rule out the mains, Home shows one warning and Lu
 	);
 	assert.doesNotMatch(home, /Open for orders|Review order/);
 	assert.match(JSON.stringify(homeHelp), /⚠️ No lunch planned.*View details/);
-	assert.match(details, /Soybeans listed · 2 mains/);
-	assert.match(details, /Milk listed · 2 mains/);
+	assert.match(details, /Soybeans listed · 2 of 3 mains/);
+	assert.match(details, /Milk listed · 2 of 3 mains/);
 	assert.doesNotMatch(details, /peanuts/i);
-	assert.match(details, /more than one count.*Full menu/);
+	assert.match(details, /Full menu/);
 });
 
 test("Lunch details names each missing dietary label without counting sold-out dishes or preferences that every main meets", () => {
@@ -149,7 +149,7 @@ test("Lunch details names each missing dietary label without counting sold-out d
 	);
 	assert.match(details, /Not labelled Halal · 1 main/);
 	assert.match(details, /Not labelled Vegan · 1 main/);
-	assert.doesNotMatch(details, /Vegetarian|more than one count/);
+	assert.doesNotMatch(details, /Vegetarian/);
 });
 
 test("when the bowl is labelled Kosher but neither required base is, Lunch details distinguishes the bases from the unlabelled wrap", () => {
@@ -166,7 +166,6 @@ test("when the bowl is labelled Kosher but neither required base is, Lunch detai
 	assert.match(details, /Rice · Not labelled Kosher/);
 	assert.match(details, /Greens · Not labelled Kosher/);
 	assert.match(details, /Not labelled Kosher · 1 main/);
-	assert.doesNotMatch(details, /more than one count/);
 });
 
 test("when one vendor omits allergen information, Home doesn’t claim every main contains soybeans", () => {
@@ -181,7 +180,6 @@ test("when one vendor omits allergen information, Home doesn’t claim every mai
 	assert.doesNotMatch(home, /soybeans/);
 	assert.match(details, /Allergen information missing · 1 main/);
 	assert.match(details, /Soybeans listed · 1 main/);
-	assert.doesNotMatch(details, /more than one count/);
 });
 
 test("when Feedr omits a vendor’s identity, Home doesn’t apply the other vendor’s exclusions to the whole day", () => {
@@ -197,6 +195,25 @@ test("when Feedr omits a vendor’s identity, Home doesn’t apply the other ven
 	);
 	assert.match(home, /Couldn’t check lunch.*full list of mains/);
 	assert.doesNotMatch(home, /No lunch planned|No available main/);
+});
+
+test("a missing first vendor does not block a saved draft from the second vendor", () => {
+	const draft = prepareDraft(
+		scheduledLunch(lunchDelivery(parkDeli)),
+		noRestrictions,
+	);
+	assert(draft.status === "draft");
+	const delivery = lunchDelivery(exampleKitchen, parkDeli);
+	const kitchen = delivery.vendorMenus?.[0];
+	assert(kitchen);
+	kitchen.vendor = null;
+	const checked = prepareDraft(
+		scheduledLunch(delivery),
+		noRestrictions,
+		draftSnapshot(draft),
+	);
+	assert(checked.status === "draft");
+	assert.equal(checked.vendor, "Park Deli");
 });
 
 test("when a bowl requires two extras, fuelr needs two distinct extras that meet the user’s dietary requirements", () => {
@@ -302,7 +319,7 @@ test("when Feedr doesn’t confirm stock for the only remaining base, fuelr asks
 		}),
 	);
 	assert.match(home, /Couldn’t check lunch.*required choice is in stock/);
-	assert.match(details, /Choose Refresh plan on Home/);
+	assert.match(details, /Choose Try again on Home/);
 	assert.doesNotMatch(home, /No lunch planned|sesame/);
 });
 
@@ -356,7 +373,7 @@ test("when Feedr omits part of the profile or the credit, Home explains which ch
 		const { home, details } = lunchScreens(result);
 		assert.match(home, reason);
 		assert.doesNotMatch(home, /No lunch planned|day to review|Open for orders/);
-		assert.match(details, /Choose Refresh plan on Home/);
+		assert.match(details, /Choose Try again on Home/);
 	}
 });
 

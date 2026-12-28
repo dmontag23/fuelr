@@ -34,6 +34,17 @@ const uncheckedInformation = {
 	price: "the price of a main or a required choice",
 } satisfies Record<DraftCheckProblem, string>;
 
+export function partialMenuNotice(day: LunchDay) {
+	const vendors = day.partialMenu?.loadedVendorNames;
+	if (!vendors) return;
+	if (!vendors.length)
+		return day.status === "ordered"
+			? "Feedr confirmed your order, but the menu didn’t load."
+			: undefined;
+	if (vendors.length === 1) return `Only ${vendors[0]}’s menu loaded.`;
+	return `Menus loaded only for ${optionList.format(vendors)}.`;
+}
+
 interface DraftExplanation {
 	summary: string;
 	details?: string;
@@ -132,16 +143,16 @@ function explainExclusions(
 	}
 
 	const breakdown = [...counts].sort((a, b) => b[1] - a[1]);
+	const reasonsOverlap =
+		breakdown.reduce((total, [, count]) => total + count, 0) >
+		availableMains.length;
 	const reasons = breakdown
 		.filter(([label]) => label !== commonReason)
-		.map(
-			([label, count]) => `${label} · ${count} main${count === 1 ? "" : "s"}`,
+		.map(([label, count]) =>
+			reasonsOverlap && availableMains.length > 1
+				? `${label} · ${count} of ${availableMains.length} mains`
+				: `${label} · ${count} main${count === 1 ? "" : "s"}`,
 		);
-	if (
-		breakdown.reduce((total, [, count]) => total + count, 0) >
-		availableMains.length
-	)
-		reasons.push("A main can appear in more than one count.");
 	if (mainsWithAllergens === availableMains.length)
 		commonReason ??= `All ${availableMains.length} available mains list at least one of your allergens.`;
 	if (mainsMissingDietaryLabels === availableMains.length && !commonReason) {
@@ -171,7 +182,7 @@ export function explainMissingDraft(
 	if ("unchecked" in reason)
 		return {
 			summary: `fuelr couldn’t check ${uncheckedInformation[reason.unchecked]} on Feedr.`,
-			details: "Choose Refresh plan on Home to try again.",
+			details: "Choose Try again on Home to check Feedr now.",
 		};
 	if (day.creditPence !== undefined)
 		return explainExclusions(reason.excludedMains, day.creditPence);

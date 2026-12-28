@@ -23,7 +23,11 @@ import {
 	formatOrderDeadline,
 } from "./lunch-availability.ts";
 import { orderLabels, orderSummary, showsOrderStatus } from "./lunch-order.ts";
-import { hasNoSuitableMain, noLunchPlannedLabel } from "./missing-draft.ts";
+import {
+	hasNoSuitableMain,
+	noLunchPlannedLabel,
+	partialMenuNotice,
+} from "./missing-draft.ts";
 
 export const homeHelpAction = "home_help";
 export const refreshPlanAction = "refresh_plan";
@@ -43,7 +47,7 @@ export const planUnavailableView = {
 			type: "section",
 			text: {
 				type: "plain_text",
-				text: "Couldn’t load your lunch plan. Your account is still connected.",
+				text: "Couldn’t load your lunch plan from Feedr. Your account is still connected. Try again in a few minutes.",
 			},
 		},
 		{
@@ -88,7 +92,7 @@ export const homeHelp = {
 					`*${noLunchPlannedLabel}*\nOrdering is open, but fuelr couldn’t suggest a main. Choose View details to see why and browse the menu.`,
 					`*${statusLabels.ordered}*\nFeedr has confirmed your order for this date.`,
 					`*${statusLabels.cancelled}*\nFeedr no longer lists the order. fuelr won’t prepare a replacement automatically.`,
-					`*${statusLabels["order-unknown"]}*\nChoose Refresh plan to check the order again.`,
+					`*${statusLabels["order-unknown"]}*\nChoose Try again to check the order on Feedr.`,
 					`*${statusLabels.open}*\nFeedr is taking orders for this delivery.`,
 					`*${statusLabels.scheduled}*\nChoose View details to check each delivery’s deadline.`,
 					`*${statusLabels["no-service"]}*\nYour office has no lunch delivery that day.`,
@@ -97,24 +101,27 @@ export const homeHelp = {
 					`*${statusLabels["empty-menu"]}*\nFeedr lists a delivery without any dishes.`,
 					`*${statusLabels["not-accepting-orders"]}*\nFeedr isn’t taking orders for this delivery right now.`,
 					`*${statusLabels.ended}*\nThe ordering deadline has passed.`,
-					`*${statusLabels.unknown}*\nChoose Refresh plan to check Feedr again.`,
+					`*${statusLabels.unknown}*\nChoose Try again to check Feedr for missing details. You can still review the other days.`,
 				].join("\n\n"),
 			},
 		},
 	],
 } satisfies ModalView;
 
-function planHeading(days: readonly LunchDay[]) {
+function planHeading({ days, hasFailedChecks }: LunchPlan) {
 	const daysToReview = days.filter(
 		(day) =>
 			day.status === "draft" ||
 			hasNoSuitableMain(day) ||
-			((day.status === "ordered" || day.status === "order-unknown") &&
-				day.foodWarnings.length > 0),
+			(day.status === "ordered" && day.foodWarnings.length > 0),
 	).length;
 	if (daysToReview)
 		return `🍱 Lunch plan · ${daysToReview} day${daysToReview > 1 ? "s" : ""} to review`;
-	if (days.length && days.every((day) => day.status === "ordered")) {
+	if (
+		!hasFailedChecks &&
+		days.length &&
+		days.every((day) => day.status === "ordered")
+	) {
 		return "🎉 Lunch plan · All ordered";
 	}
 	return "🍱 Lunch plan";
@@ -151,6 +158,8 @@ function lunchRow(days: readonly LunchDay[]): LayoutBlock {
 	for (const day of days) {
 		const date = formatDeliveryDate(day.date);
 		const { status, details } = lunchSummary(day);
+		const notice = partialMenuNotice(day);
+		if (notice) details.push(planContext(notice));
 		const card: ContainerBlock = {
 			type: "container",
 			width: "full",
@@ -191,12 +200,13 @@ function lunchRow(days: readonly LunchDay[]): LayoutBlock {
 }
 
 export function homeView(plan: LunchPlan, refreshedAt: Date) {
+	if (!plan.days.length && plan.hasFailedChecks) return planUnavailableView;
 	// TODO: Remove `& { level: 1 }` when @slack/types declares HeaderBlock.level.
 	// https://docs.slack.dev/tools/node-slack-sdk/reference/types/interfaces/HeaderBlock/
 	const heading = {
 		type: "header",
 		level: 1,
-		text: { type: "plain_text", text: planHeading(plan.days), emoji: true },
+		text: { type: "plain_text", text: planHeading(plan), emoji: true },
 	} satisfies HeaderBlock & { level: 1 };
 	const { name, company, office } = plan.account;
 	const blocks: KnownBlock[] = [
@@ -223,7 +233,10 @@ export function homeView(plan: LunchPlan, refreshedAt: Date) {
 			{
 				type: "button",
 				action_id: refreshPlanAction,
-				text: { type: "plain_text", text: "Refresh plan" },
+				text: {
+					type: "plain_text",
+					text: plan.hasFailedChecks ? "Try again" : "Refresh plan",
+				},
 			},
 			settingsButton,
 			{
@@ -239,7 +252,9 @@ export function homeView(plan: LunchPlan, refreshedAt: Date) {
 		elements: [
 			{
 				type: "mrkdwn",
-				text: `Refreshed at ${formatSlackTime(refreshedAt)}`,
+				text: plan.hasFailedChecks
+					? "Some lunch details didn’t load from Feedr."
+					: `Refreshed at ${formatSlackTime(refreshedAt)}`,
 			},
 		],
 	});

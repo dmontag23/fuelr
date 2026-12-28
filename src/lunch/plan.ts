@@ -72,7 +72,9 @@ export function draftSnapshot(draft: DraftLunch): SavedDraft {
 	};
 }
 
-export type LunchDay = DraftLunch | LunchOrderDay | LunchAvailability;
+export type LunchDay = (DraftLunch | LunchOrderDay | LunchAvailability) & {
+	partialMenu?: { loadedVendorNames: readonly string[] };
+};
 
 export interface LunchPlan {
 	account: {
@@ -82,6 +84,7 @@ export interface LunchPlan {
 		officeId: string;
 	};
 	days: readonly LunchDay[];
+	hasFailedChecks?: boolean;
 }
 
 function priceLunchItem(item: LunchItem) {

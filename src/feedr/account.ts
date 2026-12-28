@@ -29,7 +29,10 @@ const feedrUser = feedrProfileData.extend({
 		label: requiredText,
 		timezone: officeTimeZone,
 	}),
-	upcomingCcMenus: feedrLunchCalendar.optional().catch(undefined),
+	upcomingCcMenus: z
+		.array(feedrLunchCalendar.element.nullable().catch(null))
+		.optional()
+		.catch(undefined),
 	ccOrders: feedrOrderPage.optional().catch(undefined),
 });
 
@@ -137,7 +140,7 @@ async function fetchLunchPlanPage(
 		const day =
 			typeof path[2] === "number" ? user.upcomingCcMenus?.[path[2]] : undefined;
 		if (!day) {
-			user.upcomingCcMenus = undefined;
+			if (typeof path[2] !== "number") user.upcomingCcMenus = undefined;
 			continue;
 		}
 		const slot =
@@ -147,14 +150,29 @@ async function fetchLunchPlanPage(
 		if (day.lunch && path[4] === "availableSubsidy")
 			day.lunch.availableSubsidy = undefined;
 		else if (menu && path[8] === "main") menu.main = undefined;
-		else day.lunch = undefined;
+		else if (menu && path[8] === "otherItems") menu.otherItems = undefined;
+		else if (menu) {
+			menu.vendor = undefined;
+			menu.main = undefined;
+		} else day.lunch = undefined;
 	}
-	return user;
+	// Feedr identifies failed fields by array index, so remove invalid dates
+	// only after matching the errors to their dates and vendors.
+	return {
+		...user,
+		upcomingCcMenus: user.upcomingCcMenus?.filter((day) => day !== null),
+		hasLunchReadErrors: Boolean(
+			errors?.length || user.upcomingCcMenus?.includes(null),
+		),
+	};
 }
 
 async function readAllOrderPages(
 	session: FeedrSession,
-	user: z.output<typeof feedrUser>,
+	user: Exclude<
+		Awaited<ReturnType<typeof fetchLunchPlanPage>>,
+		"unauthenticated"
+	>,
 	period: OrderPeriod,
 	checkedAt: Date,
 ) {
@@ -185,6 +203,7 @@ async function readAllOrderPages(
 			nextPage.accountLocation.id !== user.accountLocation.id
 		)
 			return;
+		if (nextPage.hasLunchReadErrors) user.hasLunchReadErrors = true;
 		page = nextPage.ccOrders;
 	}
 }
@@ -224,6 +243,7 @@ async function readFeedrAccount(session: FeedrSession) {
 		office: user.accountLocation.label,
 		timeZone,
 		profile: feedrProfile(user),
+		hasLunchReadErrors: user.hasLunchReadErrors,
 		lunchCalendar:
 			calendar &&
 			readLunchCalendar(

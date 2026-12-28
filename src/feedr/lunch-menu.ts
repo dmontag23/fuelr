@@ -190,12 +190,12 @@ export async function completeCalendarMains(
 	day: z.output<typeof feedrLunchCalendar>[number],
 ) {
 	const slots = day.lunch?.timeslots;
-	if (
-		!slots?.some((slot) =>
-			slot.vendorMenus?.some(({ main }) => main?.pageInfo.hasMore),
-		)
-	)
-		return;
+	if (!slots) return;
+	const incompleteMenus = slots.flatMap(
+		(slot) =>
+			slot.vendorMenus?.filter(({ main }) => main?.pageInfo.hasMore) ?? [],
+	);
+	if (!incompleteMenus.length) return;
 	const menus = slots.flatMap(({ startTime, endTime, vendorMenus }) =>
 		(vendorMenus ?? []).flatMap(({ vendor, main }) =>
 			startTime && vendor && main ? [{ startTime, endTime, vendor, main }] : [],
@@ -220,10 +220,8 @@ export async function completeCalendarMains(
 			offset = combineMenuPages(menus, vendorPages(next), offset, ["main"]);
 		}
 	} catch {
-		// A partial or inconsistent menu must not turn into a draft.
-		for (const slot of slots) {
-			for (const menu of slot.vendorMenus ?? []) menu.main = undefined;
-		}
+		// Other vendors returned all of their mains in the original response.
+		for (const menu of incompleteMenus) menu.main = undefined;
 	}
 }
 

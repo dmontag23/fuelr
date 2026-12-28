@@ -101,6 +101,11 @@ export function prepareDraft(
 		);
 	if (savedDelivery?.status === "unknown")
 		return { ...day, noDraftReason: { unchecked: "delivery" } };
+	const savedVendor = savedDelivery?.vendors.find(
+		(vendor) => vendor.id === previousDraft?.vendorId,
+	);
+	if (!savedVendor && savedDelivery?.vendors.some((vendor) => !vendor.id))
+		return { ...day, noDraftReason: { unchecked: "menu" } };
 
 	let firstSuitableDraft: DraftLunch | undefined;
 	let unchecked: DraftCheckProblem | undefined = day.deliveries.some(
@@ -113,10 +118,7 @@ export function prepareDraft(
 		if (!delivery.vendors.length) unchecked = "menu";
 		for (const vendor of delivery.vendors) {
 			const savedMain =
-				delivery === savedDelivery &&
-				(!vendor.id || previousDraft?.vendorId === vendor.id)
-					? previousDraft?.items[0]
-					: undefined;
+				vendor === savedVendor ? previousDraft?.items[0] : undefined;
 			if (!vendor.id || !vendor.name || !vendor.mains) {
 				if (savedMain) return { ...day, noDraftReason: { unchecked: "menu" } };
 				unchecked = "menu";

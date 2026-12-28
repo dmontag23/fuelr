@@ -66,7 +66,7 @@ test("a Sesame allergy excludes Rice, and a Milk allergy excludes Cheese, but th
 	);
 	assert.match(
 		details,
-		/Rice.*Excluded from drafts · Contains sesame.*Greens.*Extra chicken.*Cheese.*Excluded from drafts · Contains milk/,
+		/Rice.*Excluded from draft orders · Contains sesame.*Greens.*Extra chicken.*Cheese.*Excluded from draft orders · Contains milk/,
 	);
 	assert.equal(details.match(/Excluded/g)?.length, 2);
 });
@@ -96,7 +96,7 @@ test("when none of the 13 mains are labelled Kosher, Full menu explains the excl
 			},
 		});
 		const text = JSON.stringify(view);
-		assert.match(text, /of 13 · All excluded from drafts/);
+		assert.match(text, /of 13 · All excluded from draft orders/);
 		assert.equal(text.match(/Not labelled Kosher/g)?.length, 1);
 		assert.match(text, /Chicken bowl · £13.*Lentil salad · £11 · Sold out/);
 		assert.doesNotMatch(text, /No suitable choice for Base/);
@@ -128,7 +128,7 @@ test("when a main on page two fits the profile, Full menu explains each exclusio
 	const firstDish = firstPage.blocks.find((block) => block.type === "section");
 	assert.partialDeepStrictEqual(firstDish, {
 		text: {
-			text: "Chicken bowl · £13\n🚫 Excluded from drafts · Not labelled Halal",
+			text: "Chicken bowl · £13\n🚫 Excluded from draft orders · Not labelled Halal",
 		},
 	});
 	const secondPage = fullMenuView(menu, {
@@ -155,8 +155,8 @@ test("when every main is excluded, Full menu distinguishes a declared allergen f
 		block.type === "section" && "text" in block ? [block.text?.text] : [],
 	);
 	assert.deepEqual(dishes, [
-		"Chicken bowl · £13\n🚫 Excluded from drafts · Contains soybeans",
-		"Lentil salad · £11 · Sold out\n🚫 Excluded from drafts · Allergen information missing",
+		"Chicken bowl · £13\n🚫 Excluded from draft orders · Contains soybeans",
+		"Lentil salad · £11 · Sold out\n🚫 Excluded from draft orders · Allergen information missing",
 	]);
 });
 
@@ -173,7 +173,7 @@ test("if Rice contains sesame and Greens has no allergen information, Full menu 
 	assert(menu !== "session-expired");
 	assert.match(
 		JSON.stringify(fullMenuView(menu)),
-		/Chicken bowl · £13\\n🚫 Excluded from drafts · No suitable choice for Base/,
+		/Chicken bowl · £13\\n🚫 Excluded from draft orders · No suitable choice for Base/,
 	);
 	assert.match(
 		JSON.stringify(
@@ -184,7 +184,7 @@ test("if Rice contains sesame and Greens has no allergen information, Full menu 
 				itemIndex: 0,
 			}),
 		),
-		/No suitable choice for Base.*Rice.*Contains sesame.*Greens.*Excluded from drafts · Allergen information missing/,
+		/No suitable choice for Base.*Rice.*Contains sesame.*Greens.*Excluded from draft orders · Allergen information missing/,
 	);
 });
 
@@ -236,7 +236,7 @@ test("when the vendor requires two extras, one suitable extra isn’t enough to 
 	});
 	assert.match(
 		JSON.stringify(details),
-		/Excluded from drafts · Extras · 2 required, only 1 suitable.*Cheese.*Contains milk/,
+		/Excluded from draft orders · Extras · 2 required, only 1 suitable.*Cheese.*Contains milk/,
 	);
 });
 
@@ -253,7 +253,7 @@ test("when Feedr can’t confirm a dietary preference, Full menu still flags all
 	assert(menu !== "session-expired");
 	assert.match(
 		JSON.stringify(fullMenuView(menu)),
-		/couldn’t check your dietary preferences on Feedr.*Chicken bowl · £13\\n🚫 Excluded from drafts · Contains soybeans/,
+		/couldn’t check your dietary preferences on Feedr.*Chicken bowl · £13\\n🚫 Excluded from draft orders · Contains soybeans/,
 	);
 	const salad = menu.vendors[0]?.items.main[1];
 	assert(salad);

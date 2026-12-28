@@ -301,7 +301,7 @@ export function fullMenuView(
 				type: "plain_text",
 				text:
 					exclusion && !sharedExclusion
-						? `${itemSummary}\n🚫 Excluded from drafts · ${exclusion}`
+						? `${itemSummary}\n🚫 Excluded from draft orders · ${exclusion}`
 						: itemSummary,
 			},
 			accessory: {
@@ -334,7 +334,9 @@ export function fullMenuView(
 		view.blocks.push(
 			{ type: "divider" },
 			planContext(
-				sharedExclusion ? `${pageLabel} · All excluded from drafts` : pageLabel,
+				sharedExclusion
+					? `${pageLabel} · All excluded from draft orders`
+					: pageLabel,
 			),
 			{ type: "actions", elements: pageButtons },
 		);

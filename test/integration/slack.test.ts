@@ -21,10 +21,14 @@ import {
 	createAccountAccess,
 	type LoadLunchPlan,
 } from "#src/accounts/account-access.ts";
-import { importFeedrSessionKey } from "#src/accounts/feedr-session-encryption.ts";
+import {
+	deriveProfileCheckKey,
+	importFeedrSessionKey,
+} from "#src/accounts/feedr-session-encryption.ts";
 import type { SignInSubmission } from "#src/accounts/sign-in.ts";
 import { openDatabase } from "#src/database/postgres.ts";
 import type { FeedrAccountData } from "#src/feedr/account.ts";
+import { createLunchPlanLoader } from "#src/lunch/load-plan.ts";
 import type { LunchPlan } from "#src/lunch/plan.ts";
 import { createService, type ServerEnvironment } from "#src/server.ts";
 import { homeView } from "#src/slack/home.ts";
@@ -245,7 +249,7 @@ function feedrSignInFields(form: string) {
 	} satisfies SignInSubmission;
 }
 
-function feedrSignInResponses(user = alexFeedrUser) {
+function feedrSignInResponses(user: FeedrAccountData = alexFeedrUser) {
 	return [cognitoTokenResponse(), feedrAccountResponse(user)];
 }
 
@@ -559,8 +563,9 @@ async function startConnectedServer(
 	let connectedAccount: ConnectedAccount | undefined;
 	const server = await startTestServer(testContext, {
 		feedrResponses: [...feedrSignInResponses(), ...additionalFeedrResponses],
-		async loadLunchPlan(account, saveFeedrSession) {
-			if (connectedAccount) return loadLunchPlan(account, saveFeedrSession);
+		async loadLunchPlan(account, saveFeedrSession, verifiedUser) {
+			if (connectedAccount)
+				return loadLunchPlan(account, saveFeedrSession, verifiedUser);
 			connectedAccount = account;
 			return createSampleLunchPlan(account.userId);
 		},
@@ -1482,9 +1487,21 @@ test("after a Feedr session expires, the same Slack member must sign back in to 
 	});
 	await server.connectMember("U1");
 	await using database = await openDatabase(server.databaseUrl);
-	const account = () =>
-		database.selectFrom("account").selectAll().executeTakeFirstOrThrow();
-	const original = await account();
+	const readAccountConnection = () =>
+		database
+			.selectFrom("account")
+			.select([
+				"id",
+				"feedr_company_id",
+				"feedr_user_id",
+				"slack_workspace_id",
+				"slack_user_id",
+				"slack_link_id",
+				"slack_linked_at",
+				"encrypted_feedr_session",
+			])
+			.executeTakeFirstOrThrow();
+	const original = await readAccountConnection();
 	assert(original.slack_link_id && original.encrypted_feedr_session);
 	const reconnect = await server.startSignIn("U1", "Reconnect Feedr");
 	assert.match(
@@ -1493,7 +1510,7 @@ test("after a Feedr session expires, the same Slack member must sign back in to 
 	);
 	assert(homeButton(reconnect.prompt, "Disconnect Feedr").confirm);
 	assert.equal(server.feedrRequests.length, 4);
-	assert.deepEqual(await account(), {
+	assert.deepEqual(await readAccountConnection(), {
 		...original,
 		encrypted_feedr_session: null,
 	});
@@ -1516,7 +1533,7 @@ test("after a Feedr session expires, the same Slack member must sign back in to 
 	assert.equal((await otherCompany.submitForm(otherCompanyForm)).status, 409);
 	const retry = await server.startSignIn("U1", "Try again");
 	assert.match(JSON.stringify(retry.prompt), /different Feedr account/);
-	assert.deepEqual(await account(), {
+	assert.deepEqual(await readAccountConnection(), {
 		...original,
 		encrypted_feedr_session: null,
 	});
@@ -1524,7 +1541,7 @@ test("after a Feedr session expires, the same Slack member must sign back in to 
 	const restoredHome = server.slackApiCalls.at(-1)?.args.view;
 	assert.equal(restoredHome?.private_metadata, original.slack_link_id);
 	assert.match(JSON.stringify(restoredHome), /Alex Hill/);
-	const restored = await account();
+	const restored = await readAccountConnection();
 	assert(restored.encrypted_feedr_session);
 	assert.deepEqual(restored, {
 		...original,
@@ -1640,6 +1657,306 @@ const accountWithMains = {
 	...alexFeedrUser,
 	upcomingCcMenus: [lunchWithMains],
 } satisfies FeedrAccountData;
+
+function lunchOnDate(
+	date: string,
+	...vendors: Parameters<typeof lunchDelivery>
+) {
+	return {
+		date: `${date}T00:00:00Z`,
+		lunch: {
+			...wednesdayMenu.lunch,
+			timeslots: [
+				{
+					...lunchDelivery(...vendors),
+					startTime: `${date}T12:30:00Z`,
+					endTime: `${date}T13:00:00Z`,
+					ordersCloseTime: `${date}T10:00:00Z`,
+				},
+			],
+		},
+	};
+}
+
+test("when Monday’s menu fails, Home hides Monday’s draft, prepares Tuesday’s, and checks both dates on Try again", async (testContext) => {
+	testContext.mock.timers.enable({ apis: ["Date"], now: planLoadedAt });
+	const monday = lunchOnDate("2026-12-21", exampleKitchen);
+	const tuesday = lunchOnDate("2026-12-22", parkDeli);
+	const missingMondayMenu = () =>
+		Response.json({
+			data: { me: { ...alexFeedrUser, upcomingCcMenus: [monday, tuesday] } },
+			errors: [{ path: ["me", "upcomingCcMenus", 0, "lunch"] }],
+		});
+	const server = await startTestServer(testContext, {
+		feedrResponses: [
+			...feedrSignInResponses({ ...alexFeedrUser, upcomingCcMenus: [monday] }),
+			missingMondayMenu(),
+			missingMondayMenu(),
+			feedrAccountResponse({
+				...alexFeedrUser,
+				upcomingCcMenus: [lunchOnDate("2026-12-21", parkDeli), tuesday],
+			}),
+		],
+	});
+	await server.connectMember("U1");
+	testContext.mock.timers.tick(60 * 60_000);
+	await server.restartServer();
+	const plan = await server.openHome("U1");
+	assert.match(
+		JSON.stringify(plan),
+		/1 day to review.*Mon 21 Dec.*Couldn’t check lunch.*Tue 22 Dec.*Chicken wrap/,
+	);
+	assert.doesNotMatch(
+		JSON.stringify(plan),
+		/Chicken bowl|Last checked|automatically/,
+	);
+	assert.equal(homeButton(plan, "View details").value, "2026-12-21");
+	assert.equal(homeButton(plan, "Review order").value, "2026-12-22");
+	const { dialog, home } = await server.openLunchDialog(plan, "View details");
+	assert.match(
+		JSON.stringify(dialog),
+		/couldn’t check Monday’s lunch.*Try again/,
+	);
+	assert.doesNotMatch(
+		JSON.stringify(dialog),
+		/Chicken bowl|Last checked|Review order/,
+	);
+	assert.equal(dialog.submit, undefined);
+	assert.deepEqual(dialog.blocks.flatMap(buttonsInBlock), []);
+	const recovered = await server.nextHome(
+		"U1",
+		homeButtonClick(home, "Try again"),
+	);
+	assert.match(
+		JSON.stringify(recovered),
+		/2 days to review.*Mon 21 Dec.*Chicken wrap/,
+	);
+	assert.doesNotMatch(JSON.stringify(recovered), /Chicken bowl|Try again/);
+	assert.equal(server.feedrRequests.length, 5);
+});
+
+test("a missing calendar entry does not move Tuesday’s credit error onto Wednesday’s lunch", async (testContext) => {
+	testContext.mock.timers.enable({ apis: ["Date"], now: planLoadedAt });
+	const monday = lunchOnDate("2026-12-21", exampleKitchen);
+	const tuesday = lunchOnDate("2026-12-22", parkDeli);
+	const server = await startTestServer(testContext, {
+		feedrResponses: [
+			...feedrSignInResponses({
+				...alexFeedrUser,
+				upcomingCcMenus: [monday, tuesday],
+			}),
+			Response.json({
+				data: {
+					me: {
+						...alexFeedrUser,
+						upcomingCcMenus: [null, tuesday, lunchWithMains],
+					},
+				},
+				errors: [
+					{ path: ["me", "upcomingCcMenus", 0] },
+					{ path: ["me", "upcomingCcMenus", 1, "lunch", "availableSubsidy"] },
+				],
+			}),
+		],
+	});
+	await server.connectMember("U1");
+	const plan = await server.openHome("U1");
+	assert.match(
+		JSON.stringify(plan),
+		/Mon 21 Dec.*Couldn’t check lunch.*Tue 22 Dec.*how much lunch credit.*Wed 23 Dec/,
+	);
+	assert.deepEqual(
+		homeButtons(plan)
+			.filter((button) => button.value)
+			.map((button) => button.accessibility_label),
+		[
+			"View details for Mon 21 Dec",
+			"View details for Tue 22 Dec",
+			"Review order for Wed 23 Dec",
+		],
+	);
+});
+
+test("when only Example Kitchen loads, fuelr keeps the Park Deli draft until Feedr confirms the wrap has sold out", async (testContext) => {
+	testContext.mock.timers.enable({ apis: ["Date"], now: planLoadedAt });
+	const monday = lunchOnDate("2026-12-21", parkDeli, exampleKitchen);
+	const menuWithWrap = { ...alexFeedrUser, upcomingCcMenus: [monday] };
+	const menuWithoutWrap = structuredClone(menuWithWrap);
+	const wrap =
+		menuWithoutWrap.upcomingCcMenus[0]?.lunch.timeslots[0]?.vendorMenus?.[0]
+			?.main?.items[0];
+	assert(wrap);
+	wrap.quantityRemaining = 0;
+	const server = await startTestServer(testContext, {
+		feedrResponses: [
+			...feedrSignInResponses(menuWithWrap),
+			Response.json({
+				data: { me: menuWithoutWrap },
+				errors: [
+					{
+						path: [
+							"me",
+							"upcomingCcMenus",
+							0,
+							"lunch",
+							"timeslots",
+							0,
+							"vendorMenus",
+							0,
+							"main",
+						],
+					},
+				],
+			}),
+			feedrAccountResponse({
+				...alexFeedrUser,
+				upcomingCcMenus: [lunchOnDate("2026-12-21", exampleKitchen, parkDeli)],
+			}),
+			feedrAccountResponse(menuWithoutWrap),
+		],
+	});
+	const plan = await server.connectMember("U1");
+	assert.match(JSON.stringify(plan), /Chicken wrap/);
+	const partialPlan = await server.nextHome(
+		"U1",
+		homeButtonClick(plan, "Refresh plan"),
+	);
+	assert.match(
+		JSON.stringify(partialPlan),
+		/Couldn’t check lunch.*Only Example Kitchen’s menu loaded/,
+	);
+	assert.doesNotMatch(
+		JSON.stringify(partialPlan),
+		/Chicken bowl|Chicken wrap|Review order|day to review/,
+	);
+	const recovered = await server.nextHome(
+		"U1",
+		homeButtonClick(partialPlan, "Try again"),
+	);
+	// Example Kitchen now appears first. A fresh draft would choose its bowl.
+	assert.match(JSON.stringify(recovered), /Chicken wrap.*Review order/);
+	assert.doesNotMatch(JSON.stringify(recovered), /Chicken bowl|Try again/);
+	const replacement = await server.nextHome(
+		"U1",
+		homeButtonClick(recovered, "Refresh plan"),
+	);
+	assert.match(JSON.stringify(replacement), /Chicken bowl.*Review order/);
+	assert.doesNotMatch(JSON.stringify(replacement), /Chicken wrap|Try again/);
+});
+
+test("during a Feedr outage, Home keeps Settings available and waits for the user to retry, even after a restart", async (testContext) => {
+	const readLog = captureErrorLog(testContext);
+	testContext.mock.timers.enable({
+		apis: ["Date", "setInterval"],
+		now: planLoadedAt,
+	});
+	const server = await startTestServer(testContext, {
+		feedrResponses: [
+			...feedrSignInResponses(accountWithMains),
+			new Response(null, { status: 503 }),
+			feedrAccountResponse(accountWithMains),
+		],
+	});
+	const plan = await server.connectMember("U1");
+	assert.match(JSON.stringify(plan), /Chicken bowl/);
+	const unavailable = await server.nextHome(
+		"U1",
+		homeButtonClick(plan, "Refresh plan"),
+	);
+	assert.match(
+		JSON.stringify(unavailable),
+		/Couldn’t load your lunch plan.*still connected/,
+	);
+	assert.deepEqual(
+		homeButtons(unavailable).map((button) => button.text.text),
+		["Try again", "Settings"],
+	);
+	assert.doesNotMatch(
+		JSON.stringify(unavailable),
+		/Chicken bowl|Review order|Last checked|automatically|Connect Feedr/,
+	);
+	assert.doesNotMatch(readLog(), /Chicken bowl|Alex Morgan|test-access-token/);
+	const settings = await server.nextHome(
+		"U1",
+		homeButtonClick(unavailable, "Settings"),
+	);
+	assert(homeButton(settings, "Disconnect Feedr").confirm);
+	const publishedViews = server.slackApiCalls.length;
+	testContext.mock.timers.tick(5 * 60_000);
+	await server.restartServer();
+	testContext.mock.timers.tick(5 * 60_000);
+	assert.equal(server.feedrRequests.length, 3);
+	assert.equal(server.slackApiCalls.length, publishedViews);
+	const recovered = await server.nextHome(
+		"U1",
+		homeButtonClick(settings, "Back to lunch plan"),
+	);
+	assert.match(
+		JSON.stringify(recovered),
+		/Chicken bowl.*Review order.*Refresh plan/,
+	);
+	assert.equal(server.feedrRequests.length, 4);
+});
+
+for (const { testName, lateResponse } of [
+	{
+		testName:
+			"a late Feedr reply can’t replace a newer lunch or publish the old draft on Slack",
+		lateResponse: () => feedrAccountResponse(accountWithMains),
+	},
+	{
+		testName:
+			"when a newer refresh succeeds, a delayed Feedr error can’t replace the lunch plan on Slack",
+		lateResponse: () => new Response(null, { status: 503 }),
+	},
+]) {
+	test(testName, async (testContext) => {
+		testContext.mock.timers.enable({ apis: ["Date"], now: planLoadedAt });
+		const delayedPlan = Promise.withResolvers<Response>();
+		const server = await startTestServer(testContext, {
+			feedrResponses: [
+				...feedrSignInResponses(accountWithMains),
+				delayedPlan.promise,
+				feedrAccountResponse({
+					...alexFeedrUser,
+					upcomingCcMenus: [lunchOnDate("2026-12-23", parkDeli)],
+				}),
+			],
+		});
+		const home = await server.connectMember("U1");
+		const callsBeforeRefresh = server.slackApiCalls.length;
+		await using database = await openDatabase(server.databaseUrl);
+		const otherService = createAccountAccess(
+			database,
+			await importFeedrSessionKey(testEnvironment.FUELR_SESSION_KEY),
+			createLunchPlanLoader(
+				database,
+				deriveProfileCheckKey(testEnvironment.FUELR_SESSION_KEY),
+			),
+		);
+		try {
+			await server.postSignedRequest(homeButtonClick(home, "Refresh plan"));
+			await testContext.waitFor(() =>
+				assert.equal(server.feedrRequests.length, 3),
+			);
+			testContext.mock.timers.tick(60_000);
+			const newerPlan = await otherService.getMemberPlan({
+				workspaceId: "T1",
+				userId: "U1",
+			});
+			assert.equal(newerPlan.status, "ready");
+		} finally {
+			delayedPlan.resolve(lateResponse());
+		}
+		await server.stopServer();
+		const savedLunch = await database
+			.selectFrom("lunch")
+			.select("draft_order")
+			.executeTakeFirstOrThrow();
+		assert.equal(savedLunch.draft_order?.vendor, "Park Deli");
+		assert.equal(server.slackApiCalls.length, callsBeforeRefresh);
+	});
+}
 
 test("sign-in saves the £13 bowl with Rice, and a menu reorder after a restart keeps Rice in the review", async (testContext) => {
 	testContext.mock.timers.enable({ apis: ["Date"], now: planLoadedAt });
@@ -1822,20 +2139,7 @@ test("after a profile change, fuelr updates Thursday’s draft and keeps Wednesd
 		...alexFeedrUser,
 		upcomingCcMenus: [
 			lunchWithMains,
-			{
-				date: "2026-12-24T00:00:00Z",
-				lunch: {
-					...wednesdayMenu.lunch,
-					timeslots: [
-						{
-							...lunchDelivery(exampleKitchen),
-							startTime: "2026-12-24T12:30:00Z",
-							endTime: "2026-12-24T13:00:00Z",
-							ordersCloseTime: "2026-12-24T10:00:00Z",
-						},
-					],
-				},
-			},
+			lunchOnDate("2026-12-24", exampleKitchen),
 		],
 	} satisfies FeedrAccountData;
 	const failedMainsPath = [
@@ -1880,11 +2184,11 @@ test("after a profile change, fuelr updates Thursday’s draft and keeps Wednesd
 	const failedMenu = await server.openHome("U1");
 	assert.match(
 		JSON.stringify(failedMenu),
-		/1 day to review.*Wed 23 Dec.*Couldn’t check lunch.*full list of mains.*Thu 24 Dec.*with Rice/,
+		/1 day to review.*Wed 23 Dec.*Couldn’t check lunch.*Only Park Deli’s menu loaded.*Thu 24 Dec.*with Rice/,
 	);
 	assert.doesNotMatch(
 		JSON.stringify(failedMenu),
-		/Chicken wrap|Cancelled|No lunch planned/,
+		/with Greens|Chicken wrap|Cancelled|No lunch planned/,
 	);
 	assert.deepEqual(await savedBases(), ["Greens", "Rice"]);
 	const missingOrders = await server.openHome("U1");
@@ -2067,9 +2371,11 @@ test("after the deadline, Home flags the ordered Rice until the user removes the
 	);
 	await server.restartServer();
 	const lastKnown = await server.openLunchDialog(afterReview, "View order");
+	assert.match(JSON.stringify(lastKnown.home), /Check your last known order/);
+	assert.doesNotMatch(JSON.stringify(lastKnown.home), /Rice|sesame|£15 total/i);
 	assert.match(
 		JSON.stringify(lastKnown.dialog),
-		/last known order.*lists sesame in the Rice.*Last checked/,
+		/last known order.*lists sesame in the Rice.*couldn’t verify your order/,
 	);
 	assert.doesNotMatch(JSON.stringify(await server.openHome("U1")), /⚠️/);
 	assert.match(
@@ -2299,7 +2605,7 @@ test("if the Feedr sign-in expires while opening Full menu, the user can reconne
 	);
 	assert.match(
 		JSON.stringify(await server.openMenu(dialog)),
-		/expired.*Refresh plan.*reconnect/,
+		/expired.*return to Home.*reconnect/,
 	);
 	homeButton(await server.openHome("U1"), "Reconnect Feedr");
 	assert.equal(server.feedrRequests.length, 5);
@@ -2521,7 +2827,7 @@ test("Home shows a substitution, remembers a full cancellation after restart, an
 	}
 });
 
-test("fuelr updates the saved order and its verification time only when Feedr confirms what’s still ordered", async (testContext) => {
+test("fuelr hides an unverified order and keeps its saved items until Feedr confirms what’s still ordered", async (testContext) => {
 	testContext.mock.timers.enable({ apis: ["Date"], now: planLoadedAt });
 	const waterPair = { ...orderedWater, qty: 2, price: 2 };
 	const user = {
@@ -2556,23 +2862,19 @@ test("fuelr updates the saved order and its verification time only when Feedr co
 	);
 	assert.match(
 		JSON.stringify(details),
-		/Last checked.*2 × Water.*Chicken bowl/,
+		/couldn’t verify your order.*Try again/,
 	);
 	assert.doesNotMatch(
 		JSON.stringify(details),
-		/Cancelled on Feedr|no order on Feedr/,
+		/Last checked|Chicken bowl|Water|Cancelled on Feedr|no order on Feedr/,
 	);
 	await using database = await openDatabase(server.databaseUrl);
 	const readSavedLunch = () =>
 		database
 			.selectFrom("lunch")
-			.select(["last_verified_feedr_order", "feedr_order_last_verified_at"])
+			.select("last_verified_feedr_order")
 			.executeTakeFirstOrThrow();
 	const lunchAfterFailedCheck = await readSavedLunch();
-	assert.deepEqual(
-		lunchAfterFailedCheck.feedr_order_last_verified_at,
-		planLoadedAt,
-	);
 	assert.partialDeepStrictEqual(
 		lunchAfterFailedCheck.last_verified_feedr_order,
 		{
@@ -2589,10 +2891,6 @@ test("fuelr updates the saved order and its verification time only when Feedr co
 		/Ordered on Feedr.*2 × Water.*Example Kitchen · £2/,
 	);
 	const lunchAfterSuccessfulCheck = await readSavedLunch();
-	assert.deepEqual(
-		lunchAfterSuccessfulCheck.feedr_order_last_verified_at,
-		new Date(),
-	);
 	const updatedOrder = lunchAfterSuccessfulCheck.last_verified_feedr_order;
 	assert.equal(updatedOrder?.status, "ordered");
 	assert.deepEqual(
@@ -2778,6 +3076,7 @@ test("fuelr checks Feedr when the user chooses Refresh plan and again when the u
 		method: "views.publish",
 		args: {
 			user_id: "U1",
+			hash: "original-home",
 			view: {
 				...homeView(latestPlan, planLoadedAt),
 				private_metadata: linkId,

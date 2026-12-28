@@ -38,25 +38,30 @@ const vendorMenu = z.object({
 		})
 		.nullish(),
 	main: categoryPage.optional().catch(undefined),
-	otherItems: z.object({
-		pageInfo: z.object({ count: z.int().nonnegative() }),
-		items: z
-			.array(
-				z.object({
-					quantityRemaining: z.int().nonnegative().nullable(),
-					liveMenuItem: z.object({ _id: z.string().trim().min(1) }),
-				}),
-			)
-			.optional()
-			.catch(undefined),
-	}),
+	otherItems: z
+		.object({
+			pageInfo: z.object({ count: z.int().nonnegative() }),
+			items: z
+				.array(
+					z.object({
+						quantityRemaining: z.int().nonnegative().nullable(),
+						liveMenuItem: z.object({ _id: z.string().trim().min(1) }),
+					}),
+				)
+				.optional()
+				.catch(undefined),
+		})
+		.optional()
+		.catch(undefined),
 });
 const timeSlot = z.object({
 	startTime: feedrDateTime.nullable(),
 	endTime: feedrDateTime.nullish(),
 	ordersAreOpen: z.boolean().nullish(),
 	ordersCloseTime: feedrDateTime.nullish(),
-	vendorMenus: z.array(vendorMenu).nullish().catch(undefined),
+	// Keep a missing vendor in its original position so GraphQL errors still
+	// refer to the right menu and the other vendors remain usable.
+	vendorMenus: z.array(vendorMenu.catch({})).nullish().catch(undefined),
 });
 const lunchService = z.object({
 	menuIsPublished: z.boolean(),
@@ -79,13 +84,15 @@ export type FeedrTimeSlot = z.input<typeof timeSlot>;
 export type FeedrLunchCalendar = z.input<typeof feedrLunchCalendar>;
 
 function hasItems({ main, otherItems }: z.output<typeof vendorMenu>) {
-	return (main?.pageInfo.count ?? 0) > 0 || otherItems.pageInfo.count > 0;
+	return (
+		(main?.pageInfo.count ?? 0) > 0 || (otherItems?.pageInfo.count ?? 0) > 0
+	);
 }
 
 function deliveryVendors(menus: z.output<typeof vendorMenu>[]) {
 	return menus.flatMap((menu) => {
 		const { vendor, main } = menu;
-		if (main && !hasItems(menu)) return [];
+		if (main && menu.otherItems && !hasItems(menu)) return [];
 		// Dropping an unidentified vendor could make the other vendors look
 		// like the entire menu when fuelr explains why it found no main.
 		const complete =
@@ -151,7 +158,7 @@ export function readLunchCalendar(
 					ordersAreOpen: slot.ordersAreOpen ?? undefined,
 					hasMenuItems: slot.vendorMenus?.some(hasItems)
 						? true
-						: slot.vendorMenus?.every((menu) => menu.main)
+						: slot.vendorMenus?.every((menu) => menu.main && menu.otherItems)
 							? false
 							: undefined,
 				}),

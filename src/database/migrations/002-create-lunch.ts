@@ -14,9 +14,6 @@ export async function up(database: Kysely<unknown>) {
 			"draft_or_verified_order",
 			sql`num_nonnulls(draft_order, last_verified_feedr_order) = 1`,
 		)
-		.addColumn("feedr_order_last_verified_at", "timestamptz", (column) =>
-			column.notNull(),
-		)
 		.addPrimaryKeyConstraint("one_lunch_per_office_date", [
 			"account_id",
 			"feedr_office_id",

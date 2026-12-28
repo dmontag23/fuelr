@@ -1,6 +1,5 @@
 import type { ModalView, SectionBlock } from "@slack/types";
 import {
-	type LunchOrder,
 	type LunchOrderDay,
 	type OrderedFoodWarning,
 	type OrderedItem,
@@ -20,7 +19,6 @@ import {
 	formatDeliveryWindow,
 	formatItemDescription,
 	formatPrice,
-	formatSlackTime,
 	optionList,
 	plainTextSections,
 	planContext,
@@ -129,7 +127,7 @@ function orderWarningDetails(
 				break;
 			case "incomplete-profile":
 				messages.add(
-					`fuelr couldn’t check ${profileSettingNames[conflict.missing]} on Feedr. Choose Refresh plan on Home to try again.`,
+					`fuelr couldn’t check ${profileSettingNames[conflict.missing]} on Feedr. Choose Try again on Home to check Feedr now.`,
 				);
 		}
 	}
@@ -143,19 +141,24 @@ function orderWarningDetails(
 	return messages;
 }
 
+const warningHeading = {
+	ordered: "⚠️ Check your order",
+	"order-unknown": "⚠️ Check your last known order",
+};
+
 function orderWarningSummary(warnings: readonly OrderedFoodWarning[]) {
 	const reasons = new Set(warnings.map(({ conflict }) => conflict.reason));
 	if (reasons.has("allergy"))
-		return "⚠️ Check your order. The vendor lists at least one of your allergens.";
+		return "The vendor lists at least one of your allergens.";
 	if (reasons.has("diet"))
-		return "⚠️ Check your order. This lunch may not meet the dietary preferences you saved on Feedr.";
+		return "This lunch may not meet the dietary preferences you saved on Feedr.";
 	if (reasons.has("unknown-allergens"))
-		return "⚠️ Check your order. Feedr didn’t provide allergen information for every item.";
+		return "Feedr didn’t provide allergen information for every item.";
 	if (reasons.has("unknown-dietaries"))
-		return "⚠️ Check your order. Feedr didn’t provide dietary information for every item.";
+		return "Feedr didn’t provide dietary information for every item.";
 	const conflict = warnings[0]?.conflict;
 	if (conflict?.reason === "incomplete-profile")
-		return `⚠️ Check your order. fuelr couldn’t check ${profileSettingNames[conflict.missing]} on Feedr.`;
+		return `fuelr couldn’t check ${profileSettingNames[conflict.missing]} on Feedr.`;
 }
 
 export function orderSummary(day: LunchOrderDay) {
@@ -163,13 +166,15 @@ export function orderSummary(day: LunchOrderDay) {
 	if (day.status === "cancelled")
 		return { status, details: [planContext("No replacement planned.")] };
 	const warningText = orderWarningSummary(day.foodWarnings);
-	const warning = warningText ? [foodSection(warningText)] : [];
+	const warning = warningText
+		? [foodSection(`${warningHeading[day.status]}. ${warningText}`)]
+		: [];
 	if (day.status === "order-unknown")
 		return {
 			status,
 			details: [
 				...warning,
-				planContext("Choose Refresh plan to check Feedr again."),
+				planContext("Choose Try again to check the order on Feedr."),
 			],
 		};
 	const vendors = new Set(
@@ -194,12 +199,7 @@ export function orderSummary(day: LunchOrderDay) {
 	return { status, details };
 }
 
-function orderedItemBlocks(
-	order: LunchOrder,
-	office: string,
-	soldOutOrderItemIds?: ReadonlySet<number>,
-) {
-	if (order.status === "cancelled") return [planContext(orderLabels.cancelled)];
+function orderedItemBlocks(order: OrderedLunchDay, office: string) {
 	const blocks = [];
 	let previousDelivery: string | undefined;
 	for (const item of order.items) {
@@ -216,7 +216,7 @@ function orderedItemBlocks(
 			previousDelivery = delivery;
 		}
 		blocks.push(foodSection(describeOrderedItem(item, true)));
-		if (soldOutOrderItemIds?.has(item.feedrOrderItemId))
+		if (order.soldOutOrderItemIds.has(item.feedrOrderItemId))
 			blocks.push(
 				planContext(
 					`${item.name} is still ordered. It’s sold out, so you may not get it back if you cancel.`,
@@ -252,11 +252,11 @@ export function lunchOrderView(day: LunchOrderDay, office: string): ModalView {
 	if (day.status !== "cancelled" && day.foodWarnings.length) {
 		const weekday = day.date.toLocaleString("en-GB", { weekday: "long" });
 		const warnings = orderWarningDetails(day.foodWarnings, weekday);
-		const heading =
-			day.status === "ordered"
-				? "⚠️ Check your order"
-				: "⚠️ Check your last known order";
-		view.blocks.push(...plainTextSections([heading, ...warnings].join("\n")));
+		view.blocks.push(
+			...plainTextSections(
+				[warningHeading[day.status], ...warnings].join("\n"),
+			),
+		);
 		if (day.status === "ordered")
 			view.blocks.push(
 				planContext("fuelr hasn’t changed your order on Feedr."),
@@ -268,29 +268,15 @@ export function lunchOrderView(day: LunchOrderDay, office: string): ModalView {
 			foodSection(
 				day.problem === "office-unknown"
 					? "Feedr didn’t confirm which office this order is for. Check the delivery address on Feedr."
-					: "fuelr couldn’t verify your order. Choose Refresh plan on Home to try again.",
+					: "fuelr couldn’t verify your order. Choose Try again on Home to check Feedr now.",
 			),
 		);
-		if (day.lastCheck)
-			view.blocks.push(
-				{ type: "divider" },
-				{
-					type: "section",
-					text: {
-						type: "mrkdwn",
-						text: `Last checked ${formatSlackTime(day.lastCheck.checkedAt, "date-and-time")}`,
-					},
-				},
-				...orderedItemBlocks(day.lastCheck.order, office),
-			);
 	} else if (day.status === "cancelled") {
 		view.blocks.push(foodSection(cancellationMessage(day.date)));
 		if (day.creditPence !== undefined)
 			view.blocks.push(planContext(creditSummary(day)));
 	} else {
-		view.blocks.push(
-			...orderedItemBlocks(day, office, day.soldOutOrderItemIds),
-		);
+		view.blocks.push(...orderedItemBlocks(day, office));
 		const change = orderChange(day);
 		if (change) view.blocks.push(planContext(change));
 		const amounts = orderAmounts(day);

@@ -34,6 +34,7 @@ export type VerifiedFeedrUser = LunchPlan["account"] & {
 	companyId: string;
 	userId: string;
 	timeZone: string;
+	hasLunchReadErrors?: boolean;
 	lunchCalendar: readonly LunchAvailability[] | undefined;
 	lunchOrders: LunchOrderHistory | undefined;
 	profile: FeedrProfile;
@@ -47,13 +48,13 @@ export interface ConnectedAccount extends VerifiedFeedrAccount {
 type ReadConnectedAccount<T> = (
 	account: ConnectedAccount,
 	saveFeedrSession: (session: string) => Promise<void>,
-) => Promise<T | "session-expired">;
+) => Promise<T | "session-expired" | "stale" | undefined>;
 
 export type LoadLunchPlan = (
 	account: ConnectedAccount,
 	saveFeedrSession: (session: string) => Promise<void>,
 	verifiedUser?: VerifiedFeedrUser,
-) => Promise<LunchPlan | "session-expired">;
+) => Promise<LunchPlan | "session-expired" | "stale" | undefined>;
 export type SignInResult =
 	"connected" | "already-linked" | "different-account" | "superseded";
 export type AccountAccess = ReturnType<typeof createAccountAccess>;
@@ -233,7 +234,13 @@ export function createAccountAccess(
 					: await encryptFeedrSession(feedrSessionKey, identities, session);
 			const result = await database
 				.updateTable("account")
-				.set({ encrypted_feedr_session: replacement })
+				.set({
+					encrypted_feedr_session: replacement,
+					// Reconnecting after expiry keeps the link. Discard any plan
+					// still loading with the expired session.
+					plan_revision:
+						replacement === null ? sql<number>`plan_revision + 1` : undefined,
+				})
 				.where("slack_link_id", "=", linkId)
 				.where("encrypted_feedr_session", "=", currentSession)
 				.executeTakeFirst();
@@ -241,7 +248,7 @@ export function createAccountAccess(
 				throw new Error("The Feedr session changed.");
 			if (replacement) currentSession = replacement;
 		}
-		let data: T | "session-expired" | undefined;
+		let data: T | "session-expired" | "stale" | undefined;
 		try {
 			const feedrSession = await decryptFeedrSession(
 				feedrSessionKey,
@@ -264,7 +271,8 @@ export function createAccountAccess(
 			data = undefined;
 		}
 		const link = await currentLink(member);
-		if (link?.linkId !== linkId) return { status: "stale" } as const;
+		if (link?.linkId !== linkId || data === "stale")
+			return { status: "stale" } as const;
 		if (link.sessionExpired)
 			return { status: "session-expired", linkId } as const;
 		if (!data || data === "session-expired") {

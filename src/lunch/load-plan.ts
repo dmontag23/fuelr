@@ -3,7 +3,8 @@ import { type Insertable, type Kysely, sql } from "kysely";
 import type { LoadLunchPlan } from "#src/accounts/account-access.ts";
 import type { Database } from "#src/database/postgres.ts";
 import { readConnectedFeedrUser } from "#src/feedr/account.ts";
-import { type OrderCheck, reconcileLunchOrders } from "./orders.ts";
+import type { LunchAvailability } from "./availability.ts";
+import { type LunchOrder, reconcileLunchOrders } from "./orders.ts";
 import {
 	draftSnapshot,
 	type LunchDay,
@@ -39,45 +40,70 @@ function draftCheckIncomplete(day: LunchDay) {
 	);
 }
 
+function partialMenu(day: LunchAvailability | undefined) {
+	if (day?.status === "unknown") return { loadedVendorNames: [] };
+	if (day?.status !== "scheduled") return;
+	const menus = day.deliveries.flatMap((delivery) => delivery.vendors);
+	const checkedVendors = menus.flatMap(({ id, name, mains }) =>
+		id && name && mains ? [name] : [],
+	);
+	if (checkedVendors.length < menus.length)
+		return { loadedVendorNames: [...new Set(checkedVendors)] };
+}
+
 export function createLunchPlanLoader(
 	database: Kysely<Database>,
 	profileCheckKey: ArrayBuffer,
 ): LoadLunchPlan {
 	return async (account, saveFeedrSession, verifiedUser) => {
+		// A second server can start a refresh while Feedr is responding.
+		// Check the revision before saving so a late reply can’t replace the newer plan.
+		const planCheck = await database
+			.updateTable("account")
+			.set((expression) => ({
+				plan_revision: expression("plan_revision", "+", 1),
+			}))
+			.where("id", "=", account.accountId)
+			.where("slack_link_id", "=", account.linkId)
+			.where("encrypted_feedr_session", "is not", null)
+			.returning("plan_revision")
+			.executeTakeFirst();
+		if (!planCheck) return "stale";
+
 		const user = await readConnectedFeedrUser(
 			account,
 			saveFeedrSession,
 			verifiedUser,
-		);
+		).catch(() => undefined);
 		if (user === "session-expired") return user;
-		const {
-			name,
-			company,
-			office,
-			officeId,
-			timeZone,
-			lunchCalendar,
-			lunchOrders,
-		} = user;
-		const today = Temporal.Instant.fromEpochMilliseconds(Date.now())
-			.toZonedDateTimeISO(timeZone)
-			.toPlainDate()
-			.toString();
-		const officeKey = {
-			account_id: account.accountId,
-			feedr_office_id: officeId,
-		};
-
-		const days = await database.transaction().execute(async (transaction) => {
-			// Someone may have switched accounts or disconnected during the Feedr read.
+		return database.transaction().execute(async (transaction) => {
 			const connection = await transaction
 				.selectFrom("account")
 				.select("feedr_profile_fingerprint")
 				.where("id", "=", account.accountId)
 				.where("slack_link_id", "=", account.linkId)
-				.where("encrypted_feedr_session", "is not", null)
+				.where("plan_revision", "=", planCheck.plan_revision)
 				.forUpdate()
-				.executeTakeFirstOrThrow();
+				.executeTakeFirst();
+			if (!connection) return "stale" as const;
+			if (!user || (!user.lunchCalendar && !user.lunchOrders)) return;
+			const {
+				name,
+				company,
+				office,
+				officeId,
+				timeZone,
+				lunchCalendar,
+				lunchOrders,
+			} = user;
+			const today = Temporal.Instant.fromEpochMilliseconds(Date.now())
+				.toZonedDateTimeISO(timeZone)
+				.toPlainDate()
+				.toString();
+			const officeKey = {
+				account_id: account.accountId,
+				feedr_office_id: officeId,
+			};
 
 			const currentProfileFingerprint = calculateProfileFingerprint(
 				profileCheckKey,
@@ -101,38 +127,56 @@ export function createLunchPlanLoader(
 					sql<string>`to_char(delivery_date, 'YYYY-MM-DD')`.as("date"),
 					"draft_order",
 					"last_verified_feedr_order",
-					"feedr_order_last_verified_at",
 				])
 				.where((where) => where.and(officeKey))
 				.execute();
-			const previousOrderChecks = new Map<string, OrderCheck>();
+			const previousOrders = new Map<string, LunchOrder>();
 			const savedDrafts = new Map<string, SavedDraft>();
 			for (const lunch of savedLunches) {
-				if (lunch.last_verified_feedr_order) {
-					previousOrderChecks.set(lunch.date, {
-						order: lunch.last_verified_feedr_order,
-						checkedAt: lunch.feedr_order_last_verified_at,
-					});
-				}
+				if (lunch.last_verified_feedr_order)
+					previousOrders.set(lunch.date, lunch.last_verified_feedr_order);
 				if (lunch.draft_order) {
 					const draft = savedDraftSchema.safeParse(lunch.draft_order);
 					if (draft.success) savedDrafts.set(lunch.date, draft.data);
 				}
 			}
+			// A missing calendar entry tells us nothing about whether lunch was cancelled.
+			const calendar = new Map(
+				lunchCalendar?.map((day) => [day.date.toString(), day]),
+			);
+			for (const date of savedDrafts.keys()) {
+				if (!calendar.has(date))
+					calendar.set(date, {
+						date: Temporal.PlainDate.from(date),
+						status: "unknown",
+					});
+			}
 			const { days: checkedDays, verifiedOrders } = reconcileLunchOrders(
-				lunchCalendar,
+				[...calendar.values()],
 				lunchOrders,
-				previousOrderChecks,
+				previousOrders,
 				today,
 				user.profile,
 			);
-			if (!checkedDays.length && (!lunchCalendar || !lunchOrders))
-				throw new Error("Feedr did not return the lunch plan.");
-			const days = checkedDays.map((day) => {
-				if (day.status !== "scheduled") return day;
-				const previousDraft = savedDrafts.get(day.date.toString());
-				return prepareDraft(day, user.profile, previousDraft, profileChanged);
+			const days = checkedDays.map((day): LunchDay => {
+				const date = day.date.toString();
+				const lunch =
+					day.status === "scheduled"
+						? prepareDraft(
+								day,
+								user.profile,
+								savedDrafts.get(date),
+								profileChanged,
+							)
+						: day;
+				return { ...lunch, partialMenu: partialMenu(calendar.get(date)) };
 			});
+			const hasFailedChecks =
+				!lunchCalendar ||
+				!lunchOrders ||
+				!currentProfileFingerprint ||
+				user.hasLunchReadErrors ||
+				days.some((day) => day.partialMenu || draftCheckIncomplete(day));
 
 			const updatedLunches: Insertable<Database["lunch"]>[] = [];
 			const obsoleteDraftDates: string[] = [];
@@ -151,9 +195,8 @@ export function createLunchPlanLoader(
 								? JSON.stringify(draftSnapshot(day))
 								: null,
 						last_verified_feedr_order: verifiedOrder
-							? JSON.stringify(verifiedOrder.order)
+							? JSON.stringify(verifiedOrder)
 							: null,
-						feedr_order_last_verified_at: lunchOrders.checkedAt,
 					});
 				} else if (savedDrafts.has(date)) {
 					obsoleteDraftDates.push(date);
@@ -195,15 +238,15 @@ export function createLunchPlanLoader(
 								last_verified_feedr_order: ref(
 									"excluded.last_verified_feedr_order",
 								),
-								feedr_order_last_verified_at: ref(
-									"excluded.feedr_order_last_verified_at",
-								),
 							})),
 					)
 					.execute();
 			}
-			return days;
+			return {
+				account: { name, company, office, officeId },
+				days,
+				hasFailedChecks,
+			};
 		});
-		return { account: { name, company, office, officeId }, days };
 	};
 }

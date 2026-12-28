@@ -288,6 +288,8 @@ Turn on **Prepare draft orders daily** and choose **09:00 · London office time*
 
 At 09:00, fuelr checks upcoming menus and orders on Feedr. It prepares a draft for each office day when ordering is open and you haven’t already ordered or skipped lunch. It keeps the food you chose if it’s still available and looks for a better match to your goals for the rest. It never orders automatically.
 
+**What if Feedr is down at 09:00?** fuelr retries the scheduled check even if Slack is closed. If only Tuesday’s menu fails, Monday’s draft is ready to review while fuelr tries again for Tuesday. Turning off daily preparation stops those retries.
+
 If the user tries to change the start time to 08:30 and the change fails, fuelr reports the actual schedule. For example, “The change to 08:30 didn’t save. fuelr will still prepare drafts at 09:00.”
 
 Turning off **Prepare draft orders daily** stops the scheduled check. fuelr still prepares drafts from the latest Feedr menus when you sign in, open **Home**, or choose **Refresh plan**.
@@ -308,14 +310,14 @@ Set [daily preparation to 09:00 London time](#case-08). Ordering opens for Monda
 
 Open the message on a phone or laptop. It’s the same message, even if you dismissed the banner. Choose [**Review both orders**](#case-35) or **Open lunch plan** to pick just Monday.
 
-At 10:15, [a follow-up check](#case-11) finds that Monday’s bowl sold out. A new message explains [what replaced it](#case-29). The earlier message stays in your history and loses its outdated buttons. An [old review](#case-38) can’t order the replacement without your agreement.
+The [next daily check](#case-08) finds that Monday’s bowl sold out. A new message explains [what replaced it](#case-29). The earlier message stays in your history and loses its outdated buttons. An [old review](#case-38) can’t order the replacement without your agreement.
 
 If no main can replace the bowl, the update says “Mon 21 Dec · No lunch planned” and gives the ordering deadline if Feedr supplied one. Open the lunch to see why. Later checks don’t repeat the same warning.
 
 Try replying “What other mains are available?” in each [thread](#case-03).
 
 - **09:02 summary.** fuelr asks “Which date?” Reply “Tuesday” to see Tuesday’s other mains. If you then say “Add Water”, fuelr updates Tue 22 Dec to £16 without asking again.
-- **10:15 update.** It covers Monday alone, so fuelr shows Monday’s available mains straight away.
+- **Replacement update.** It covers Monday alone, so fuelr shows Monday’s available mains straight away.
 
 **What if the message fails?** Suppose Slack couldn’t accept the 09:02 message. If you opened Home and saw both drafts before the retry, there’s nothing left to send. If you reviewed only Monday, the retry covers Tuesday alone. fuelr leaves out any draft you skipped or ordered, any draft it replaced, and any date whose ordering deadline passed.
 
@@ -356,17 +358,17 @@ fuelr shows a deadline only if Feedr supplies one. If Wednesday’s menu becomes
 
 <a id="case-11"></a>
 
-### 11 · Open Monday’s lunch when Feedr isn’t responding
+### 11 · Open the lunch plan when Feedr isn’t responding
 
-At 09:00, fuelr prepared Monday’s £15 draft order. At 10:00, you open **Lunch plan**. Feedr returns Tuesday’s menu but doesn’t respond for Monday.
+At 09:00, fuelr prepared Monday’s £15 Chicken bowl. At 10:00, you open **Home**.
 
-“Feedr didn’t respond for Monday. You’re seeing the 09:00 draft. The menu, prices, your credit, or your orders may have changed since then. No order or cancellation request was sent.”
+- **Feedr doesn’t respond.** Home says “Couldn’t load your lunch plan from Feedr. Your account is still connected. Try again in a few minutes.” Choose **Try again** to refresh the plan. **Settings** still lets you disconnect.
+- **Only Monday’s menu fails.** Monday shows **Couldn’t check lunch**. The bowl stays saved, but you can’t review it or change an order for Monday until fuelr can check it. You can still review Tuesday’s lunch.
+- **Only Park Deli’s menu fails.** Suppose you had a draft order for a Chicken wrap from Park Deli instead. You see “Only Example Kitchen’s menu loaded.” fuelr keeps the wrap saved until it can check whether it’s still available.
 
-You can read the earlier draft order. **Try again** asks Feedr for Monday’s menu, stock, credit, order status, and cancellation options. Until fuelr can verify those details, it won’t place or cancel an order for Monday. Meanwhile, fuelr can prepare Tuesday’s draft order from Tuesday’s menu.
+Choose **Try again** or reopen **Home**. If the bowl is still available and fits your requirements, it reappears. If Feedr confirms it sold out, fuelr can [suggest a replacement](#case-29). A failed visit to Home never starts a background check.
 
-If Park Deli’s menu alone fails to load, the user sees “Only Example Kitchen’s menu loaded.” fuelr keeps any Park Deli draft until it can check again.
-
-If the connection failed after fuelr sent an order, fuelr first tries to find out whether Feedr accepted the order. See [scenario 46](#case-46).
+**When does fuelr try again on its own?** If [daily preparation](#case-08) was due, fuelr finishes that work. If it already sent [an order](#case-46), a cancellation, or [a profile change](#case-60), it checks what happened without repeating the request.
 
 [Scenario index](#review-index) · [Example menu](#review-example) · [User stories](#review-stories)
 
@@ -1068,7 +1070,7 @@ Choose Park Deli for Monday, then add Halal. Only Water qualifies there. fuelr o
 
 Select Kosher. Monday shows **⚠️ No lunch planned** and “No available main is labelled Kosher.” Remove Kosher and fuelr prepares draft orders again for days that had no suitable lunch.
 
-Suppose the salad sells out and the user has selected Soybeans and Halal. **Lunch details** shows that both remaining mains list soybeans and both lack a Halal label. A dish can appear in more than one count. **Full menu** shows the reasons for each dish and required choice. If the vendor omits allergen information, fuelr says it’s missing and makes no claim about which allergens the dish contains.
+Suppose the salad sells out and the user has selected Soybeans and Halal. **Lunch details** shows “Soybeans listed · 2 of 2 mains” and “Not labelled Halal · 2 of 2 mains”. **Full menu** shows the reasons for each dish and required choice. If the vendor omits allergen information, fuelr says it’s missing and makes no claim about which allergens the dish contains.
 
 <a id="case-63"></a>
 

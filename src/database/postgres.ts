@@ -23,6 +23,7 @@ export interface Database {
 		slack_linked_at: Date | null;
 		encrypted_feedr_session: Buffer | null;
 		feedr_profile_fingerprint: Buffer | null;
+		plan_revision: Generated<number>;
 	};
 	lunch: {
 		account_id: string;
@@ -38,7 +39,6 @@ export interface Database {
 			string | null,
 			string | null
 		>;
-		feedr_order_last_verified_at: Date;
 	};
 }
 

@@ -14,6 +14,9 @@ export async function up(database: Kysely<unknown>) {
 		.addColumn("slack_linked_at", "timestamptz")
 		.addColumn("encrypted_feedr_session", "bytea")
 		.addColumn("feedr_profile_fingerprint", "bytea")
+		.addColumn("plan_revision", "integer", (column) =>
+			column.notNull().defaultTo(0),
+		)
 		.addCheckConstraint(
 			"complete_slack_link",
 			sql`num_nonnulls(slack_workspace_id, slack_user_id, slack_link_id, slack_linked_at) in (0, 4)`,

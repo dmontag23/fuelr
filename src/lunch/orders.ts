@@ -26,7 +26,6 @@ export interface OrderedItem extends FoodLabels {
 export type OrderCheckProblem = "unknown" | "office-unknown";
 
 export interface LunchOrderHistory {
-	checkedAt: Date;
 	throughDate: Temporal.PlainDate;
 	itemsByDate: ReadonlyMap<string, readonly OrderedItem[] | OrderCheckProblem>;
 	soldOutOrderItemIds: ReadonlySet<number>;
@@ -38,11 +37,6 @@ interface AcceptedOrder {
 }
 
 export type LunchOrder = AcceptedOrder | { status: "cancelled" };
-
-export interface OrderCheck {
-	checkedAt: Date;
-	order: LunchOrder;
-}
 
 export interface OrderedFoodWarning {
 	foodName: string;
@@ -79,7 +73,6 @@ export type LunchOrderDay = {
 			status: "order-unknown";
 			foodWarnings: readonly OrderedFoodWarning[];
 			problem: OrderCheckProblem;
-			lastCheck?: OrderCheck;
 	  }
 );
 
@@ -105,7 +98,7 @@ function orderedDeliveryStatus(
 export function reconcileLunchOrders(
 	calendar: readonly LunchAvailability[] | undefined,
 	history: LunchOrderHistory | undefined,
-	previousChecks: ReadonlyMap<string, OrderCheck>,
+	previousOrders: ReadonlyMap<string, LunchOrder>,
 	today: string,
 	profile: FeedrProfile,
 ) {
@@ -115,11 +108,11 @@ export function reconcileLunchOrders(
 	);
 	const dates = new Set([
 		...availabilityByDate.keys(),
-		...previousChecks.keys(),
+		...previousOrders.keys(),
 		...(history?.itemsByDate.keys() ?? []),
 	]);
 	const days: (LunchAvailability | LunchOrderDay)[] = [];
-	const verifiedOrders = new Map<string, OrderCheck>();
+	const verifiedOrders = new Map<string, LunchOrder>();
 	for (const date of [...dates].sort()) {
 		if (date < today) continue;
 		const availability = availabilityByDate.get(date);
@@ -131,47 +124,40 @@ export function reconcileLunchOrders(
 					? availability.feedrMenuDate
 					: undefined,
 		};
-		const lastCheck = previousChecks.get(date);
+		const previousOrder = previousOrders.get(date);
 		const items = history?.itemsByDate.get(date);
 		if (
 			!history ||
 			typeof items === "string" ||
-			date > history.throughDate.toString() ||
-			(lastCheck && lastCheck.checkedAt > history.checkedAt)
+			date > history.throughDate.toString()
 		) {
 			days.push({
 				...day,
 				status: "order-unknown",
 				problem: typeof items === "string" ? items : "unknown",
-				lastCheck,
 				foodWarnings:
-					lastCheck?.order.status === "ordered"
-						? checkOrderedFood(lastCheck.order.items, profile)
+					previousOrder?.status === "ordered"
+						? checkOrderedFood(previousOrder.items, profile)
 						: [],
 			});
 			continue;
 		}
 		if (items) {
 			const order: AcceptedOrder = { status: "ordered", items };
-			verifiedOrders.set(date, { order, checkedAt: history.checkedAt });
+			verifiedOrders.set(date, order);
 			days.push({
 				...day,
 				...order,
 				foodWarnings: checkOrderedFood(items, profile),
 				orderingStatus: orderedDeliveryStatus(availability, items),
 				previousItems:
-					lastCheck?.order.status === "ordered"
-						? lastCheck.order.items
-						: undefined,
+					previousOrder?.status === "ordered" ? previousOrder.items : undefined,
 				soldOutOrderItemIds: history.soldOutOrderItemIds,
 			});
-		} else if (lastCheck) {
+		} else if (previousOrder) {
 			// Only a complete history can confirm a cancellation. Keep the day
 			// paused until the user asks for a draft or orders on Feedr again.
-			verifiedOrders.set(date, {
-				order: { status: "cancelled" },
-				checkedAt: history.checkedAt,
-			});
+			verifiedOrders.set(date, { status: "cancelled" });
 			days.push({ ...day, status: "cancelled" });
 		} else if (availability) {
 			days.push(availability);

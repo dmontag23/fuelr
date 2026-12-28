@@ -2,20 +2,26 @@
 
 Start with the [Slack app setup](../README.md#slack-app-setup). Use fictional accounts and lunches in automated tests. For manual checks in Slack, sign in with an authorised Feedr account.
 
-**Build towards one confirmed order first.** In [scenario 13](user-stories.md#case-13), a user with no nutrition goal gets a £13 Chicken bowl with Rice. That lunch lets a reviewer test sign-in, planning, confirmation, and recovery together before the app needs estimates, an editor, or Messages.
+**First prove that a user can order one lunch safely.** The [£13 bowl with Rice](user-stories.md#case-13) needs no nutrition goal, editing, or conversation. It tests the most consequential decision in fuelr. If Feedr stops responding after the user confirms the bowl, can fuelr tell whether it was ordered without buying it twice?
 
-| In order               | What becomes possible                                   |
-| ---------------------- | ------------------------------------------------------- |
-| [B2–B4](#connect)      | Return to the right account on any device.              |
-| [C1–C6](#first-draft)  | Open Home and get a suitable draft from the real menu.  |
-| [D1–D4](#order)        | Confirm one order and verify what Feedr accepted.       |
-| [E1–E4](#goals)        | Get a lunch that fits ranked nutrition goals.           |
-| [F1–F4](#edit)         | Change a draft without losing other choices.            |
-| [G1–G3](#conversation) | Ask about lunch and make edits in a private thread.     |
-| [H1–H5](#morning)      | Prepare lunches on schedule and review several at once. |
-| [I1–I4](#changes)      | Add to, cancel, or replace an existing order.           |
-| [J1–J3](#preferences)  | Set food rules, allow repeats, and use spare credit.    |
-| [K1–K2](#profile)      | Update allergies and dietary preferences on Feedr.      |
+| In order               | What the user can do                                               |
+| ---------------------- | ------------------------------------------------------------------ |
+| [B2–B4](#connect)      | Connect Feedr once and return on any device.                       |
+| [C1–C6](#first-draft)  | Review a suitable lunch from the real menu.                        |
+| [D1–D3](#order)        | Confirm one order and find out what Feedr accepted.                |
+| [E1–E4](#goals)        | Set nutrition goals and get a lunch that fits.                     |
+| [F1–F5](#morning)      | Get a private Slack update on schedule and order from it.          |
+| [G1–G4](#edit)         | Edit a draft in Home and keep those choices when the menu changes. |
+| [H1–H4](#conversation) | Ask for a change in a thread and add to an existing order.         |
+| [I1–I3](#changes)      | Cancel or replace ordered food and hear when a main returns.       |
+| [J1–J3](#preferences)  | Set food rules, allow repeats, and use spare credit.               |
+| [K1–K2](#profile)      | Update allergies and dietary preferences on Feedr.                 |
+
+## Why this order?
+
+- **[Order lunch](user-stories.md#story-1) by F5.** A user can open Friday’s private message, review Monday’s £15 bowl against a 50 g goal, and confirm it. The buttons use the same review as Home. Neither typing a reply nor building a custom lunch is required.
+- **[Change Tuesday’s lunch](user-stories.md#story-2) by H4.** First let the user select exact portions in Home. Then make adding just the £2 Peas work on a placed order. A typed request can use those same decisions. Replacing an item comes later because it can also require a cancellation.
+- **[Save preferences](user-stories.md#story-3) by K2.** Apply food rules to both drafts and proposed changes. Feedr restrictions already protect every lunch from C4. Saving a change to those restrictions through fuelr needs its own confirmation and recovery across all dates.
 
 ## How to use this plan
 
@@ -24,6 +30,7 @@ Each numbered heading is one proposed PR. Its check gives a concrete example. Th
 - **Keep a decision and its proof together.** A two-date confirmation includes the result for each date. Recovering a lost receipt gets a separate PR because testing it requires interrupting the service.
 - **Adjust the boundaries as the code takes shape.** Split a PR if a second decision could ship independently and needs different evidence. Combine adjacent steps if one would only prepare unused code for the next.
 - **Include only what the outcome needs.** Add each permission, migration, and [retention rule](data-model.md#retention) with its first use. Extend earlier checks when a new feature affects them. Keep unfinished actions out of Slack.
+- **Decide who retries.** If lunch won’t load, the user tries again. After a restart, fuelr resumes checks on uncertain changes, scheduled runs, and pending private updates. If a change might have reached Feedr, check the result without sending the change again.
 - **Verify each change.** Run `npm run check`. Use signed Slack requests, simulated Feedr responses, a controlled clock, and real PostgreSQL for concurrency. CI needs no live credentials. For a visible change, include a short Slack walkthrough and expected result in the PR. A focused automated test is enough for an internal decision or failure.
 - **Keep live changes separate from merging.** Use the [live checks](#live-checks) before enabling each type of Feedr change. [Hosting](#handover) can proceed independently.
 
@@ -94,93 +101,124 @@ When the user signs in, opens **Home**, or chooses **Refresh plan**, choose the 
 
 - Get the £13 bowl with Rice. Add Kosher on the simulated website. Home counts **No lunch planned** once and explains why. Check that **Lunch details** names the restrictions when different mains fail for different reasons. Remove Kosher and get the bowl back. Never prepare a new order for an ordered or closed date. [01](user-stories.md#case-01) · [13](user-stories.md#case-13) · [62](user-stories.md#case-62)
 
-### C6 · Keep other dates usable when a check fails
+### C6 · Keep other dates usable when a lunch won’t load
 
-Keep the last verified lunch and check time. Block changes to unchecked food. **Try again** and the service timer retry missing reads. A late result cannot overwrite a newer lunch or Home view.
+If Feedr is unreachable, offer **Try again** and **Settings**. If only part of the plan fails, keep saved lunches, hide unverified food, and leave other dates usable. Reopening Home also checks Feedr. A failed visit to Home never starts a background check.
 
-- Lose Monday’s menu at 10:00. Show its 09:00 draft and prepare Tuesday. Lose only Park Deli’s menu and keep its draft until the next successful check. [11](user-stories.md#case-11) · [64](user-stories.md#case-64)
+- Lose Monday’s menu at 10:00. Hide its saved bowl and prepare Tuesday. Lose only Park Deli’s menu and verify that fuelr keeps the saved wrap until it can check again. [11](user-stories.md#case-11)
+- Simulate a full outage, restart, and advance the clock. Verify that only a user action fetches the plan again. Return an older response last and check that it can’t overwrite newer lunches or a newer Slack screen.
 
 <a id="order"></a>
 
 ## D · Place one order from Home
 
-Use simulated checkout through D3. An order can reach Feedr only after [the checkout checks](#live-checks) pass.
+Start with a normal Feedr checkout the user intended to make. Check which details identify the purchase, what shows employer credit used, and what evidence remains if the reply is lost. Use sanitised examples in tests. Keep credentials, recordings, and personal data out of Git.
 
-### D1 · Detect changes to a reviewed lunch
+### D1 · Decide whether one confirmation can proceed
 
-Bind the [exact terms](data-model.md#review) to the current account and link in `review_part`. Compare them with the saved proposal and a fresh Feedr check. Return a new review if the terms changed. Test this decision before enabling the confirmation button.
+Save the [exact terms](data-model.md#review) in `review_part` when the user opens a review. On confirmation, check Feedr before locking the account. In one short transaction, check the Slack link, latest proposal, current terms, and any pending order. Allow one caller to proceed. Test this decision without sending a purchase.
 
-- Recheck the £13 bowl. A £1 price drop or a different delivery requires a new review. Moving Rice down the menu changes nothing. Unknown credit and payment requests block checkout. [34](user-stories.md#case-34) · [36](user-stories.md#case-36) · [37](user-stories.md#case-37) · [38](user-stories.md#case-38)
+- A £1 price drop or a different delivery requires a new review. Moving Rice down the menu changes nothing. If Feedr fails to respond, ask for a new confirmation when it’s available. [34](user-stories.md#case-34) · [36](user-stories.md#case-36) · [37](user-stories.md#case-37)
+- Race two reviews of the £13 bowl, then repeat the winning press. Exactly one confirmation succeeds. Closing a review, missing credit, a payment request, or having only £12 left must allow none. [38](user-stories.md#case-38)
 
-### D2 · Accept a confirmation once
+### D2 · Send one purchase and check what Feedr accepted
 
-Accept **Place order** only for a current, fully covered review. In one short PostgreSQL transaction, recheck ownership and revisions, then let one confirmation proceed. Record the attempt before sending. Show the result on Home. Closing the review sends nothing.
+Record the attempt before making the request. Use the real checkout code with simulated HTTP responses. Omit payments and top-ups. Match the receipt to each item, quantity, option, and price. Record Feedr’s references, employer credit used, and any personal cost. Leave live checkout disabled.
 
-- Race two current reviews, then repeat the winning press. The simulator sees one purchase. With only £12 left for the bowl, it sees none and the user sees the £1 shortfall. [34](user-stories.md#case-34) · [38](user-stories.md#case-38)
+- Verify a £13 order, a refusal, an unexpected amount due, and a receipt missing a portion or price. If the reply is lost, block another purchase for that date. Tuesday still works. [34](user-stories.md#case-34) · [46](user-stories.md#case-46) · [47](user-stories.md#case-47)
 
-### D3 · Resolve a missing or partial receipt
+### D3 · Resolve interrupted orders and enable checkout
 
-Save progress per item. The timer checks [uncertain results](data-model.md#results) without repeating a purchase, including after restart or reconnection. Block further purchases on that date until acceptance is known. Offer **Contact Feedr** with a message the user can review.
+Start the service timer here. Once an order might have reached Feedr, the user can close Slack and still expect an answer. Save the next check time with the [uncertain order](data-model.md#results). After a restart or reconnection, check Feedr’s progress and order history without repeating the purchase. Show the result on Home. Offer **Contact Feedr** when the user needs help. Enable **Place order** only for combinations that pass the [live checks](#live-checks).
 
-- Interrupt checkout before and after recording the attempt. Distinguish unsent food, missing acceptance, and an accepted order awaiting its price. Empty history cannot settle an uncertain purchase. Tuesday still works. [05](user-stories.md#case-05) · [46](user-stories.md#case-46) · [47](user-stories.md#case-47)
-
-### D4 · Send a confirmed order to Feedr
-
-Use the same order flow for Feedr’s checkout request, progress lookup, and receipt. Omit payments and top-ups. Check the actual items, quantities, options, employer credit used, and any unexpected amount due.
-
-- Replay sanitised responses through the real request code. Verify the £13 order, a lost reply, and an unexpected personal charge. None of those responses can trigger a second purchase. [34](user-stories.md#case-34) · [46](user-stories.md#case-46) · [47](user-stories.md#case-47)
+- Stop the service before and after recording a possible send. Distinguish unsent food, missing acceptance, and an accepted order awaiting its price. An empty history cannot settle an uncertain purchase. Verify one live order from the same review. [05](user-stories.md#case-05) · [46](user-stories.md#case-46) · [47](user-stories.md#case-47)
 
 <a id="goals"></a>
 
 ## E · Match the user’s nutrition goals
 
-### E1 · Explain the figures for each portion
+### E1 · Explain Feedr’s figures for each portion
 
 Show **Nutrition for this lunch** and the same figures in **Full menu**. Track what each figure includes. Keep known figures for ordered food that disappears from the menu.
 
 - Two juices cost £4 and supply 176 kcal and zero fat. Count each option once. Withhold only the affected total if the vendor’s figures might already include Rice. Check the breakdown on a phone. [18](user-stories.md#case-18) · [19](user-stories.md#case-19) · [20](user-stories.md#case-20) · [21](user-stories.md#case-21)
 
-### E2 · Fill gaps with labelled estimates
+### E2 · Choose the best whole lunch for a list of goals
+
+Compare whole lunches across vendors, including required options, extras, and any mix of distinct sides and drinks. Honour exact choices. Compare goals in priority order, aiming for a target, maximising, or minimising each figure. Apply the [tie rules](application-logic.md#saved-rules). Test the planner with known, missing, and estimated figures before connecting the settings screen.
+
+- With the example estimates, a 50 g protein goal picks the £15 bowl. At £13 credit, get salad and Peas. With £18 restored, a 45 g goal picks the £14 wrap and a 500 kcal goal picks the £11 salad. [12](user-stories.md#case-12) · [13](user-stories.md#case-13) · [16](user-stories.md#case-16) · [21](user-stories.md#case-21) · [53](user-stories.md#case-53)
+
+### E3 · Set priorities for all lunches or one date
+
+Let the user set, rank, or remove goals for calories, protein, carbs, and fat in **Settings → Edit goals**. A date can override the saved list. Reconsider affected drafts. Show active goals in priority order and explain when figures are missing.
+
+- Set a 45 g protein target for all lunches and 40 g for Monday. Monday gets the salad. Tuesday gets the wrap. Clear Monday’s override and check that both days get the wrap. Reverse two priorities. Remove all goals and check that nutrition stays hidden until requested. [53](user-stories.md#case-53) · [54](user-stories.md#case-54) · [55](user-stories.md#case-55)
+
+### E4 · Fill gaps with labelled estimates
 
 Introduce the optional language service for missing figures. Mark estimates and totals that use them. Explain data use in **Privacy** and keep saved restrictions out of requests.
 
 - With the example estimates, the bowl with Rice and Extra chicken has about 686 kcal and 50 g of protein. Disable estimates. The vendor’s figures stay available. Missing figures say **Unavailable**. [06](user-stories.md#case-06) · [19](user-stories.md#case-19) · [21](user-stories.md#case-21)
 
-### E3 · Choose the best whole lunch
+<a id="morning"></a>
 
-Let the user set or remove a lunch target in **Settings → Edit goals**. Store it as the first entry in the account’s goal list. Compare whole lunches across vendors, including required options, extras, and any mix of distinct sides and drinks. Apply the [tie rules](application-logic.md#saved-rules) and explain any fallback for missing figures.
+## F · Get a private update and order from it
 
-- Set a 50 g protein goal and get the £15 bowl. At £13 credit, get salad and Peas. With £18 restored, a 45 g goal picks the £14 wrap and a 500 kcal goal picks the £11 salad. [12](user-stories.md#case-12) · [13](user-stories.md#case-13) · [16](user-stories.md#case-16) · [21](user-stories.md#case-21) · [53](user-stories.md#case-53)
+### F1 · Plan only the requested office days
 
-### E4 · Set priorities for all lunches or one date
+Set regular days, add a one-off date, skip a lunch, or restore it with **Plan this day**. Preserve feasible choices. Removing an office day leaves existing orders visible.
 
-Rank goals for calories, protein, carbs, and fat. For each, choose a target, maximise it, or minimise it. Reconsider affected drafts. Reviews show only the active goals in priority order.
+- Remove Tuesdays, skip one Monday, and add one Thursday. Check that Tuesday’s draft disappears and an ordered Tuesday stays visible. [07](user-stories.md#case-07) · [33](user-stories.md#case-33)
 
-- Override Monday’s 50 g target with 40 g. Monday gets the salad. Tuesday keeps the bowl. Clear the exception and reverse two priorities. Remove all goals and check that nutrition stays hidden until requested. [53](user-stories.md#case-53) · [54](user-stories.md#case-54) · [55](user-stories.md#case-55)
+### F2 · Prepare lunches on office time
+
+Let the user set a daily time at the [delivery office](technology-stack.md#office-time). Reuse the timer from D3. Save the next run with the result. A manual refresh leaves the schedule alone. If Feedr is unavailable, retry unfinished preparation while it is still useful. Keep successful dates available. Expiry pauses preparation. A failed settings save keeps the previous time.
+
+- Check 09:00 London time across a clock change and restart while the user is in New York. Skip Monday during the run. Check that Monday stays skipped. Turn preparation off and verify that opening Home still checks lunches. [04](user-stories.md#case-04) · [05](user-stories.md#case-05) · [08](user-stories.md#case-08) · [28](user-stories.md#case-28)
+- Fail Tuesday’s menu at 09:00 and restart. Monday stays ready. Tuesday recovers without a Home visit. Repeat with daily preparation turned off before recovery and verify that the retry stops.
+
+### F3 · Confirm several new orders together
+
+Group only ready new orders. Give each date its own review part and result. Hide the action if none qualify. Keep changes to existing orders separate.
+
+- Review Monday and Tuesday. Explain why Wednesday is missing. Keep Monday’s success if Tuesday changes, Feedr refuses it, or its request never starts. Show the reason for Tuesday and offer a new review when eligible. [35](user-stories.md#case-35) · [37](user-stories.md#case-37) · [49](user-stories.md#case-49)
+
+### F4 · Decide which changes still need a message
+
+For an account with updates enabled, group changes from a scheduled check. Include a lost draft once if no main can replace it. Keep dietary details in the lunch itself. Save `lunch_update` rows with the lunches. Filter out seen and obsolete versions. Manual checks stay quiet. Verify the summary in simulation before enabling delivery.
+
+- Include two newly prepared lunches together. Keep a website substitution. Omit price drops and skipped drafts. Publishing Home in the background leaves both dates pending. Reviewing Monday leaves only Tuesday. [09](user-stories.md#case-09) · [28](user-stories.md#case-28) · [30](user-stories.md#case-30) · [33](user-stories.md#case-33) · [45](user-stories.md#case-45)
+
+### F5 · Deliver the summary and recover interrupted sends
+
+Enable **Private lunch updates** and the [read-only Messages tab](https://docs.slack.dev/reference/app-manifest/). Use `chat:write` to post one summary with Home’s review buttons. Add `im:history` for [checking the app’s DM](https://docs.slack.dev/reference/methods/conversations.history/) after a lost reply. Save the message reference with the included dates. Retire obsolete buttons and filter again before [retrying delivery](data-model.md#updates). If Slack’s reply is lost, check for the original message before resending. Switching off updates or disconnecting discards pending deliveries.
+
+- Follow [the first journey](user-stories.md#story-1) from Friday’s message to Monday’s confirmed £15 bowl. Interrupt delivery after Slack accepts a two-date summary. Find the original, open both lunches from it, and confirm in the simulator. Test a refusal, a failed lookup, and turning updates off. Quiet hours never trigger another send. [05](user-stories.md#case-05) · [09](user-stories.md#case-09) · [35](user-stories.md#case-35)
 
 <a id="edit"></a>
 
-## F · Edit a draft in a Slack dialog
+## G · Edit a draft in a Slack dialog
 
-### F1 · Save a change without overwriting another edit
+### G1 · Save or undo a change without overwriting another edit
 
-Start with the bowl’s base and extras. Keep previews private. On save, remember who picked each option and show a fresh review in the same dialog. Compare concurrent edits with the starting draft and ask before combining them.
+Start with the bowl’s base and extras. Keep previews private. On save, remember who picked each option and show a fresh review in the same dialog. Compare concurrent edits with the starting draft and ask before combining them. **Undo last edit** rechecks availability before restoring the previous draft.
 
-- Preview Greens on a laptop. A phone still shows Rice. Discard, then try saving. Start a refresh before saving Greens. Finish it afterwards. Greens stays selected and no slaw is added. [02](user-stories.md#case-02) · [18](user-stories.md#case-18) · [23](user-stories.md#case-23) · [38](user-stories.md#case-38)
+- Preview Greens on a laptop. A phone still shows Rice. Discard, then try saving. Start a refresh before saving Greens. Finish it afterwards. Greens stays selected. Undo the change and verify that an older Undo button can’t reverse a later edit. [02](user-stories.md#case-02) · [18](user-stories.md#case-18) · [23](user-stories.md#case-23) · [32](user-stories.md#case-32) · [38](user-stories.md#case-38)
 
-### F2 · Choose exact items and portions
+### G2 · Choose exact items and portions
 
-Allow any mix from one vendor and delivery, including no main. Record who chose each item, quantity, and option. Keep portions with different bases distinct.
+Allow any mix from one vendor and delivery, including no main. Let the user choose from the menu even when fuelr found no suitable main. Block choices that exceed stock, credit, or vendor limits. Record who chose each item, quantity, and option. Keep portions with different bases distinct.
 
-- Save just Water, two Waters, or two mains at £24. Add Water during the Greens preview. Approve the combined £16 lunch. An open £15 review can no longer place it. [20](user-stories.md#case-20) · [24](user-stories.md#case-24) · [38](user-stories.md#case-38)
+- Save just Water, two Waters, or two mains at £24. On a second device, add Water during the Greens preview. Approve the combined £16 lunch. An open £15 review can no longer place it. [20](user-stories.md#case-20) · [24](user-stories.md#case-24) · [38](user-stories.md#case-38)
 
-### F3 · Keep the user’s picks when the menu changes
+### G3 · Keep the user’s picks when the menu changes
 
 Preview a main or vendor change, including lost items. Respect a fixed vendor. **Pick again** keeps it. **Any vendor** reopens the choice. On refresh, replace fuelr’s picks if they become unavailable or another lunch better fits the goals. Explain replacements together.
 
 - Preview the loss of Peas on switching to Park Deli. With **Any vendor**, bring back the bowl. Keep the user’s Water and replace only a salad fuelr picked. Sell out Rice and explain the switch to Greens and slaw. A tie keeps the draft. [22](user-stories.md#case-22) · [28](user-stories.md#case-28) · [29](user-stories.md#case-29) · [30](user-stories.md#case-30)
 
-### F4 · Ask before changing another item
+### G4 · Ask before changing another item
 
 When a change exceeds credit, stock, or vendor limits, offer a feasible alternative and recheck it before saving. Explain unknown stock. Declining leaves the draft intact.
 
@@ -188,91 +226,55 @@ When a change exceeds credit, stock, or vendor limits, offer a feasible alternat
 
 <a id="conversation"></a>
 
-## G · Use private Slack conversations
+## H · Change Tuesday’s order from a Slack thread
 
-Messages reuse the same lunch decisions as Home. A message can request a review. Only a button on that review can authorise a change on Feedr.
+### H1 · Add to a placed order from Home
 
-### G1 · Answer a lunch question privately
+Open an [existing order](user-stories.md#story-2) and use the editor to propose additions. Compare requested quantities with Feedr’s latest order for that vendor and delivery. Carry forward only unfinished changes and respect website cancellations. Reapply relevant settings and check the exact additions even when the new total matches.
 
-Enable writable Messages and the [Slack events and scopes](technology-stack.md#slack) for private replies and shared mentions. Answer explicit questions in their thread. Ignore repeated deliveries, bot echoes, and message edits. Shared mentions get only a private link.
+- Start with an ordered salad and a proposal for Peas. Water bought online leaves £2 to order. Water added in the editor leaves £3. Both lunches total £14. Buying Peas online fulfils that request. [39](user-stories.md#case-39) · [40](user-stories.md#case-40) · [44](user-stories.md#case-44)
+
+### H2 · Resolve the lunch in a private thread
+
+Persist [thread context](data-model.md#slack-threads) in `slack_thread`. A reply to a single-date update starts on that date. A summary with several dates starts without a default. A correction changes the default date. A comparison clears it. Expire unanswered clarifications and discard the conversation text. Old threads lose their default on an account switch.
+
+- Use simulated Slack events. Compare two dates, ask what Water costs, answer “Tuesday”, then restart. The next question still means Tuesday. A different thread is unchanged. A new conversation has no default. [03](user-stories.md#case-03) · [05](user-stories.md#case-05) · [17](user-stories.md#case-17)
+
+### H3 · Answer lunch questions privately
+
+Allow replies in Messages. Subscribe to [private messages and shared mentions](technology-stack.md#slack). Use the thread’s date, ask for any missing details, and answer in the same thread. Ignore repeated deliveries, bot echoes, and message edits. Shared mentions get only a private link.
 
 - Compare Monday’s bases privately. Mention fuelr in a channel and verify that no account lookup or language request occurs. Disable interpretation and use the menu instead. [03](user-stories.md#case-03) · [06](user-stories.md#case-06) · [18](user-stories.md#case-18)
+- Reply to a one-date update and a two-date summary. Only the second asks “Which date?” Then check that answering “Tuesday” sets the date for the next reply. [09](user-stories.md#case-09)
 
-### G2 · Resolve the date and missing choices in each thread
+### H4 · Apply a clear request once
 
-Persist [thread context](data-model.md#slack-threads) in `slack_thread`. A correction changes the default date. A comparison clears it. Expire unanswered clarifications and discard the conversation text. Old threads lose their default on an account switch.
-
-- Compare two dates, ask what Water costs, answer “Tuesday”, then restart. The next question still means Tuesday. A different thread is unchanged. A new conversation has no default. [03](user-stories.md#case-03) · [05](user-stories.md#case-05) · [17](user-stories.md#case-17)
-
-### G3 · Apply a clear request once
-
-Save a clear draft request and its Slack event reference together. Offer **Undo last edit** for the latest saved change from either Messages or the editor. Recheck availability before restoring it. **Type a change** affects only the editor preview. Use buttons for **Save goals** and **Review order**.
+Save a clear draft request and its Slack event reference together. Reuse the editor’s checks and Undo. For a placed order, show the proposed change for confirmation. **Type a change** affects only the editor preview. Use buttons for **Save goals** and **Review order**.
 
 - Clarify “Add orange” before editing. Replay “Add Water” after a restart. Only one Water appears. Correct Monday to Tuesday, then undo Monday’s edit. “Order it” offers a review for Tuesday. “Yes” orders nothing. [02](user-stories.md#case-02) · [03](user-stories.md#case-03) · [32](user-stories.md#case-32) · [34](user-stories.md#case-34) · [38](user-stories.md#case-38) · [53](user-stories.md#case-53)
-
-<a id="morning"></a>
-
-## H · Prepare and review several days
-
-This completes the [first everyday journey](user-stories.md#story-1). The user can go from a scheduled Slack update to a confirmed lunch.
-
-### H1 · Plan only the requested office days
-
-Set regular days, add a one-off date, skip a lunch, or restore it with **Plan this day**. Preserve feasible choices. Removing an office day leaves existing orders visible.
-
-- Remove Tuesdays, skip one Monday, and add one Thursday. Check that Tuesday’s draft disappears and an ordered Tuesday stays visible. [07](user-stories.md#case-07) · [33](user-stories.md#case-33)
-
-### H2 · Confirm several new orders together
-
-Group only ready new orders. Give each date its own review part and result. Hide the action if none qualify. Keep changes to existing orders separate.
-
-- Review Monday and Tuesday. Explain why Wednesday is missing. Keep Monday’s success if Tuesday changes, Feedr refuses it, or its request never starts. Show the reason for Tuesday and offer a new review when eligible. [35](user-stories.md#case-35) · [37](user-stories.md#case-37) · [49](user-stories.md#case-49)
-
-### H3 · Run preparation on office time
-
-Let the user set a daily time at the [delivery office](technology-stack.md#office-time). Run due checks on the existing timer and save the next run with the result. Expiry pauses preparation. A failed settings save keeps the previous time.
-
-- Check 09:00 London time across a clock change and restart while the user is in New York. Save Greens during the run. Check that the saved edit wins. Turn preparation off and verify that opening Home still checks lunches. [04](user-stories.md#case-04) · [05](user-stories.md#case-05) · [08](user-stories.md#case-08) · [28](user-stories.md#case-28)
-
-### H4 · Decide what still merits one private update
-
-For an opted-in account, group changes from one scheduled check. Include a lost draft once if no main can replace it. Keep dietary details in the lunch itself. Save `lunch_update` rows with the lunches. Filter out seen and obsolete versions. Manual checks stay quiet. Verify the summary in simulation before enabling delivery.
-
-- Include a base change and slaw together. Keep a website substitution. Omit price drops and skipped drafts. Publishing Home in the background leaves both dates pending. Reviewing Monday leaves only Tuesday. [09](user-stories.md#case-09) · [28](user-stories.md#case-28) · [30](user-stories.md#case-30) · [33](user-stories.md#case-33) · [45](user-stories.md#case-45)
-
-### H5 · Deliver the summary and recover interrupted sends
-
-Enable **Private lunch updates** with [delivery recovery](data-model.md#updates). Only a single-date message sets the thread’s date. Retire obsolete buttons and filter again on retry. If Slack’s reply is lost, check for the original message before resending. Switching off updates or disconnecting discards pending deliveries.
-
-- Interrupt delivery after Slack accepts the summary. Find the original in the test app’s DM. Open both orders from it and confirm in the simulator. Test a refusal, a failed lookup, and turning updates off. Quiet hours never trigger another send. [03](user-stories.md#case-03) · [05](user-stories.md#case-05) · [09](user-stories.md#case-09) · [35](user-stories.md#case-35)
+- Follow [the second journey](user-stories.md#story-2). “Add Peas on Tuesday” opens a £2 addition to the ordered salad. Only **Add Peas for £2** can send it. Repeat H1’s Water comparison from Messages. [40](user-stories.md#case-40)
 
 <a id="changes"></a>
 
-## I · Change an order that already exists
+## I · Cancel or replace food that’s already ordered
 
 Each confirmation here covers one lunch. Reuse the checks, attempt records, and recovery from D. Verify each new kind of change in the simulator before enabling it on Feedr.
 
-### I1 · Order only the missing portions
+### I1 · Cancel some or all of a lunch
 
-For an [existing order](user-stories.md#story-2), compare requested quantities with Feedr’s latest order for that vendor and delivery. Carry forward only unfinished changes and respect website cancellations. Reapply relevant settings and check the exact additions even when the new total matches.
-
-- Start with an ordered salad and a proposal for Peas. Water bought online leaves £2 to order. Water added in Messages leaves £3. Both lunches total £14. Buying Peas online fulfils that request. [39](user-stories.md#case-39) · [40](user-stories.md#case-40) · [44](user-stories.md#case-44)
-
-### I2 · Cancel some or all of a lunch
-
-Offer a separate cancellation review for each affected order, including when the user skips an office day. Check all cancellation rights first. Offer a smaller cancellation separately if possible. Send one item at a time and stop at the first refusal or missing reply.
+Offer a separate cancellation review for each affected order, including when the user skips an office day. Check all cancellation rights first. Offer a smaller cancellation separately if possible. Send one item at a time and stop at the first refusal or missing reply. If a reply is lost, use D3’s timer to verify the cancelled items without repeating the cancellation.
 
 - Cancel one of two separately ordered Waters. In a separate test, refuse the second step of a full cancellation. Show what remains and verify that a repeated press cannot cancel anything else. [07](user-stories.md#case-07) · [33](user-stories.md#case-33) · [41](user-stories.md#case-41) · [43](user-stories.md#case-43) · [48](user-stories.md#case-48)
 
-### I3 · Replace food without assuming the new order will succeed
+### I2 · Replace food without assuming the new order will succeed
 
 Explain grouped portions and the risk of losing food. Check the replacement and expected credit before cancelling. After all cancellations succeed, check stock and actual credit again before ordering.
 
 - Try reducing two grouped Waters to one. Check the warning that both could be lost. If salad sells out after cancelling the bowl, Water remains. If the wrap sells out after both items are cancelled, no lunch remains. [41](user-stories.md#case-41) · [42](user-stories.md#case-42) · [48](user-stories.md#case-48)
 
-### I4 · Offer a main when it becomes available
+### I3 · Offer a main when it becomes available
 
-On **No lunch planned** days, change **View details** to **See options**. Keep the explanation and let the user choose sides or drinks, accept a suggested draft, or wait. Waiting removes the day from the review count. Recheck each offer before sending or retrying it, including credit and cancellation rights. Reuse addition and replacement reviews for ordered snacks.
+On **No lunch planned** days, change **View details** to **See options**. Keep the manual choice of sides or drinks. Let the user accept a suggested draft or wait. Waiting removes the day from the review count. Recheck each offer before sending or retrying it, including credit and cancellation rights. Reuse addition and replacement reviews for ordered snacks.
 
 - With £10 credit, check that the £7 suggestion stays out of the review until saved. Raise credit to £18. Waiting for a main produces a draft. A snack “for now” gets one offer. A snack chosen as the whole lunch gets none. Ignoring an offer leaves any order intact. [16](user-stories.md#case-16) · [31](user-stories.md#case-31)
 
@@ -312,7 +314,7 @@ Edit both lists privately from Settings or Messages. Clarify ambiguous requests.
 
 ### K2 · Save and verify each list independently
 
-Send only changed lists after **Save changes on Feedr**. Preserve untouched flags. Prevent an order and profile save from starting together. Block new orders until both lists are verified. Recheck drafts, proposed changes, and orders after additions and removals. Retry reads only.
+Send only changed lists after **Save changes on Feedr**. Preserve untouched flags. Prevent an order and profile save from starting together. Block new orders until both lists are verified. Recheck drafts, proposed changes, and orders after additions and removals. Resume unfinished checks after a restart, even when daily preparation is off. Never repeat the save automatically.
 
 - Save Sesame but fail to remove Halal. Report each result. Keep the warning on ordered Rice even with Greens proposed. Verify that adding and removing Halal changes all three example drafts. Once the profile is known, a failed Tuesday menu blocks only Tuesday. [59](user-stories.md#case-59) · [60](user-stories.md#case-60) · [61](user-stories.md#case-61) · [62](user-stories.md#case-62) · [63](user-stories.md#case-63) · [64](user-stories.md#case-64)
 
