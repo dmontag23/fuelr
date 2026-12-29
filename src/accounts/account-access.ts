@@ -23,7 +23,7 @@ import { readConnectedProfile } from "#src/feedr/profile.ts";
 import type { LunchAvailability } from "#src/lunch/availability.ts";
 import type { MenuRequest } from "#src/lunch/menu.ts";
 import type { LunchOrderHistory } from "#src/lunch/orders.ts";
-import type { LunchPlan, NutritionGoalChange } from "#src/lunch/plan.ts";
+import type { LunchPlan, NutritionGoalChanges } from "#src/lunch/plan.ts";
 import type { FeedrProfile } from "#src/lunch/restrictions.ts";
 import type { CheckedPurchase } from "#src/lunch/reviewed-lunch.ts";
 import {
@@ -72,7 +72,7 @@ export type LoadLunchPlan = (
 	account: ConnectedAccount,
 	saveFeedrSession: (session: string) => Promise<void>,
 	verifiedUser?: VerifiedFeedrUser,
-	goalChange?: NutritionGoalChange,
+	goalChanges?: NutritionGoalChanges,
 ) => Promise<LunchPlan | "session-expired" | "stale" | undefined>;
 export type SignInResult =
 	"connected" | "already-linked" | "different-account" | "superseded";
@@ -402,11 +402,11 @@ export function createAccountAccess(
 	function saveNutritionGoals(
 		member: SlackMember,
 		expectedLinkId: string,
-		change: NutritionGoalChange,
+		goalChanges: NutritionGoalChanges,
 	) {
 		// Saving needs its own check. A Home refresh already in progress uses the previous goals.
 		return readMemberLunchData(member, expectedLinkId, (account, saveSession) =>
-			loadLunchPlan(account, saveSession, undefined, change),
+			loadLunchPlan(account, saveSession, undefined, goalChanges),
 		);
 	}
 

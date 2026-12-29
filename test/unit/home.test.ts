@@ -126,7 +126,7 @@ test("Home shows the user’s name, company, and office above the lunch plan", (
 	]);
 });
 
-test("Home starts a second row when the lunch plan has more than three days", () => {
+test("Home requests the same width for all four lunch cards and leaves the last row free of empty cards", () => {
 	const plan = createSampleLunchPlan();
 	const thursday = {
 		date: Temporal.PlainDate.from("2026-12-24"),
@@ -155,6 +155,10 @@ test("Home starts a second row when the lunch plan has more than three days", ()
 		rows.map((row) => row.items.length),
 		[3, 1],
 	);
+	for (const { block } of rows.flatMap((row) => row.items)) {
+		assert(block.type === "container");
+		assert.equal(block.width, "narrow");
+	}
 	assert.partialDeepStrictEqual(rows[1]?.items[0]?.block, {
 		title: { text: "Thu 24 Dec" },
 		child_blocks: [
@@ -180,4 +184,35 @@ test("Home counts the days with drafts and shows “All ordered” only when eve
 	assert.equal(heading([tuesday]), "🎉 Lunch plan · All ordered");
 	assert.equal(heading([tuesday, wednesday]), "🍱 Lunch plan");
 	assert.equal(heading([]), "🍱 Lunch plan");
+});
+
+test("Home offers Edit nutrition goals on drafts and unpublished menus and keeps View order as the only action on placed orders", () => {
+	const plan = homeView(createSampleLunchPlan(), planLoadedAt);
+	const layout = plan.blocks.find((block) => block.type === "layout");
+	assert(layout);
+	const actions = layout.rows.flatMap((row) =>
+		row.items.map(({ block }) => {
+			assert(block.type === "container");
+			return block.child_blocks.flatMap((child) =>
+				child.type === "actions" ? child.elements : [],
+			);
+		}),
+	);
+	assert.partialDeepStrictEqual(actions[0], [
+		{ text: { text: "Review order" }, style: "primary" },
+		{
+			text: { text: "Edit nutrition goals" },
+			value: "2026-12-21",
+			accessibility_label: "Edit nutrition goals for Mon 21 Dec",
+		},
+	]);
+	assert.equal(actions[1]?.length, 1);
+	assert.partialDeepStrictEqual(actions[2], [
+		{ text: { text: "View details" } },
+		{ text: { text: "Edit nutrition goals" }, value: "2026-12-23" },
+	]);
+	assert.match(
+		JSON.stringify(layout.fallback),
+		/Edit nutrition goals for Mon 21 Dec.*Edit nutrition goals for Wed 23 Dec/,
+	);
 });

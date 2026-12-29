@@ -1,27 +1,33 @@
-import { isDeepStrictEqual } from "node:util";
-import type { KnownBlock, ModalView } from "@slack/types";
-import { z } from "zod";
+import type { ActionsBlock, Button, KnownBlock, ModalView } from "@slack/types";
 import { type Nutrient, nutrients } from "#src/lunch/nutrition.ts";
 import {
 	type LunchPlan,
-	type NutritionGoal,
-	type NutritionGoalChange,
-	nutritionGoal,
-	nutritionGoalsSchema,
+	type NutritionGoalChanges,
 	priceLunch,
 } from "#src/lunch/plan.ts";
-import { parseSlackJson } from "./dialog.ts";
 import {
 	boldText,
 	formatDeliveryDate,
 	formatItemDescription,
 	formatPrice,
+	optionList,
 	planContext,
 	richTextBlock,
 } from "./format.ts";
+import {
+	amountBlockId,
+	changeGoalEditor,
+	displayedGoals,
+	encodeGoalEditor,
+	type GoalEditor,
+	type GoalInput,
+	goalsForDate,
+	openGoalEditor,
+} from "./goal-editor.ts";
 import { draftGoalSummary } from "./nutrition.ts";
 
 export const editGoalsAction = "edit_goals";
+export const editGoalsLabel = "Edit nutrition goals";
 export const goalEditorId = "nutrition_goals";
 const nutrientNames = {
 	calories: "Calories",
@@ -35,47 +41,6 @@ const goalModes = {
 	maximise: "Maximise",
 	minimise: "Minimise",
 };
-// Slack limits a dialog’s private metadata to 3,000 characters. Store each
-// date’s priorities as pairs so four goals per lunch still fit for four weeks.
-const goalPair = z.tuple([
-	nutritionGoal.shape.nutrient,
-	nutritionGoal.shape.target,
-]);
-const dailyGoals = z.codec(z.array(goalPair), nutritionGoalsSchema, {
-	encode: (goals) =>
-		goals.map<z.input<typeof goalPair>>(({ nutrient, target }) => [
-			nutrient,
-			target,
-		]),
-	decode: (pairs) => pairs.map(([nutrient, target]) => ({ nutrient, target })),
-});
-const goalEditor = z.object({
-	linkId: z.uuid(),
-	officeId: z.string().min(1),
-	defaultGoals: nutritionGoalsSchema,
-	// A date without its own settings follows All lunches, even after a change on another device.
-	lunches: z.record(z.iso.date(), dailyGoals.nullable()),
-	date: z.iso.date().optional(),
-	// A new target stays blank until the user enters an amount. Zero is a real target.
-	goals: z
-		.array(
-			nutritionGoal.extend({ target: nutritionGoal.shape.target.nullable() }),
-		)
-		.max(nutrients.length),
-	restoreDefaults: z.boolean().optional(),
-});
-type GoalEditor = z.infer<typeof goalEditor>;
-type GoalInput = GoalEditor["goals"][number];
-
-function goalScope(editor: GoalEditor) {
-	return editor.date
-		? formatDeliveryDate(Temporal.PlainDate.from(editor.date))
-		: "All lunches";
-}
-
-function savedGoals({ date, lunches, defaultGoals }: GoalEditor) {
-	return date ? (lunches[date] ?? defaultGoals) : defaultGoals;
-}
 
 function plainText(text: string) {
 	return { type: "plain_text", text } as const;
@@ -85,19 +50,34 @@ function selectOption(text: string, value: string) {
 	return { text: plainText(text), value };
 }
 
-function amountBlockId(editor: GoalEditor, nutrient: Nutrient) {
-	return `${editor.date ?? "all"}_${nutrient}`;
+function removeGoalButton(nutrient: Nutrient): Button {
+	return {
+		type: "button",
+		action_id: "goal_remove",
+		text: plainText("Remove"),
+		accessibility_label: `Remove ${nutrient} goal`,
+		value: nutrient,
+	};
 }
 
-function goalControls(editor: GoalEditor, goal: GoalInput, index: number) {
+function goalControls(
+	editor: GoalEditor,
+	goal: GoalInput,
+	index: number,
+	focusNutrient?: Nutrient,
+) {
 	const { nutrient, target } = goal;
+	const hasMultipleGoals = displayedGoals(editor).length > 1;
 	const name = nutrientNames[nutrient];
 	const mode = typeof target === "string" ? target : "aim";
 	const blocks: KnownBlock[] = [
 		{ type: "divider" },
 		{
 			type: "section",
-			text: { type: "mrkdwn", text: `*${index + 1}. ${name}*` },
+			text: {
+				type: "mrkdwn",
+				text: hasMultipleGoals ? `*${index + 1}. ${name}*` : `*${name}*`,
+			},
 			accessory: {
 				type: "static_select",
 				action_id: `goal_mode_${nutrient}`,
@@ -110,186 +90,198 @@ function goalControls(editor: GoalEditor, goal: GoalInput, index: number) {
 	];
 	if (mode === "aim") {
 		const unit = nutrient === "calories" ? "kcal" : "g";
+		const invalid = editor.invalidAmounts?.includes(nutrient);
 		blocks.push({
 			type: "input",
 			block_id: amountBlockId(editor, nutrient),
 			label: plainText(`${name} per lunch (${unit})`),
+			...(invalid && {
+				hint: plainText("⚠️ Enter zero or a positive number."),
+				dispatch_action: true,
+			}),
 			element: {
 				type: "number_input",
 				action_id: "goal_amount",
 				is_decimal_allowed: true,
 				min_value: "0",
+				...(focusNutrient === nutrient && { focus_on_load: true }),
+				...(invalid && {
+					dispatch_action_config: {
+						trigger_actions_on: ["on_character_entered"],
+					},
+				}),
 				...(typeof target === "number" && { initial_value: String(target) }),
 			},
 		});
 	}
-	blocks.push({
-		type: "actions",
-		elements: [
-			...(index
-				? [
-						{
-							type: "button" as const,
-							action_id: "goal_move_up",
-							text: plainText("Move up"),
-							accessibility_label: `Move ${nutrient} up one priority`,
-							value: nutrient,
-						},
-					]
-				: []),
-			{
+	if (hasMultipleGoals) {
+		const buttons = [removeGoalButton(nutrient)];
+		if (index > 0)
+			buttons.unshift({
 				type: "button",
-				action_id: "goal_remove",
-				text: plainText("Remove"),
-				accessibility_label: `Remove ${nutrient} goal`,
+				action_id: "goal_move_up",
+				text: plainText("Move up"),
+				accessibility_label: `Move ${nutrient} up one priority`,
 				value: nutrient,
-			},
-		],
-	});
+			});
+		blocks.push({ type: "actions", elements: buttons });
+	}
 	return blocks;
 }
 
-function editorView(editor: GoalEditor, notice?: string): ModalView {
-	const { date, lunches, goals, restoreDefaults } = editor;
-	const allLunches = selectOption("All lunches", "all");
-	const dateOptions = Object.entries(lunches).map(([day, customGoals]) => {
-		const label = formatDeliveryDate(Temporal.PlainDate.from(day));
-		if (!customGoals) return selectOption(label, day);
-		return selectOption(
-			`${label} · ${customGoals.length ? "Custom goals" : "Goals off"}`,
-			day,
-		);
+function goalScopeLabel(scope: string) {
+	return scope === "all"
+		? "Default goals"
+		: formatDeliveryDate(Temporal.PlainDate.from(scope));
+}
+
+function describeGoals(goals: readonly GoalInput[]) {
+	return goals
+		.map(({ nutrient, target }) => {
+			if (target === null) return `${nutrientNames[nutrient]} target missing`;
+			if (typeof target === "string") return `${goalModes[target]} ${nutrient}`;
+			return nutrient === "calories"
+				? `${target} kcal`
+				: `${target} g ${nutrient}`;
+		})
+		.join(", then ");
+}
+
+export function goalEditorView(
+	editor: GoalEditor,
+	focusNutrient?: Nutrient,
+): ModalView {
+	const { scope, lunches, edits } = editor;
+	const goals = displayedGoals(editor);
+	const defaults = edits.all ?? editor.defaults;
+	const customGoals = scope === "all" ? null : goalsForDate(editor, scope);
+	const defaultOption = selectOption(goalScopeLabel("all"), "all");
+	const dateOptions = Object.keys(lunches).map((date) => {
+		const customGoals = goalsForDate(editor, date);
+		if (!customGoals) return selectOption(goalScopeLabel(date), date);
+		const source = customGoals.length ? "Custom goals" : "No goals";
+		return selectOption(`${goalScopeLabel(date)} · ${source}`, date);
 	});
 	const blocks: KnownBlock[] = [
 		{
 			type: "section",
-			text: { type: "mrkdwn", text: "*Edit goals for*" },
+			text: { type: "mrkdwn", text: "*Editing*" },
 			accessory: {
 				type: "static_select",
 				action_id: "goal_scope",
-				options: [allLunches, ...dateOptions],
+				options: [defaultOption, ...dateOptions],
 				initial_option:
-					dateOptions.find((option) => option.value === date) ?? allLunches,
+					dateOptions.find((option) => option.value === scope) ?? defaultOption,
 			},
 		},
 	];
-	if (notice) blocks.push(planContext(notice));
-	if (restoreDefaults) {
-		const defaults =
-			editor.defaultGoals.map(goalDescription).join(", then ") ||
-			"No nutrition goals";
+	const otherEdits = Object.keys(edits).filter((other) => other !== scope);
+	if (otherEdits.length) {
+		const labels = otherEdits.map((other) =>
+			other === "all" ? "your default goals" : goalScopeLabel(other),
+		);
 		blocks.push(
-			planContext(
-				`Save to use All lunches again for ${goalScope(editor)}. Current goals · ${defaults}`,
-			),
+			planContext(`Saving will also update ${optionList.format(labels)}.`),
+		);
+	}
+	if (scope === "all") {
+		blocks.push(
+			goals.length
+				? planContext(
+						"These goals apply to every lunch unless you change them for a date.",
+					)
+				: richTextBlock([boldText("Choose a goal for every lunch.")]),
 		);
 	} else {
-		if (date && lunches[date]) {
-			const weekday = Temporal.PlainDate.from(date).toLocaleString("en-GB", {
-				weekday: "long",
-			});
-			blocks.push(
-				planContext("Changes to “All lunches” won’t affect this date."),
-			);
-			blocks.push({
-				type: "actions",
-				elements: [
-					{
-						type: "button",
-						action_id: "goal_restore",
-						text: plainText(`Clear ${weekday}’s goal change`),
-					},
-				],
-			});
-		}
-		if (goals.length > 1)
-			blocks.push(
-				planContext(
-					"The first goal matters most. Each following goal breaks a tie.",
-				),
-			);
-		if (!goals.length)
-			blocks.push(
-				planContext(
-					"No goals. fuelr picks the first suitable main within your credit.",
-				),
-			);
-		for (const [index, goal] of goals.entries())
-			blocks.push(...goalControls(editor, goal, index));
-		const available = nutrients.filter(
-			(nutrient) => !goals.some((goal) => goal.nutrient === nutrient),
-		);
-		if (available.length) {
-			blocks.push({
-				type: "actions",
-				elements: [
-					{
-						type: "static_select",
-						action_id: "goal_add",
-						placeholder: plainText("Add a goal"),
-						options: available.map((nutrient) =>
-							selectOption(nutrientNames[nutrient], nutrient),
-						),
-					},
-				],
-			});
-		}
+		const date = goalScopeLabel(scope);
+		const defaultSummary = defaults.length
+			? `Default goals · *${describeGoals(defaults)}*\n`
+			: "";
+		const explanation = goals.length
+			? `Changes here apply only to ${date}.`
+			: customGoals
+				? `Default goals won’t apply to ${date}.`
+				: `Any default goals you set will apply to ${date}.`;
+		blocks.push({
+			type: "section",
+			text: { type: "mrkdwn", text: defaultSummary + explanation },
+		});
 	}
+	if (goals.length > 1)
+		blocks.push({
+			type: "section",
+			text: plainText(
+				"If two lunches fit your first goal equally well, fuelr uses your next goal to choose between them.",
+			),
+		});
+	for (const [index, goal] of goals.entries())
+		blocks.push(...goalControls(editor, goal, index, focusNutrient));
+	const available = nutrients.filter(
+		(nutrient) => !goals.some((goal) => goal.nutrient === nutrient),
+	);
+	const actions: ActionsBlock = {
+		type: "actions",
+		elements: [],
+	};
+	if (!goals.length) {
+		for (const nutrient of available)
+			actions.elements.push({
+				type: "button",
+				action_id: `goal_add_${nutrient}`,
+				text: plainText(nutrientNames[nutrient]),
+			});
+	} else if (available.length) {
+		actions.elements.push({
+			type: "static_select",
+			action_id: "goal_add",
+			placeholder: plainText("Add another goal"),
+			options: available.map((nutrient) =>
+				selectOption(nutrientNames[nutrient], nutrient),
+			),
+		});
+	}
+	// On a date, “Remove” could mean restoring the usual goals or ignoring them.
+	if (scope === "all") {
+		if (goals.length === 1 && goals[0])
+			actions.elements.push(removeGoalButton(goals[0].nutrient));
+	} else if (customGoals) {
+		actions.elements.push({
+			type: "button",
+			action_id: "goal_restore",
+			text: plainText(
+				defaults.length
+					? "Use default goals"
+					: customGoals.length
+						? "Clear custom goals"
+						: "Allow default goals",
+			),
+		});
+	} else {
+		actions.elements.push({
+			type: "button",
+			action_id: "goal_ignore_defaults",
+			text: plainText("Ignore goals for this lunch"),
+		});
+	}
+	if (actions.elements.length) blocks.push(actions);
 	return {
 		type: "modal",
 		callback_id: goalEditorId,
-		private_metadata: JSON.stringify(goalEditor.encode(editor)),
-		title: plainText("Edit goals"),
+		private_metadata: encodeGoalEditor(editor),
+		title: plainText("Nutrition goals"),
 		submit: plainText("Save goals"),
 		close: plainText("Cancel"),
 		blocks,
 	};
 }
 
-export function editGoalsView(linkId: string, plan: LunchPlan) {
-	const defaultGoals = plan.defaultNutritionGoals ?? [];
-	return editorView({
-		linkId,
-		officeId: plan.account.officeId,
-		defaultGoals,
-		lunches: Object.fromEntries(
-			plan.days.map((day) => [
-				day.date.toString(),
-				day.hasOwnGoals ? (day.nutritionGoals ?? []) : null,
-			]),
-		),
-		goals: [...defaultGoals],
-	});
-}
-
-const decimalText = z
-	.string()
-	.trim()
-	.regex(/^(?:\d+\.?\d*|\.\d+)$/)
-	.transform(Number);
-const goalAmountBlock = z.object({
-	goal_amount: z.object({
-		value: z.union([z.number(), decimalText]).pipe(z.number().nonnegative()),
-	}),
-});
-
-function readEditor(
-	metadata: string,
-	values: Record<string, unknown> | undefined,
-) {
-	const form = goalEditor.safeParse(parseSlackJson(metadata));
-	if (!form.success) return;
-	const editor = form.data;
-	// A user can switch to Maximise or Minimise before entering an amount.
-	// Only “Aim for” needs a valid amount when the user saves the goals.
-	for (const goal of editor.goals) {
-		if (typeof goal.target === "string") continue;
-		const field = goalAmountBlock.safeParse(
-			values?.[amountBlockId(editor, goal.nutrient)],
-		);
-		goal.target = field.success ? field.data.goal_amount.value : null;
-	}
-	return editor;
+export function editGoalsView(linkId: string, plan: LunchPlan, scope = "all") {
+	const editor = openGoalEditor(linkId, plan, scope);
+	return editor
+		? goalEditorView(editor)
+		: goalMessage(
+				"This lunch is no longer on your plan. Close this dialog and choose Refresh plan on Home.",
+			);
 }
 
 export function updateGoalsView(
@@ -298,88 +290,17 @@ export function updateGoalsView(
 	action: string,
 	value?: string,
 ) {
-	const editor = readEditor(metadata, values);
-	if (!editor) return;
-	if (action === "goal_scope") {
-		if (!value || (value !== "all" && !(value in editor.lunches))) return;
-		if (
-			editor.restoreDefaults ||
-			!isDeepStrictEqual(editor.goals, savedGoals(editor))
-		)
-			return editorView(
-				editor,
-				`Save or cancel your changes to ${goalScope(editor)} before editing other lunches.`,
-			);
-		editor.date = value === "all" ? undefined : value;
-		editor.goals = [...savedGoals(editor)];
-	} else if (action === "goal_restore") {
-		if (!editor.date || !editor.lunches[editor.date]) return;
-		editor.restoreDefaults = true;
-		editor.goals = [];
-	} else if (action.startsWith("goal_mode_")) {
-		const goal = editor.goals.find(
-			({ nutrient }) => action === `goal_mode_${nutrient}`,
-		);
-		if (
-			!goal ||
-			(value !== "aim" && value !== "minimise" && value !== "maximise")
-		)
-			return;
-		if (value !== "aim") goal.target = value;
-		else if (typeof goal.target === "string") goal.target = null;
-	} else {
-		const nutrient = nutritionGoal.shape.nutrient.safeParse(value);
-		if (!nutrient.success) return;
-		const index = editor.goals.findIndex(
-			(goal) => goal.nutrient === nutrient.data,
-		);
-		if (action === "goal_add" && index === -1) {
-			editor.goals.push({ nutrient: nutrient.data, target: null });
-		} else if (action === "goal_remove" && index >= 0) {
-			editor.goals.splice(index, 1);
-		} else if (action === "goal_move_up" && index > 0) {
-			const [promoted] = editor.goals.splice(index, 1);
-			if (promoted) editor.goals.splice(index - 1, 0, promoted);
-		} else return;
-	}
-	return editorView(editor);
+	const editor = changeGoalEditor(metadata, values, action, value);
+	if (editor) return goalEditorView(editor);
 }
 
-export function submittedGoals(
-	metadata: string,
-	values: Record<string, unknown>,
-) {
-	const editor = readEditor(metadata, values);
-	if (!editor) return;
-	const { date, goals, officeId, linkId } = editor;
-	const errors: Record<string, string> = {};
-	for (const { nutrient, target } of goals) {
-		if (target === null)
-			errors[amountBlockId(editor, nutrient)] =
-				"Enter zero or a positive number.";
-	}
-	if (Object.keys(errors).length) return { errors };
-	const validGoals = nutritionGoalsSchema.safeParse(goals);
-	if (!validGoals.success) return;
-	const change: NutritionGoalChange = {
-		previousGoals: savedGoals(editor),
-		goals: editor.restoreDefaults ? null : validGoals.data,
-		lunch: date
-			? { officeId, date, hadOwnGoals: !!editor.lunches[date] }
-			: undefined,
-	};
-	return { linkId, change };
-}
-
-function goalDescription({ nutrient, target }: NutritionGoal) {
-	if (typeof target === "string") return `${goalModes[target]} ${nutrient}`;
-	return nutrient === "calories" ? `${target} kcal` : `${target} g ${nutrient}`;
-}
-
-export function goalMessage(text: string): ModalView {
+export function goalMessage(
+	text: string,
+	title = "Nutrition goals",
+): ModalView {
 	return {
 		type: "modal",
-		title: plainText("Nutrition goals"),
+		title: plainText(title),
 		close: plainText("Close"),
 		blocks: [planContext(text)],
 	};
@@ -387,45 +308,92 @@ export function goalMessage(text: string): ModalView {
 
 export function savedGoalsView(
 	plan: LunchPlan,
-	change: NutritionGoalChange,
+	changes: NutritionGoalChanges,
 ): ModalView {
-	const date = change.lunch?.date;
-	const goals = change.goals ?? plan.defaultNutritionGoals ?? [];
-	const scope = date
-		? formatDeliveryDate(Temporal.PlainDate.from(date))
-		: "All lunches";
-	const summary =
-		goals.map(goalDescription).join(", then ") || "No nutrition goals";
-	const view = goalMessage(`${scope} · ${summary}`);
-	view.title = plainText("Goals saved");
-	const day = plan.days.find((day) => day.date.toString() === date);
-	if (day?.status === "draft") {
-		const { lines, totalPence } = priceLunch(day.items);
-		const items = lines.map((item) =>
-			formatItemDescription(item.name, item.options),
+	const summaries: string[] = [];
+	if (changes.defaults)
+		summaries.push(
+			changes.defaults.length
+				? `Default goals · *${describeGoals(changes.defaults)}*`
+				: "*Default goals cleared*",
 		);
+	for (const [date, { goals, previousGoals }] of changes.byDate) {
+		let summary: string;
+		if (goals)
+			summary = describeGoals(goals) || "No nutrition goals for this lunch";
+		else if (plan.defaultNutritionGoals?.length)
+			summary = `Using default goals (${describeGoals(plan.defaultNutritionGoals)})`;
+		else
+			summary = previousGoals?.length
+				? "Custom goals cleared"
+				: "Any default goals you set will apply";
+		summaries.push(`${goalScopeLabel(date)} · *${summary}*`);
+	}
+	const view: ModalView = {
+		type: "modal",
+		title: plainText("Goals saved"),
+		close: plainText("Close"),
+		blocks: [
+			{ type: "section", text: { type: "mrkdwn", text: summaries.join("\n") } },
+		],
+	};
+	const updatedDrafts: KnownBlock[] = [];
+	const notices: KnownBlock[] = [];
+	for (const day of plan.days) {
+		const date = day.date.toString();
+		const changed = plan.changedDraftDates?.has(date);
+		if (!changed && !changes.byDate.has(date)) continue;
+		const label = formatDeliveryDate(day.date);
+		if (day.status === "draft") {
+			if (!changed) continue;
+			const { lines, totalPence } = priceLunch(day.items);
+			const items = lines.map((item) =>
+				formatItemDescription(
+					item.quantity === 1 ? item.name : `${item.quantity} × ${item.name}`,
+					item.options,
+				),
+			);
+			const nutrition = draftGoalSummary(day);
+			updatedDrafts.push(
+				richTextBlock([
+					boldText(`${label} · ${formatPrice(totalPence)}`),
+					...(nutrition
+						? [{ type: "text" as const, text: ` · ${nutrition}` }]
+						: []),
+					{ type: "text", text: `\n${items.join("\n")}` },
+				]),
+			);
+		} else if (day.status === "ordered") {
+			notices.push(
+				planContext(`Your order on Feedr for ${label} stays the same.`),
+			);
+		} else if (day.status === "waiting-for-menu") {
+			notices.push(
+				planContext(`Feedr hasn’t published the menu for ${label} yet.`),
+			);
+		} else if (changed) {
+			notices.push(
+				planContext(
+					`There’s no longer a draft order for ${label}. Check Home for details.`,
+				),
+			);
+		}
+	}
+	if (updatedDrafts.length) {
 		view.blocks.push(
-			richTextBlock([
-				boldText(`Draft order · ${formatPrice(totalPence)}`),
-				{ type: "text", text: `\n${items.join("\n")}` },
-			]),
+			{ type: "divider" },
+			richTextBlock([boldText("Updated draft orders")]),
+			...updatedDrafts,
 		);
-		const nutrition = draftGoalSummary(day);
-		if (nutrition) view.blocks.push(planContext(nutrition));
-	} else if (day?.status === "ordered" || day?.status === "purchase") {
-		view.blocks.push(planContext("Your order on Feedr stays the same."));
-	} else if (plan.hasFailedChecks) {
+	} else if (!notices.length && !plan.hasFailedChecks) {
+		view.blocks.push(richTextBlock([boldText("No draft orders changed.")]));
+	}
+	view.blocks.push(...notices);
+	if (plan.hasFailedChecks)
 		view.blocks.push(
 			planContext(
 				"fuelr couldn’t check every lunch. Choose Try again on Home.",
 			),
 		);
-	} else if (!day) {
-		view.blocks.push(
-			planContext(
-				"Check your draft orders on Home. Placed orders stay the same.",
-			),
-		);
-	}
 	return view;
 }

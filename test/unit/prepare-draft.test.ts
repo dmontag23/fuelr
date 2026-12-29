@@ -96,7 +96,30 @@ test("Home and Lunch details name the allergen listed in every available main ac
 			JSON.stringify(view),
 			/The menu lists soybeans in every available main/,
 		);
+		assert.doesNotMatch(JSON.stringify(view), /Soybeans listed/);
 	}
+});
+
+test("Lunch details explains once when every available main lacks the Kosher label", () => {
+	const { details } = lunchScreens(
+		prepareDraft(scheduledLunch(lunchDelivery(exampleKitchen, parkDeli)), {
+			allergies: [],
+			dietaryPreferences: ["kosher"],
+		}),
+	);
+	assert.match(details, /No available main is labelled Kosher/);
+	assert.equal(details.match(/Kosher/g)?.length, 1);
+});
+
+test("Lunch details keeps both counts when every main lists soybeans and lacks the Halal label", () => {
+	const { details } = lunchScreens(
+		prepareDraft(scheduledLunch(lunchDelivery(exampleKitchen, parkDeli)), {
+			allergies: ["soybeans"],
+			dietaryPreferences: ["halal"],
+		}),
+	);
+	assert.match(details, /Soybeans listed · 2 of 2 mains/);
+	assert.match(details, /Not labelled Halal · 2 of 2 mains/);
 });
 
 test("when different allergens rule out the mains, Home shows one warning and Lunch details counts each allergen across vendors", () => {

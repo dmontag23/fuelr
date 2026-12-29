@@ -152,9 +152,9 @@ Compare whole lunches across vendors, including required options, extras, and an
 
 - With the example estimates, a 50 g protein goal picks the £15 bowl. At £13 credit, get salad and Peas. With £18 restored, a 45 g goal picks the £14 wrap and a 500 kcal goal picks the £11 salad. [12](user-stories.md#case-12) · [13](user-stories.md#case-13) · [16](user-stories.md#case-16) · [21](user-stories.md#case-21) · [53](user-stories.md#case-53)
 
-### E3 · Set priorities for all lunches or one date
+### E3 · Set default nutrition goals and change them for individual dates
 
-Let the user set, rank, or remove goals for calories, protein, carbs, and fat in **Settings → Edit goals**. A date can override the saved list. For lunches with goals, load sides and drinks alongside mains. Reconsider affected drafts. Show active goals in priority order and explain when figures are missing. Recheck every item and option at checkout.
+Choose **Edit nutrition goals** in Settings to set the defaults or on a lunch card to change one day. Let the user set, rank, or remove goals for calories, protein, carbs, and fat. Save edits to several dates together. Show the saved targets first, then the draft orders that changed. For lunches with goals, load sides and drinks alongside mains. Show active goals in priority order and explain when figures are missing. Recheck every item and option at checkout.
 
 - Set a 45 g protein target for all lunches and 40 g for Monday. Monday gets the salad. Tuesday gets the wrap. Clear Monday’s override and check that both days get the wrap. Reverse two priorities. Remove all goals and check that nutrition stays hidden until requested. [53](user-stories.md#case-53) · [54](user-stories.md#case-54) · [55](user-stories.md#case-55)
 
@@ -162,7 +162,8 @@ Let the user set, rank, or remove goals for calories, protein, carbs, and fat in
 
 E3 is the first chance to test the [E2 planner](../test/unit/lunch-goals.test.ts) in Slack. Cover every planner case the current Feedr menus allow. For each check, name the dates, goals, expected food and options, nutrition, price, and remaining credit. Include what stays unchanged and how to restore the starting settings.
 
-- **Change goals.** Try a target, maximise, and minimise. Cover all four nutrients. Reverse two priorities, override one date, clear it, and remove all goals. Check other dates and placed orders each time.
+- **Change goals.** Try a target, maximise, and minimise. Cover all four nutrients. Reverse two priorities, ignore the defaults for one lunch, restore the defaults, and remove all goals. Check other dates and placed orders each time.
+- **Edit several dates.** Switch dates with an unfinished target. Save, correct the highlighted amount, and save once for all dates. Try Cancel. Change one of the same dates on another device and check that the older form saves none of its edits.
 - **Compare whole lunches.** Check required choices, paid extras, opting out, and multiple distinct sides and drinks. Keep one vendor and delivery. Leave credit unused when spending more won’t help.
 - **Distinguish a sauce from a side.** Set a target that a sauce sold separately would hit exactly. Check that the sauce stays in **Full menu** and out of the draft order. Then set a target that makes a side served with sauce the best choice. Check that fuelr picks the side.
 - **Check close calls.** Try equal scores, a better alternative, exact credit, and too little credit. Check the [tie rules](application-logic.md#saved-rules). Refresh twice to verify that a tie keeps the saved food and delivery.

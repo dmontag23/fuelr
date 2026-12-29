@@ -1,6 +1,7 @@
 import {
 	App,
 	AuthorizationError,
+	type BlockAction,
 	type BlockButtonAction,
 	type BlockStaticSelectAction,
 	LogLevel,
@@ -26,6 +27,7 @@ import type { OrderReviews } from "#src/lunch/order-reviews.ts";
 import type { LunchDay, LunchPlan } from "#src/lunch/plan.ts";
 import { updateDialog } from "./dialog.ts";
 import { planContext } from "./format.ts";
+import { submittedGoals } from "./goal-editor.ts";
 import {
 	homeHelp,
 	homeHelpAction,
@@ -39,11 +41,12 @@ import { lunchDetailsView } from "./lunch-availability.ts";
 import { registerMenuActions } from "./menu-actions.ts";
 import {
 	editGoalsAction,
+	editGoalsLabel,
 	editGoalsView,
 	goalEditorId,
+	goalEditorView,
 	goalMessage,
 	savedGoalsView,
-	submittedGoals,
 	updateGoalsView,
 } from "./nutrition-goals.ts";
 import {
@@ -365,31 +368,48 @@ export async function createSlackApp({
 		});
 	});
 
-	app.action<BlockButtonAction>(editGoalsAction, async ({ ack, body }) => {
+	app.action<BlockButtonAction>(
+		editGoalsAction,
+		async ({ ack, body, action }) => {
+			await ack();
+			if (!action.value) return;
+			const { view } = await client.views.open({
+				trigger_id: body.trigger_id,
+				view: goalMessage("Loading your goals…"),
+			});
+			if (!view?.id) throw new Error("Slack didn’t return a dialog ID.");
+			const current = await loadCurrentPlan({
+				target: homeTarget(body.user.id, body.api_app_id),
+				expectedLinkId: buttonLinkId(body),
+			});
+			await updateDialog(
+				client,
+				view.id,
+				view.hash,
+				current
+					? editGoalsView(current.linkId, current.plan, action.value)
+					: goalMessage(
+							"Couldn’t load your goals. Close this dialog and check your connection on Home.",
+						),
+			);
+		},
+	);
+
+	app.action<BlockAction>("goal_amount", async ({ ack, body, action }) => {
 		await ack();
-		const { view } = await client.views.open({
-			trigger_id: body.trigger_id,
-			view: goalMessage("Loading your goals…"),
-		});
-		if (!view?.id) throw new Error("Slack didn’t return a dialog ID.");
-		const current = await loadCurrentPlan({
-			target: homeTarget(body.user.id, body.api_app_id),
-			expectedLinkId: buttonLinkId(body),
-		});
-		await updateDialog(
-			client,
-			view.id,
-			view.hash,
-			current
-				? editGoalsView(current.linkId, current.plan)
-				: goalMessage(
-						"Couldn’t load your goals. Close this dialog and check your connection on Home.",
-					),
+		const { view } = body;
+		if (view?.callback_id !== goalEditorId) return;
+		const corrected = updateGoalsView(
+			view.private_metadata,
+			body.state?.values ?? view.state?.values,
+			action.action_id,
+			action.block_id,
 		);
+		if (corrected) await updateDialog(client, view.id, view.hash, corrected);
 	});
 
 	app.action<BlockButtonAction | BlockStaticSelectAction>(
-		/^goal_(?:scope|add|mode_\w+|move_up|remove|restore)$/,
+		/^goal_(?:scope|add(?:_\w+)?|mode_\w+|move_up|remove|restore|ignore_defaults)$/,
 		async ({ ack, action, body }) => {
 			await ack();
 			const { view } = body;
@@ -408,7 +428,7 @@ export async function createSlackApp({
 				view.hash,
 				updated ??
 					goalMessage(
-						"Couldn’t read these goals. Close this dialog and reopen Edit goals.",
+						`Couldn’t read these goals. Close this dialog and reopen ${editGoalsLabel}.`,
 					),
 			);
 		},
@@ -425,13 +445,26 @@ export async function createSlackApp({
 				await ack({
 					response_action: "update",
 					view: goalMessage(
-						"Goals weren’t saved. Close this dialog and reopen Edit goals.",
+						`Close this dialog and reopen ${editGoalsLabel} to try again.`,
+						"Changes not saved",
 					),
 				});
 				return;
 			}
-			if (submission.errors) {
-				await ack({ response_action: "errors", errors: submission.errors });
+			if (submission.invalidEditor) {
+				const { invalidEditor } = submission;
+				await ack({
+					response_action: "update",
+					view: goalEditorView(
+						invalidEditor,
+						invalidEditor.invalidAmounts?.[0],
+					),
+				});
+				return;
+			}
+			const { linkId, changes } = submission;
+			if (!changes.defaults && !changes.byDate.size) {
+				await ack();
 				return;
 			}
 			await ack({
@@ -439,18 +472,17 @@ export async function createSlackApp({
 				view: goalMessage("Saving your goals and checking draft orders…"),
 			});
 			const target = homeTarget(body.user.id, body.api_app_id);
-			const { linkId, change } = submission;
 			const result = await accounts.saveNutritionGoals(
 				target.member,
 				linkId,
-				change,
+				changes,
 			);
 			if (result.status === "ready") {
 				await updateDialog(
 					client,
 					view.id,
 					undefined,
-					savedGoalsView(result.data, change),
+					savedGoalsView(result.data, changes),
 				);
 				if (!signIns.pendingFeedrLink(target.member.userId))
 					await publishCheckedPlan(target.member, {
@@ -463,15 +495,15 @@ export async function createSlackApp({
 				await publishSignIn(target, { linkId, sessionExpired: true });
 			const message =
 				result.status === "stale"
-					? "Your goals or Feedr connection changed. Reopen Edit goals to see the latest settings."
+					? `This form is out of date. Close it and choose ${editGoalsLabel} again.`
 					: result.status === "unavailable"
-						? "fuelr couldn’t check Feedr. Reopen Edit goals to try again."
+						? `fuelr couldn’t check Feedr. Reopen ${editGoalsLabel} to try again.`
 						: "Reconnect Feedr from Home and try again.";
 			await updateDialog(
 				client,
 				view.id,
 				undefined,
-				goalMessage(`Goals weren’t saved. ${message}`),
+				goalMessage(message, "Changes not saved"),
 			);
 		},
 	);

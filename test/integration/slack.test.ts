@@ -3,6 +3,8 @@ import { createHmac, hash, randomBytes } from "node:crypto";
 import { type TestContext, test } from "node:test";
 import { format } from "node:util";
 import {
+	type BasicElementAction,
+	type BlockAction,
 	type BlockButtonAction,
 	type BlockStaticSelectAction,
 	type EnvelopedEvent,
@@ -16,6 +18,7 @@ import type {
 	Button,
 	HomeView,
 	ModalView,
+	NumberInput,
 } from "@slack/types";
 import { sql } from "kysely";
 import {
@@ -33,7 +36,7 @@ import type { FeedrAccountData } from "#src/feedr/account.ts";
 import { createLunchPlanLoader } from "#src/lunch/load-plan.ts";
 import type { LunchPlan } from "#src/lunch/plan.ts";
 import { createService, type ServerEnvironment } from "#src/server.ts";
-import { homeView } from "#src/slack/home.ts";
+import { homeView, lunchDetailsAction } from "#src/slack/home.ts";
 import { lunchDetailsView } from "#src/slack/lunch-availability.ts";
 import { goalEditorId } from "#src/slack/nutrition-goals.ts";
 import manifest from "../../slack-manifest.json" with { type: "json" };
@@ -75,6 +78,10 @@ import {
 } from "../simulated-feedr-menu.ts";
 import { createTestDatabase } from "./database.ts";
 
+type NumberInputAction = BlockAction<
+	BasicElementAction<NumberInput["type"]> & { value: string }
+>;
+
 type SlackRequestPayload =
 	| (Pick<
 			ViewSubmitAction,
@@ -104,7 +111,7 @@ type SlackRequestPayload =
 			"type" | "team_id" | "api_app_id" | "event" | "authorizations"
 	  >
 	| (Pick<
-			BlockButtonAction | BlockStaticSelectAction,
+			BlockButtonAction | BlockStaticSelectAction | NumberInputAction,
 			| "type"
 			| "team"
 			| "user"
@@ -245,12 +252,15 @@ function dialogButtonClick(view: ModalView, label: string) {
 		...buttonClick(button, "U1", "dialog-trigger"),
 		view: {
 			id:
-				label === "Full menu" || label === "Nutrition for this lunch"
+				view.callback_id === goalEditorId ||
+				label === "Full menu" ||
+				label === "Nutrition for this lunch"
 					? "V1"
 					: isItemDetails
 						? "item-dialog"
 						: "menu-dialog",
 			previous_view_id: isItemDetails ? "menu-dialog" : undefined,
+			callback_id: view.callback_id,
 			hash: "current-dialog",
 			private_metadata: view.private_metadata ?? "",
 			external_id: view.external_id,
@@ -555,7 +565,7 @@ async function startTestServer(
 	async function openGoalEditor(home: HomeView) {
 		const settings = await nextHome("U1", homeButtonClick(home, "Settings"));
 		const nextCall = slackApiCalls.length;
-		await postSignedRequest(homeButtonClick(settings, "Edit goals"));
+		await postSignedRequest(homeButtonClick(settings, "Edit nutrition goals"));
 		await testContext.waitFor(() => assert(slackApiCalls[nextCall + 1]));
 		const editor = slackApiCalls[nextCall + 1]?.args.view;
 		assert(editor?.type === "modal");
@@ -1937,12 +1947,12 @@ test("a missing calendar entry does not move Tuesday’s credit error onto Wedne
 	);
 	assert.deepEqual(
 		homeButtons(plan)
-			.filter((button) => button.value)
-			.map((button) => button.accessibility_label),
+			.filter((button) => button.action_id === lunchDetailsAction)
+			.map((button) => [button.value, button.accessibility_label]),
 		[
-			"View details for Mon 21 Dec",
-			"View details for Tue 22 Dec",
-			"Review order for Wed 23 Dec",
+			["2026-12-21", "View details for Mon 21 Dec"],
+			["2026-12-22", "View details for Tue 22 Dec"],
+			["2026-12-23", "Review order for Wed 23 Dec"],
 		],
 	);
 });
@@ -4458,7 +4468,7 @@ test("Slack lets the user maximise calories for one lunch without first entering
 		"views.update",
 	);
 	const calorieEditor = await server.nextDialog(
-		selectDialogOption(tuesdayEditor, "Calories"),
+		dialogButtonClick(tuesdayEditor, "Calories"),
 		"views.update",
 	);
 	const calorieInput = calorieEditor.blocks.find(
@@ -4493,7 +4503,7 @@ test("Slack lets the user maximise calories for one lunch without first entering
 	);
 	assert.match(
 		JSON.stringify(server.slackApiCalls[confirmationIndex]?.args.view.blocks),
-		/Tue 22 Dec · Maximise calories.*Lentil salad.*Orange juice.*588 kcal/,
+		/Tue 22 Dec · \*Maximise calories\*.*588 kcal.*Lentil salad.*Orange juice/,
 	);
 });
 
@@ -4517,9 +4527,13 @@ test("saving a protein target in Slack updates Home, the order review, and Full 
 	assert.match(JSON.stringify(home), /Chicken bowl/);
 	assert.doesNotMatch(JSON.stringify(home), /g protein/);
 	const editor = await server.openGoalEditor(home);
-	assert.match(JSON.stringify(editor.blocks), /All lunches.*No goals/);
+	assert.equal(editor.title.text, "Nutrition goals");
+	assert.match(
+		JSON.stringify(editor.blocks),
+		/initial_option.*Default goals.*Choose a goal/,
+	);
 	const withProtein = await server.nextDialog(
-		selectDialogOption(editor, "Protein"),
+		dialogButtonClick(editor, "Protein"),
 		"views.update",
 	);
 	const input = withProtein.blocks.find(
@@ -4530,19 +4544,66 @@ test("saving a protein target in Slack updates Home, the order review, and Full 
 	const blockId = input.block_id;
 	const amountAction = input.element.action_id;
 	assert(blockId && amountAction);
-	const submitProteinGoal = (value: string | null) =>
-		server.postSignedRequest(
-			saveGoalsPayload(withProtein, {
-				[blockId]: { [amountAction]: { type: "number_input", value } },
-			}),
-		);
-	const incomplete = await submitProteinGoal(null);
-	assert.partialDeepStrictEqual(await incomplete.json(), {
-		response_action: "errors",
-		errors: { [blockId]: "Enter zero or a positive number." },
+	const proteinAmount = (value: string | null) => ({
+		[blockId]: { [amountAction]: { type: "number_input", value } },
 	});
+	const readsBeforeTyping = server.feedrRequests.length;
+	const incomplete = await server.postSignedRequest(
+		saveGoalsPayload(withProtein, proteinAmount(null)),
+	);
+	const response = await incomplete.json();
+	assert(
+		response &&
+			typeof response === "object" &&
+			"response_action" in response &&
+			response.response_action === "update",
+	);
+	assert(
+		"view" in response &&
+			response.view &&
+			typeof response.view === "object" &&
+			"private_metadata" in response.view &&
+			typeof response.view.private_metadata === "string",
+	);
+	assert.match(
+		JSON.stringify(response.view),
+		/Enter zero or a positive number.*focus_on_load.*on_character_entered/,
+	);
+	const corrected = await server.nextDialog(
+		{
+			type: "block_actions",
+			api_app_id: "A1",
+			user: { id: "U1", username: "test-user" },
+			team: { id: "T1", domain: "test-workspace" },
+			trigger_id: "correct-amount",
+			view: {
+				id: "V1",
+				callback_id: goalEditorId,
+				hash: "current-dialog",
+				private_metadata: response.view.private_metadata,
+			},
+			actions: [
+				{
+					type: "number_input",
+					block_id: blockId,
+					action_id: amountAction,
+					action_ts: "1797843602.000001",
+					value: "4",
+				},
+			],
+			state: { values: proteinAmount("4") },
+		},
+		"views.update",
+	);
+	assert.doesNotMatch(
+		JSON.stringify(corrected.blocks),
+		/on_character_entered|Enter zero or a positive number/,
+	);
+	assert.equal(server.feedrRequests.length, readsBeforeTyping);
 	const beforeSave = server.slackApiCalls.length;
-	const saved = await submitProteinGoal("49");
+	const saved = await server.postSignedRequest(
+		saveGoalsPayload(corrected, proteinAmount("49")),
+	);
 	assert.partialDeepStrictEqual(await saved.json(), {
 		response_action: "update",
 	});
@@ -4569,6 +4630,177 @@ test("saving a protein target in Slack updates Home, the order review, and Full 
 	assert.match(
 		JSON.stringify(allMacros.blocks),
 		/My goals.*410 kcal.*30 g protein/,
+	);
+	for (const request of server.feedrRequests)
+		assert.doesNotMatch(await request.text(), /\bmutation\b/);
+});
+
+test("If the user turns off Monday’s goals on one device, Slack explains why an older edit cannot overwrite that choice", async (testContext) => {
+	testContext.mock.timers.enable({ apis: ["Date"], now: planLoadedAt });
+	const { kitchen, deli } = menusWithNutrition();
+	const user = {
+		...alexFeedrUser,
+		upcomingCcMenus: [
+			lunchOnDate("2026-12-21", kitchen, deli),
+			lunchOnDate("2026-12-22", kitchen, deli),
+		],
+	} satisfies FeedrAccountData;
+	const server = await startTestServer(testContext, {
+		feedrResponses: [
+			...feedrSignInResponses(user),
+			...Array.from({ length: 6 }, () => feedrAccountResponse(user)),
+		],
+	});
+	const home = await server.connectMember("U1");
+	async function editMonday() {
+		const editor = await server.openGoalEditor(home);
+		return server.nextDialog(
+			selectDialogOption(editor, "Mon 21 Dec"),
+			"views.update",
+		);
+	}
+	const macEditor = await server.nextDialog(
+		dialogButtonClick(await editMonday(), "Protein"),
+		"views.update",
+	);
+	const phoneEditor = await server.nextDialog(
+		dialogButtonClick(await editMonday(), "Ignore goals for this lunch"),
+		"views.update",
+	);
+	const phoneSaveIndex = server.slackApiCalls.length;
+	await server.postSignedRequest(saveGoalsPayload(phoneEditor));
+	await testContext.waitFor(() =>
+		assert(server.slackApiCalls[phoneSaveIndex + 1]),
+	);
+	assert.match(
+		JSON.stringify(server.slackApiCalls[phoneSaveIndex]?.args.view.blocks),
+		/Mon 21 Dec.*No nutrition goals for this lunch.*No draft orders changed/,
+	);
+
+	const macSaveIndex = server.slackApiCalls.length;
+	await server.postSignedRequest(
+		saveGoalsPayload(macEditor, {
+			"2026-12-21_protein": {
+				goal_amount: { type: "number_input", value: "40" },
+			},
+		}),
+	);
+	await testContext.waitFor(() => assert(server.slackApiCalls[macSaveIndex]));
+	const conflict = server.slackApiCalls[macSaveIndex]?.args.view;
+	assert(conflict?.type === "modal");
+	assert.equal(conflict.title.text, "Changes not saved");
+	assert.match(
+		JSON.stringify(conflict.blocks),
+		/out of date.*choose Edit nutrition goals again/,
+	);
+
+	const defaults = await server.openGoalEditor(home);
+	assert.match(JSON.stringify(defaults.blocks), /Mon 21 Dec · No goals/);
+	const defaultProtein = await server.nextDialog(
+		dialogButtonClick(defaults, "Protein"),
+		"views.update",
+	);
+	const defaultSaveIndex = server.slackApiCalls.length;
+	await server.postSignedRequest(
+		saveGoalsPayload(defaultProtein, {
+			all_protein: { goal_amount: { type: "number_input", value: "45" } },
+		}),
+	);
+	await testContext.waitFor(() =>
+		assert(server.slackApiCalls[defaultSaveIndex + 1]),
+	);
+	const updatedHome = server.slackApiCalls[defaultSaveIndex + 1]?.args.view;
+	assert(updatedHome?.type === "home");
+	assert.match(
+		JSON.stringify(updatedHome.blocks),
+		/Mon 21 Dec.*Chicken bowl.*Tue 22 Dec.*Chicken wrap.*45 g protein/,
+	);
+});
+
+test("The user can set Monday’s target and the default target from Home, save once, and see both changed lunches", async (testContext) => {
+	testContext.mock.timers.enable({ apis: ["Date"], now: planLoadedAt });
+	const { kitchen, deli } = menusWithNutrition();
+	const user = {
+		...alexFeedrUser,
+		upcomingCcMenus: [
+			lunchOnDate("2026-12-21", kitchen, deli),
+			lunchOnDate("2026-12-22", kitchen, deli),
+		],
+	} satisfies FeedrAccountData;
+	const server = await startTestServer(testContext, {
+		feedrResponses: [
+			...feedrSignInResponses(user),
+			feedrAccountResponse(user),
+			feedrAccountResponse(user),
+			feedrAccountResponse(user),
+		],
+	});
+	const home = await server.connectMember("U1");
+	const openIndex = server.slackApiCalls.length;
+	await server.postSignedRequest(homeButtonClick(home, "Edit nutrition goals"));
+	await testContext.waitFor(() => assert(server.slackApiCalls[openIndex + 1]));
+	const monday = server.slackApiCalls[openIndex + 1]?.args.view;
+	assert(monday?.type === "modal");
+	assert.match(
+		JSON.stringify(monday.blocks),
+		/initial_option.*Mon 21 Dec.*Any default goals you set will apply to Mon 21 Dec/,
+	);
+	const mondayProtein = await server.nextDialog(
+		dialogButtonClick(monday, "Protein"),
+		"views.update",
+	);
+	const readsBeforeSwitchingDates = server.feedrRequests.length;
+	const defaultGoalsEditor = await server.nextDialog(
+		{
+			...selectDialogOption(mondayProtein, "Default goals"),
+			state: {
+				values: {
+					"2026-12-21_protein": {
+						goal_amount: { type: "number_input", value: "40" },
+					},
+				},
+			},
+		},
+		"views.update",
+	);
+	assert.match(
+		JSON.stringify(defaultGoalsEditor.blocks),
+		/Saving will also update Mon 21 Dec/,
+	);
+	const usualProtein = await server.nextDialog(
+		dialogButtonClick(defaultGoalsEditor, "Protein"),
+		"views.update",
+	);
+	assert.equal(server.feedrRequests.length, readsBeforeSwitchingDates);
+	const confirmationIndex = server.slackApiCalls.length;
+	const save = await server.postSignedRequest(
+		saveGoalsPayload(usualProtein, {
+			all_protein: { goal_amount: { type: "number_input", value: "45" } },
+		}),
+	);
+	assert.equal(save.status, 200);
+	await testContext.waitFor(() =>
+		assert(server.slackApiCalls[confirmationIndex + 1]),
+	);
+	assert.equal(server.feedrRequests.length, readsBeforeSwitchingDates + 1);
+	const confirmation = server.slackApiCalls[confirmationIndex]?.args.view;
+	assert(confirmation?.type === "modal");
+	assert.equal(confirmation.title.text, "Goals saved");
+	assert.partialDeepStrictEqual(confirmation.blocks[0], {
+		type: "section",
+		text: {
+			type: "mrkdwn",
+			text: "Default goals · *45 g protein*\nMon 21 Dec · *40 g protein*",
+		},
+	});
+	assert.match(
+		JSON.stringify(confirmation.blocks),
+		/Updated draft orders.*Mon 21 Dec · £11.*40 g protein.*Lentil salad.*Tue 22 Dec · £14.*45 g protein.*Chicken wrap/,
+	);
+	const refreshed = await server.openHome("U1");
+	assert.match(
+		JSON.stringify(refreshed.blocks),
+		/Mon 21 Dec.*Lentil salad.*Tue 22 Dec.*Chicken wrap/,
 	);
 	for (const request of server.feedrRequests)
 		assert.doesNotMatch(await request.text(), /\bmutation\b/);

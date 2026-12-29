@@ -142,17 +142,18 @@ function explainExclusions(
 		}
 	}
 
+	if (commonReason && counts.size === 1)
+		return { summary: commonReason, details: [...choiceDetails].join("\n") };
+
 	const breakdown = [...counts].sort((a, b) => b[1] - a[1]);
 	const reasonsOverlap =
 		breakdown.reduce((total, [, count]) => total + count, 0) >
 		availableMains.length;
-	const reasons = breakdown
-		.filter(([label]) => label !== commonReason)
-		.map(([label, count]) =>
-			reasonsOverlap && availableMains.length > 1
-				? `${label} · ${count} of ${availableMains.length} mains`
-				: `${label} · ${count} main${count === 1 ? "" : "s"}`,
-		);
+	const reasons = breakdown.map(([label, count]) =>
+		reasonsOverlap && availableMains.length > 1
+			? `${label} · ${count} of ${availableMains.length} mains`
+			: `${label} · ${count} main${count === 1 ? "" : "s"}`,
+	);
 	if (mainsWithAllergens === availableMains.length)
 		commonReason ??= `All ${availableMains.length} available mains list at least one of your allergens.`;
 	if (mainsMissingDietaryLabels === availableMains.length && !commonReason) {

@@ -79,11 +79,17 @@ export const nutritionGoalsSchema = z
 
 export type NutritionGoal = z.output<typeof nutritionGoal>;
 
-export interface NutritionGoalChange {
-	previousGoals: readonly NutritionGoal[];
-	// An empty list turns goals off for this date. Clearing the change restores the current defaults.
+export interface DailyGoalChange {
+	// null follows the default goals. An empty list ignores them for this date.
+	previousGoals: readonly NutritionGoal[] | null;
 	goals: readonly NutritionGoal[] | null;
-	lunch?: { officeId: string; date: string; hadOwnGoals: boolean };
+}
+
+export interface NutritionGoalChanges {
+	officeId: string;
+	previousDefaults: readonly NutritionGoal[];
+	defaults?: readonly NutritionGoal[];
+	byDate: ReadonlyMap<string, DailyGoalChange>;
 }
 
 export interface DraftLunch {
@@ -144,6 +150,7 @@ export interface LunchPlan {
 	};
 	days: readonly LunchDay[];
 	defaultNutritionGoals?: readonly NutritionGoal[];
+	changedDraftDates?: ReadonlySet<string>;
 	hasFailedChecks?: boolean;
 }
 

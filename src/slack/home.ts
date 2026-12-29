@@ -1,7 +1,6 @@
 import type {
 	Button,
 	ContainerBlock,
-	ContextBlock,
 	HeaderBlock,
 	HomeView,
 	KnownBlock,
@@ -29,6 +28,7 @@ import {
 	partialMenuNotice,
 } from "./missing-draft.ts";
 import { draftGoalSummary } from "./nutrition.ts";
+import { editGoalsAction, editGoalsLabel } from "./nutrition-goals.ts";
 import {
 	purchaseSummary,
 	unsentOrderMessage,
@@ -95,6 +95,7 @@ export const homeHelp = {
 				type: "mrkdwn",
 				text: [
 					"*Refresh plan* checks Feedr for changes and prepares any new draft orders. It never places an order.",
+					`Set your default goals in *Settings*. To change just one lunch, choose *${editGoalsLabel}* on its card.`,
 					`*${statusLabels.draft}*\nfuelr checks your credit, allergies, and dietary preferences before suggesting a main. You haven’t ordered it yet.`,
 					`*${noLunchPlannedLabel}*\nOrdering is open, but fuelr couldn’t suggest a main. Choose View details to see why and browse the menu.`,
 					`*${waitingForFeedr}*\nfuelr is checking your order. Don’t order again. The result will appear on Home.`,
@@ -166,7 +167,7 @@ function lunchSummary(day: LunchDay) {
 
 function lunchRow(days: readonly LunchDay[]): LayoutBlock {
 	const cards: ContainerBlock[] = [];
-	const fallback: (SectionBlock | ContextBlock)[] = [];
+	const fallback: LayoutBlock["fallback"] = [];
 	for (const day of days) {
 		const date = formatDeliveryDate(day.date);
 		const { status, details } = lunchSummary(day);
@@ -176,7 +177,8 @@ function lunchRow(days: readonly LunchDay[]): LayoutBlock {
 		if (notice) details.push(planContext(notice));
 		const card: ContainerBlock = {
 			type: "container",
-			width: "full",
+			// A full-width card stretches across the row when it's the only lunch.
+			width: "narrow",
 			title: { type: "plain_text", text: date },
 			subtitle: { type: "plain_text", text: status, emoji: true },
 			child_blocks: [...details],
@@ -200,10 +202,32 @@ function lunchRow(days: readonly LunchDay[]): LayoutBlock {
 			value: day.date.toString(),
 			style: isDraft ? "primary" : undefined,
 		};
-		card.child_blocks.push({ type: "actions", elements: [button] });
+		const actions = [button];
 		heading.accessory = button;
 		cards.push(card);
 		fallback.push(heading, ...details);
+		if (
+			isDraft ||
+			day.status === "waiting-for-menu" ||
+			day.status === "waiting-for-time" ||
+			(day.status === "scheduled" &&
+				day.deliveries.some((delivery) => delivery.status === "open"))
+		) {
+			const editGoals: Button = {
+				type: "button",
+				action_id: editGoalsAction,
+				text: { type: "plain_text", text: editGoalsLabel },
+				accessibility_label: `${editGoalsLabel} for ${date}`,
+				value: day.date.toString(),
+			};
+			actions.push(editGoals);
+			fallback.push({
+				type: "section",
+				text: { type: "plain_text", text: `Nutrition goals for ${date}` },
+				accessory: editGoals,
+			});
+		}
+		card.child_blocks.push({ type: "actions", elements: actions });
 	}
 	return {
 		type: "layout",

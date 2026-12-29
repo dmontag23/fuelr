@@ -6,7 +6,7 @@ import {
 import { foodLabelName, profileSettingNames } from "./food-labels.ts";
 import { boldText, optionList, planContext, richTextBlock } from "./format.ts";
 import { refreshPlanAction } from "./home.ts";
-import { editGoalsAction } from "./nutrition-goals.ts";
+import { editGoalsAction, editGoalsLabel } from "./nutrition-goals.ts";
 
 export const switchFeedrAccountAction = "switch_account";
 export const disconnectFeedrAction = "disconnect_feedr";
@@ -70,7 +70,8 @@ export const settingsView = {
 				{
 					type: "button",
 					action_id: editGoalsAction,
-					text: { type: "plain_text", text: "Edit goals" },
+					value: "all",
+					text: { type: "plain_text", text: editGoalsLabel },
 				},
 			],
 		},

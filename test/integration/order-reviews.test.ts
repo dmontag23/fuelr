@@ -23,7 +23,7 @@ import {
 	type DraftLunch,
 	draftSnapshot,
 	type NutritionGoal,
-	type NutritionGoalChange,
+	type NutritionGoalChanges,
 } from "#src/lunch/plan.ts";
 import { lunchDetailsView } from "#src/slack/lunch-availability.ts";
 import { lunchNutritionView } from "#src/slack/nutrition.ts";
@@ -1607,15 +1607,22 @@ test("saving, overriding, and clearing protein goals replans only lunches that f
 	const justMonday = [
 		{ nutrient: "protein", target: 40 },
 	] satisfies NutritionGoal[];
-	const mondayScope = {
-		officeId: account.officeId,
-		date: "2026-12-21",
-		hadOwnGoals: false,
-	};
-	const overriddenMonday = { ...mondayScope, hadOwnGoals: true };
+	const monday = "2026-12-21";
+	const officeId = account.officeId;
+	function changeMondayGoals(
+		previousDefaults: readonly NutritionGoal[],
+		previousGoals: readonly NutritionGoal[] | null,
+		goals: readonly NutritionGoal[] | null,
+	) {
+		return {
+			officeId,
+			previousDefaults,
+			byDate: new Map([[monday, { previousGoals, goals }]]),
+		} satisfies NutritionGoalChanges;
+	}
 
 	async function checkDrafts(
-		change: NutritionGoalChange,
+		change: NutritionGoalChanges,
 		expectedMains: string[],
 	) {
 		const { accounts } = await startOrderService(database);
@@ -1638,23 +1645,28 @@ test("saving, overriding, and clearing protein goals replans only lunches that f
 	const wrap = "Chicken wrap";
 	const salad = "Lentil salad";
 	const bowl = "Chicken bowl";
-	await checkDrafts({ previousGoals: [], goals: defaults }, [wrap, wrap]);
 	await checkDrafts(
-		{ previousGoals: defaults, goals: justMonday, lunch: mondayScope },
-		[salad, wrap],
-	);
-	await checkDrafts(
-		{ previousGoals: justMonday, goals: null, lunch: overriddenMonday },
+		{ officeId, previousDefaults: [], defaults, byDate: new Map() },
 		[wrap, wrap],
 	);
-	await checkDrafts(
-		{ previousGoals: defaults, goals: [], lunch: mondayScope },
-		[bowl, wrap],
-	);
-	await checkDrafts({ previousGoals: defaults, goals: justMonday }, [
-		bowl,
+	await checkDrafts(changeMondayGoals(defaults, null, justMonday), [
 		salad,
+		wrap,
 	]);
+	await checkDrafts(changeMondayGoals(defaults, justMonday, null), [
+		wrap,
+		wrap,
+	]);
+	await checkDrafts(changeMondayGoals(defaults, null, []), [bowl, wrap]);
+	await checkDrafts(
+		{
+			officeId,
+			previousDefaults: defaults,
+			defaults: justMonday,
+			byDate: new Map(),
+		},
+		[bowl, salad],
+	);
 	const { accounts } = await startOrderService(database);
 	const refreshed = await accounts.getMemberPlan(member);
 	assert.equal(refreshed.status, "ready");
@@ -1663,11 +1675,11 @@ test("saving, overriding, and clearing protein goals replans only lunches that f
 		refreshed.data.days.map((day) => day.nutritionGoals),
 		[[], justMonday],
 	);
+	await checkDrafts(changeMondayGoals(justMonday, [], null), [salad, salad]);
 	await checkDrafts(
-		{ previousGoals: [], goals: null, lunch: overriddenMonday },
-		[salad, salad],
+		{ officeId, previousDefaults: justMonday, defaults: [], byDate: new Map() },
+		[bowl, bowl],
 	);
-	await checkDrafts({ previousGoals: justMonday, goals: [] }, [bowl, bowl]);
 });
 
 test("if the iPhone changes Monday’s lunch, the Mac cannot overwrite the new goals or place the old order", async (testContext) => {
@@ -1686,13 +1698,17 @@ test("if the iPhone changes Monday’s lunch, the Mac cannot overwrite the new g
 	);
 	const { accounts, owner, reviewId } = service;
 	const phone = await accounts.saveNutritionGoals(member, owner.linkId, {
-		previousGoals: [],
-		goals: [{ nutrient: "protein", target: 49 }],
+		officeId: alexFeedrUser.accountLocation.id,
+		previousDefaults: [],
+		byDate: new Map(),
+		defaults: [{ nutrient: "protein", target: 49 }],
 	});
 	assert.equal(phone.status, "ready");
 	const mac = await accounts.saveNutritionGoals(member, owner.linkId, {
-		previousGoals: [],
-		goals: [{ nutrient: "calories", target: 600 }],
+		officeId: alexFeedrUser.accountLocation.id,
+		previousDefaults: [],
+		byDate: new Map(),
+		defaults: [{ nutrient: "calories", target: 600 }],
 	});
 	assert.equal(mac.status, "stale");
 	assert.equal(
@@ -1767,8 +1783,10 @@ async function reviewSaladWithSidesAndDrink(
 	);
 	const { accounts, owner } = service;
 	const plan = await accounts.saveNutritionGoals(member, owner.linkId, {
-		previousGoals: [],
-		goals: [{ nutrient: "protein", target: 49 }],
+		officeId: alexFeedrUser.accountLocation.id,
+		previousDefaults: [],
+		byDate: new Map(),
+		defaults: [{ nutrient: "protein", target: 49 }],
 	});
 	assert.equal(plan.status, "ready");
 	const lunch = plan.data.days[0];
@@ -1947,17 +1965,19 @@ test("A goal saved before Monday’s menu appears applies when it opens and leav
 		feedrAccountResponse(upcoming),
 	);
 	const saved = await accounts.saveNutritionGoals(member, owner.linkId, {
-		lunch: {
-			officeId: upcoming.accountLocation.id,
-			date: "2026-12-21",
-			hadOwnGoals: false,
-		},
-		previousGoals: [],
-		goals: [{ nutrient: "protein", target: 45 }],
+		officeId: upcoming.accountLocation.id,
+		previousDefaults: [],
+		byDate: new Map([
+			[
+				"2026-12-21",
+				{ previousGoals: null, goals: [{ nutrient: "protein", target: 45 }] },
+			],
+		]),
 	});
 	assert.equal(saved.status, "ready");
 	const [waiting, , ordered] = saved.data.days;
 	assert.equal(waiting?.status, "waiting-for-menu");
+	assert(saved.data.changedDraftDates?.has("2026-12-21"));
 	assert(ordered?.status === "ordered");
 	const refreshed = await accounts.getMemberPlan(member);
 	assert.equal(refreshed.status, "ready");
@@ -1987,9 +2007,11 @@ test("When Feedr is unavailable, fuelr leaves the previous goals and draft in pl
 		feedrAccountResponse(available),
 	);
 	const change = {
-		previousGoals: [],
-		goals: [{ nutrient: "protein", target: 45 }],
-	} satisfies NutritionGoalChange;
+		officeId: alexFeedrUser.accountLocation.id,
+		previousDefaults: [],
+		byDate: new Map(),
+		defaults: [{ nutrient: "protein", target: 45 }],
+	} satisfies NutritionGoalChanges;
 	const failed = await accounts.saveNutritionGoals(
 		member,
 		owner.linkId,
@@ -2004,7 +2026,7 @@ test("When Feedr is unavailable, fuelr leaves the previous goals and draft in pl
 	assert.equal(bowl.items[0]?.name, "Chicken bowl");
 	const retry = await accounts.saveNutritionGoals(member, owner.linkId, change);
 	assert.equal(retry.status, "ready");
-	assert.deepEqual(retry.data.defaultNutritionGoals, change.goals);
+	assert.deepEqual(retry.data.defaultNutritionGoals, change.defaults);
 	const [wrap] = retry.data.days;
 	assert(wrap?.status === "draft");
 	assert.equal(wrap.items[0]?.name, "Chicken wrap");
@@ -2030,16 +2052,20 @@ test("if Monday’s menu is missing when the user removes the last goal, the nex
 		{ nutrient: "protein", target: 45 },
 	] satisfies NutritionGoal[];
 	const withGoals = await accounts.saveNutritionGoals(member, owner.linkId, {
-		previousGoals: [],
-		goals: proteinTarget,
+		officeId: alexFeedrUser.accountLocation.id,
+		previousDefaults: [],
+		byDate: new Map(),
+		defaults: proteinTarget,
 	});
 	assert.equal(withGoals.status, "ready");
 	const [wrap] = withGoals.data.days;
 	assert(wrap?.status === "draft");
 	assert.equal(wrap.items[0]?.name, "Chicken wrap");
 	const cleared = await accounts.saveNutritionGoals(member, owner.linkId, {
-		previousGoals: proteinTarget,
-		goals: [],
+		officeId: alexFeedrUser.accountLocation.id,
+		previousDefaults: proteinTarget,
+		byDate: new Map(),
+		defaults: [],
 	});
 	assert.equal(cleared.status, "ready");
 	assert(cleared.data.hasFailedChecks);
@@ -2049,4 +2075,138 @@ test("if Monday’s menu is missing when the user removes the last goal, the nex
 	const [bowl] = refreshed.data.days;
 	assert(bowl?.status === "draft");
 	assert.equal(bowl.items[0]?.name, "Chicken bowl");
+});
+
+test("If the iPhone saves Tuesday’s goals first, the Mac cannot save any part of its changes to Monday, Tuesday, and the default goals", async (testContext) => {
+	await using database = await openDatabase(
+		await createTestDatabase(testContext),
+	);
+	const { kitchen, deli } = menusWithNutrition();
+	const monday = "2026-12-21";
+	const tuesday = "2026-12-22";
+	const bothMenus = {
+		...alexFeedrUser,
+		upcomingCcMenus: [
+			lunchOnDate(monday, kitchen, deli),
+			lunchOnDate(tuesday, kitchen, deli),
+		],
+	} satisfies FeedrAccountData;
+	const { account, accounts, owner } = await openMondayReview(
+		testContext,
+		database,
+		...Array.from({ length: 5 }, () => feedrAccountResponse(bothMenus)),
+	);
+	const target45 = [
+		{ nutrient: "protein", target: 45 },
+	] satisfies NutritionGoal[];
+	const target40 = [
+		{ nutrient: "protein", target: 40 },
+	] satisfies NutritionGoal[];
+	const initialGoals = { officeId: account.officeId, previousDefaults: [] };
+	const phone = await accounts.saveNutritionGoals(member, owner.linkId, {
+		...initialGoals,
+		byDate: new Map([[tuesday, { previousGoals: null, goals: target45 }]]),
+	});
+	assert.equal(phone.status, "ready");
+	const mac = await accounts.saveNutritionGoals(member, owner.linkId, {
+		...initialGoals,
+		defaults: target45,
+		byDate: new Map([
+			[monday, { previousGoals: null, goals: target40 }],
+			[tuesday, { previousGoals: null, goals: target40 }],
+		]),
+	});
+	assert.equal(mac.status, "stale");
+	const current = await accounts.getMemberPlan(member);
+	assert.equal(current.status, "ready");
+	assert.deepEqual(current.data.defaultNutritionGoals, []);
+	assert.deepEqual(
+		current.data.days.map((day) => day.nutritionGoals),
+		[[], target45],
+	);
+
+	// Tuesday’s change on the phone doesn’t conflict with a separate edit to Monday.
+	const mondayOnly = await accounts.saveNutritionGoals(member, owner.linkId, {
+		...initialGoals,
+		byDate: new Map([[monday, { previousGoals: null, goals: target40 }]]),
+	});
+	assert.equal(mondayOnly.status, "ready");
+	assert.deepEqual(mondayOnly.data.changedDraftDates, new Set([monday]));
+	assert.deepEqual(
+		mondayOnly.data.days.map((day) => day.nutritionGoals),
+		[target40, target45],
+	);
+
+	const useDefaults = await accounts.saveNutritionGoals(member, owner.linkId, {
+		...initialGoals,
+		defaults: target45,
+		byDate: new Map([
+			[monday, { previousGoals: target40, goals: null }],
+			[tuesday, { previousGoals: target45, goals: null }],
+		]),
+	});
+	assert.equal(useDefaults.status, "ready");
+	assert.deepEqual(
+		useDefaults.data.days.map((day) => day.nutritionGoals),
+		[target45, target45],
+	);
+	assert.deepEqual(
+		useDefaults.data.days.map((day) => day.hasOwnGoals),
+		[false, false],
+	);
+	assert.deepEqual(useDefaults.data.changedDraftDates, new Set([monday]));
+});
+
+test("Restoring Monday’s defaults requires the user to see a new protein target saved on another device", async (testContext) => {
+	await using database = await openDatabase(
+		await createTestDatabase(testContext),
+	);
+	const { kitchen, deli } = menusWithNutrition();
+	const monday = "2026-12-21";
+	const menu = {
+		...alexFeedrUser,
+		upcomingCcMenus: [lunchOnDate(monday, kitchen, deli)],
+	} satisfies FeedrAccountData;
+	const { accounts, account, owner } = await openMondayReview(
+		testContext,
+		database,
+		...Array.from({ length: 4 }, () => feedrAccountResponse(menu)),
+	);
+	const target40 = [
+		{ nutrient: "protein", target: 40 },
+	] satisfies NutritionGoal[];
+	const target45 = [
+		{ nutrient: "protein", target: 45 },
+	] satisfies NutritionGoal[];
+	const original = { officeId: account.officeId, previousDefaults: [] };
+	const mondayOnly = await accounts.saveNutritionGoals(member, owner.linkId, {
+		...original,
+		byDate: new Map([[monday, { previousGoals: null, goals: target40 }]]),
+	});
+	assert.equal(mondayOnly.status, "ready");
+	const changedDefaults = await accounts.saveNutritionGoals(
+		member,
+		owner.linkId,
+		{
+			...original,
+			defaults: target45,
+			byDate: new Map(),
+		},
+	);
+	assert.equal(changedDefaults.status, "ready");
+	assert.deepEqual(changedDefaults.data.changedDraftDates, new Set());
+
+	const restoreMonday = await accounts.saveNutritionGoals(
+		member,
+		owner.linkId,
+		{
+			...original,
+			byDate: new Map([[monday, { previousGoals: target40, goals: null }]]),
+		},
+	);
+	assert.equal(restoreMonday.status, "stale");
+	const current = await accounts.getMemberPlan(member);
+	assert.equal(current.status, "ready");
+	assert.deepEqual(current.data.defaultNutritionGoals, target45);
+	assert.deepEqual(current.data.days[0]?.nutritionGoals, target40);
 });

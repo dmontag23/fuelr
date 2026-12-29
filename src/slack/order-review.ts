@@ -62,10 +62,10 @@ function nutritionSummary(
 				const direction = target === "maximise" ? "Maximise" : "Minimise";
 				return `*${heading}*\n${direction} ${nutrient}`;
 			}
-			const comparison = sameNutritionAmount(total.amount, target)
-				? "🎯 On target"
-				: `Your goal is ${target} ${unit}`;
-			return `*${heading}*\n${comparison}`;
+			if (sameNutritionAmount(total.amount, target))
+				return `*${heading}*\n🎯 On target`;
+			const comparison = total.amount > target ? "↑ Above" : "↓ Below";
+			return `*${heading}*\n${comparison} your ${target} ${unit} goal`;
 		})
 		.join("\n\n");
 }

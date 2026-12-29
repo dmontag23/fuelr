@@ -227,9 +227,28 @@ test("the order review lists only the nutrition figures the user chose, in order
 	assert.deepEqual(reviewSections(review).at(-1)?.[0]?.split("\n\n"), [
 		"*~72 g carbs*\nMinimise carbs",
 		"*~50 g protein*\nMaximise protein",
-		"*~686 kcal*\nYour goal is 700 kcal",
+		"*~686 kcal*\n↓ Below your 700 kcal goal",
 	]);
 	assert.doesNotMatch(JSON.stringify(reviewSections(review)), /fat/i);
+});
+
+test("The order review shows which totals are above or below their targets without rating either direction", () => {
+	const { account, days } = createSampleLunchPlan();
+	const monday = days[0];
+	assert(monday?.status === "draft");
+	const review = lunchDetailsView(account, {
+		...monday,
+		nutritionGoals: [
+			{ nutrient: "calories", target: 500 },
+			{ nutrient: "carbs", target: 40 },
+			{ nutrient: "protein", target: 55 },
+		],
+	});
+	assert.deepEqual(reviewSections(review).at(-1)?.[0]?.split("\n\n"), [
+		"*~686 kcal*\n↑ Above your 500 kcal goal",
+		"*~72 g carbs*\n↑ Above your 40 g goal",
+		"*~50 g protein*\n↓ Below your 55 g goal",
+	]);
 });
 
 test("the order review shows zero fat as “0 g” and missing calories as “Unavailable”", () => {

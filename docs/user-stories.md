@@ -643,15 +643,15 @@ The user receives one offer per date. Before sending or retrying it, fuelr check
 
 ### 32 · Undo an edit, choose a different lunch, or clear Monday’s rules
 
-In **My preferences**, **All lunches** shows 50 g of protein. **Mon 21 Dec** adds “Minimise carbs first” and “No drinks”. The user just changed Rice to Greens in the £15 bowl with Extra chicken.
+The user’s [default nutrition goal](#case-53) is 50 g of protein. For **Mon 21 Dec** only, the user added “Minimise carbs first” and “No drinks”, then changed Rice to Greens in the £15 bowl with Extra chicken.
 
-| User action        | What happens to Monday’s draft order                                                                                                                                                          |
-| ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Undo last edit** | fuelr restores Rice. If Rice has sold out, fuelr keeps Greens and explains why.                                                                                                               |
-| **Pick again**     | fuelr keeps Monday’s goal, drink rule, repeat settings, and any vendor the user chose. The £15 bowl with Greens and Extra chicken still fits best.                                            |
-| **Reset Monday**   | fuelr clears Monday’s choices and rules, including the vendor and any repeat exceptions. For the 50 g goal from **All lunches**, fuelr picks a Chicken bowl with Rice and Extra chicken, £15. |
+| User action        | What happens to Monday’s draft order                                                                                                                                                 |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **Undo last edit** | fuelr restores Rice. If Rice has sold out, fuelr keeps Greens and explains why.                                                                                                      |
+| **Pick again**     | fuelr keeps Monday’s goal, drink rule, repeat settings, and any vendor the user chose. The £15 bowl with Greens and Extra chicken still fits best.                                   |
+| **Reset Monday**   | fuelr clears Monday’s choices and rules, including the vendor and any repeat exceptions. To meet the default 50 g goal, fuelr picks a Chicken bowl with Rice and Extra chicken, £15. |
 
-After **Reset Monday**, fuelr shows “Monday reset” and the new draft order. These actions leave **All lunches** and existing orders on Feedr unchanged.
+After **Reset Monday**, fuelr shows “Monday reset” and the new draft order. These actions leave the user’s usual settings and existing orders on Feedr unchanged.
 
 <a id="case-33"></a>
 
@@ -688,7 +688,7 @@ The user chooses **Review order** for Monday in **Lunch plan**. They can also as
 
 **\~50 g protein · On target**
 
-The review shows only the nutrition figures for the user’s goals. Each total covers the whole lunch, including any food being kept. With no goals, nutrition stays hidden until requested. [**Nutrition for this lunch**](#case-19) shows all four figures and the breakdown. A **\~** marks an estimate. [Missing totals](#case-21) say **Unavailable**.
+The review shows only the nutrition figures for the user’s goals. Each total covers the whole lunch, including any food being kept. For a numeric target, the review shows **↑ Above**, **↓ Below**, or **On target**. With no goals, nutrition stays hidden until requested. [**Nutrition for this lunch**](#case-19) shows all four figures and the breakdown. A **\~** marks an estimate. [Missing totals](#case-21) say **Unavailable**.
 
 **Edit draft** lets the user change the lunch. After [saving](#case-02), the user sees the updated items and total in the same review and can place the order there.
 
@@ -891,7 +891,7 @@ If the connection failed before fuelr sent Tuesday’s request, the user sees **
 
 ### 50 · Tell fuelr what to avoid in future draft orders
 
-Open **My preferences → All lunches** to save or clear the preferences and goals fuelr uses for every lunch. Choose **Mon 21 Dec** to see or change just that day’s exceptions.
+Open **My preferences → All lunches** to change which foods fuelr avoids. Choose **Mon 21 Dec** to see or change just that day’s exceptions. To change a nutrition target, open [**Edit nutrition goals**](#case-53).
 
 | What you say                                 | What fuelr excludes                                               |
 | -------------------------------------------- | ----------------------------------------------------------------- |
@@ -923,15 +923,15 @@ Monday’s draft order includes Water. “No drinks on Monday and stop choosing 
 
 ### 53 · Save a target or a priority for every lunch
 
-In Slack, open **Home → Settings → Edit goals**. Choose **Protein**, select **Aim for**, enter **45** grams per lunch, and choose **Save goals**. If the user left the choice to fuelr, Monday’s draft changes to Park Deli’s £14 Chicken wrap. The user sees 45 g of protein.
+In Slack, open **Home → Settings → Edit nutrition goals**. The editor opens on **Default goals**. Choose **Protein**, leave **Aim for** selected, enter **45** grams per lunch, and choose **Save goals**. The user sees **45 g protein** above the draft orders that changed. If fuelr chose Monday’s lunch, the new draft is Park Deli’s £14 Chicken wrap.
 
-Replace that goal with **Calories → Aim for → 500 kcal**. Monday’s draft changes to Example Kitchen’s £11 Lentil salad. The user now sees 500 kcal. Placed orders stay as they are.
+Replace that goal with **Calories → Aim for → 500 kcal**. Monday’s draft changes to Example Kitchen’s £11 Lentil salad. The user now sees 500 kcal. After each save, fuelr shows which draft orders changed, or says if they all stayed the same. Placed orders stay as they are.
 
 In **Messages**, you can also say “Aim for 150 g of protein a day.” fuelr asks “Use 50 g for lunch?” Adjust the amount before saving.
 
 Or say “Maximise protein, then minimise carbs.” Choose **Save goals**. For each lunch, fuelr looks for the most protein and breaks ties with fewer carbs. The £18 bowl with Rice, Extra chicken, Cheese, and Peas contains ~61 g of protein.
 
-You can add, reorder, or remove goals for calories, protein, carbs, and fat. The first goal matters most. These settings apply to **All lunches** unless you [change a single day](#case-55). fuelr can’t track fibre or guarantee a strict calorie limit.
+You can add, reorder, or remove goals for calories, protein, carbs, and fat. The first goal matters most. Your default goals apply to every lunch unless you [change a single day](#case-55). fuelr can’t track fibre or guarantee a strict calorie limit.
 
 [See how allowing repeat portions affects a protein goal.](#case-57)
 
@@ -945,7 +945,15 @@ Say “Minimise carbs on Monday.” fuelr looks for the lunch with the fewest ca
 
 ### 55 · Change the target for Monday only
 
-Lower Monday’s target from 50 g to 40 g. fuelr explains “Monday’s draft is now the £11 Lentil salad. It matches your 40 g target.” If the user chose the bowl and left the rest to fuelr, the draft keeps the bowl and includes Rice and Peas for ~40 g at £15. **Clear Monday’s goal change** restores the 50 g goal from **All lunches**.
+On Monday’s lunch card, choose **Edit nutrition goals**. The editor shows the default of **50 g protein** above an editable 50. Change it to 40 and choose **Save goals**. Only Monday changes. The user sees Monday’s £11 Lentil salad with 40 g of protein. If the user chose the bowl and left the rest to fuelr, the draft keeps the bowl and includes Rice and Peas for ~40 g at £15.
+
+**Use default goals** brings back 50 g and links Monday to future changes to the default. If there are no defaults, **Clear custom goals** removes Monday’s targets. The user can choose a new target before saving.
+
+Choose **Ignore goals for this lunch** to leave Monday out of the default goals. Even if the default later changes to 45 g, fuelr picks Monday’s lunch without a nutrition target. **Use default goals** makes Monday follow the 45 g target again.
+
+The user can also choose **Ignore goals for this lunch** before setting any defaults. In that case, **Allow default goals** undoes the exception. Monday has no target until the user sets one.
+
+The user can switch between dates and **Default goals** without losing edits. **Save goals** applies the changes together. If a target is missing, fuelr returns to that date and points to the amount to fix. **Cancel** discards all edits since opening the dialog.
 
 [Scenario index](#review-index) · [Example menu](#review-example) · [User stories](#review-stories)
 
