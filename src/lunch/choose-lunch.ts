@@ -14,6 +14,8 @@ import {
 	priceLunch,
 } from "./plan.ts";
 
+const goalTolerance = 0.1;
+
 function rankLunch<const Items extends readonly LunchItem[]>(
 	items: Items,
 	goals: readonly NutritionGoal[],
@@ -21,7 +23,13 @@ function rankLunch<const Items extends readonly LunchItem[]>(
 	isPreviousDraft = false,
 ) {
 	const { lines, totalPence } = priceLunch(items);
-	const totals = goals.length ? lunchNutrition(lines).totals : {};
+	const firstGoal = goals[0];
+	const nutrition = firstGoal && lunchNutrition(lines);
+	const totals = nutrition?.totals ?? {};
+	const estimatedAmountForTarget =
+		typeof firstGoal?.target === "number"
+			? nutrition?.estimatedAmounts[firstGoal.nutrient]
+			: undefined;
 	const scores = goals.map(({ nutrient, target }) => {
 		const amount = totals[nutrient]?.amount;
 		if (amount === undefined) return Infinity;
@@ -29,13 +37,21 @@ function rankLunch<const Items extends readonly LunchItem[]>(
 		if (target === "minimise") return amount;
 		return Math.abs(amount - target);
 	});
-	return { items, totalPence, totals, scores, additions, isPreviousDraft };
+	return {
+		items,
+		totalPence,
+		totals,
+		scores,
+		estimatedAmountForTarget,
+		additions,
+		isPreviousDraft,
+	};
 }
 
 export type RankedLunch = ReturnType<typeof rankLunch>;
 type DishVariant = ReturnType<typeof rankLunch<readonly [LunchItem]>>;
 
-export function isBetterLunch(candidate: RankedLunch, current?: RankedLunch) {
+function isBetterLunch(candidate: RankedLunch, current?: RankedLunch) {
 	if (!current) return true;
 	for (const [index, score] of candidate.scores.entries()) {
 		const otherScore = current.scores[index];
@@ -57,6 +73,74 @@ export function isBetterLunch(candidate: RankedLunch, current?: RankedLunch) {
 		(candidate.additions === current.additions &&
 			candidate.totalPence < current.totalPence)
 	);
+}
+
+function screenTargetEstimates<Candidate extends RankedLunch>(
+	candidates: readonly Candidate[],
+) {
+	let bestPublishedGap = Infinity;
+	for (const candidate of candidates) {
+		if (candidate.estimatedAmountForTarget === undefined)
+			bestPublishedGap = Math.min(
+				bestPublishedGap,
+				candidate.scores[0] ?? Infinity,
+			);
+	}
+	if (!Number.isFinite(bestPublishedGap)) return candidates;
+
+	// An uncertain estimate must not set the limit for every other lunch.
+	// A 1 g improvement isn't persuasive if 20 g of the lunch is a guess.
+	return candidates.filter((candidate) => {
+		const estimatedAmount = candidate.estimatedAmountForTarget;
+		if (estimatedAmount === undefined) return true;
+		const improvement = bestPublishedGap - (candidate.scores[0] ?? Infinity);
+		const margin = estimatedAmount / 4;
+		return improvement > margin && !sameNutritionAmount(improvement, margin);
+	});
+}
+
+function bestLunchInPriorityOrder<Candidate extends RankedLunch>(
+	candidates: readonly Candidate[],
+) {
+	let best: Candidate | undefined;
+	for (const candidate of candidates)
+		if (isBetterLunch(candidate, best)) best = candidate;
+	return best;
+}
+
+export function chooseLunch<Candidate extends RankedLunch>(
+	candidates: readonly Candidate[],
+	goals: readonly NutritionGoal[],
+) {
+	let shortlist =
+		typeof goals[0]?.target === "number"
+			? screenTargetEstimates(candidates)
+			: candidates;
+	let best = bestLunchInPriorityOrder(shortlist);
+	if (goals.length < 2) return best;
+
+	for (const [index, { target }] of goals.entries()) {
+		if (shortlist.length < 2) break;
+		// A missing calorie count can't prove that another lunch saves calories.
+		if (!Number.isFinite(best?.scores[index])) continue;
+
+		// Use one limit across all remaining vendors. Comparing pairs could
+		// give up another 10% of the first goal at each step.
+		let bestScore = Infinity;
+		for (const lunch of shortlist)
+			bestScore = Math.min(bestScore, lunch.scores[index] ?? Infinity);
+
+		// Lower scores win. Maximise uses a negative amount, and Aim for
+		// allows an extra 10% of the target beyond the smallest gap.
+		const reference = typeof target === "number" ? target : Math.abs(bestScore);
+		const limit = bestScore + reference * goalTolerance;
+		shortlist = shortlist.filter((lunch) => {
+			const score = lunch.scores[index] ?? Infinity;
+			return score < limit || sameNutritionAmount(score, limit);
+		});
+		best = bestLunchInPriorityOrder(shortlist);
+	}
+	return best;
 }
 
 function selectItems(
@@ -114,6 +198,8 @@ function keepDistinctLunches<Lunch extends RankedLunch>(
 		const key = [
 			lunch.totalPence,
 			...goals.map(({ nutrient }) => lunch.totals[nutrient]?.amount),
+			// Equal totals can still differ in how much the planner had to estimate.
+			lunch.estimatedAmountForTarget,
 		].join("/");
 		const current = distinct.get(key);
 		if (!current || lunch.additions < current.additions)
@@ -213,7 +299,7 @@ interface LunchRequest {
 	previousItems?: readonly LunchItem[];
 }
 
-export function chooseLunch(
+export function lunchCombinations(
 	main: DraftItem,
 	additions: readonly DraftItem[],
 	{
@@ -248,26 +334,22 @@ export function chooseLunch(
 			reason: "over-credit",
 			pricePence: minimumLunch.totalPence,
 		} as const;
-	if (!goals.length) return minimumLunch;
-	let best: RankedLunch = minimumLunch;
+	if (!goals.length) return [minimumLunch];
+	const candidates: RankedLunch[] = [minimumLunch];
 	if (
 		previousItems &&
 		chosenItems.every((choice) => includesChosenItem(previousItems, choice))
 	) {
 		const previous = previousLunch(offers, previousItems, goals);
-		if (
-			previous &&
-			previous.totalPence <= creditPence &&
-			isBetterLunch(previous, best)
-		)
-			best = previous;
+		if (previous && previous.totalPence <= creditPence)
+			candidates.push(previous);
 	}
 	if (
 		!goals.some(({ nutrient }) =>
 			required.every(({ item }) => item.nutritionPerServing?.[nutrient]),
 		)
 	)
-		return best;
+		return candidates;
 
 	// A second listing of the same food is an alternative, never another portion.
 	const extras = new Map<string, DishVariant[]>();
@@ -306,6 +388,5 @@ export function chooseLunch(
 		}
 		lunches = keepDistinctLunches(next, goals);
 	}
-	for (const lunch of lunches) if (isBetterLunch(lunch, best)) best = lunch;
-	return best;
+	return candidates.concat(lunches);
 }

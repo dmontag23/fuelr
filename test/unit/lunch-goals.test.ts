@@ -24,6 +24,10 @@ const mostProtein = {
 	nutrient: "protein",
 	target: "maximise",
 } satisfies NutritionGoal;
+const fewestCalories = {
+	nutrient: "calories",
+	target: "minimise",
+} satisfies NutritionGoal;
 const fewestCarbs = {
 	nutrient: "carbs",
 	target: "minimise",
@@ -121,6 +125,15 @@ function mondayMenu() {
 	};
 }
 
+function saladAndWrapOnly() {
+	const { day, kitchen, deli, salad, wrap } = mondayMenu();
+	kitchen.mains = [salad];
+	kitchen.sides = [];
+	kitchen.drinks = [];
+	deli.drinks = [];
+	return { day, salad, wrap };
+}
+
 function expectDraft(
 	lunch: ReturnType<typeof prepareDraft>,
 	pricePence: number,
@@ -138,18 +151,58 @@ function expectDraft(
 	return lunch;
 }
 
-test("With a 50 g protein goal, fuelr picks the bowl with Extra chicken and leaves £3 unspent", () => {
+test("For 50 g of protein, fuelr prefers the published 49 g salad lunch to the estimated 50 g bowl", () => {
 	const { day } = mondayMenu();
 	const draft = expectDraft(
 		prepareDraft(day, noRestrictions, { nutritionGoals: [aimForProtein(50)] }),
+		1800,
+		["Lentil salad", "Orange slaw", "Peas", "Orange juice"],
+	);
+	const { totals } = lunchNutrition(priceLunch(draft.items).lines);
+	assert.deepEqual(totals, figures(768, 49, 107, 16));
+});
+
+test("The bowl’s estimated 20 g of protein must improve the match by more than 5 g, even across vendors", () => {
+	const { day, kitchen, bowl, wrap } = mondayMenu();
+	kitchen.mains = [bowl];
+	kitchen.sides = [];
+	const goals = { nutritionGoals: [aimForProtein(50), fewestCarbs] };
+	expectDraft(prepareDraft(day, noRestrictions, goals), 1400, ["Chicken wrap"]);
+	wrap.nutritionPerServing = figures(600, 44.9, 60, 20);
+	expectDraft(prepareDraft(day, noRestrictions, goals), 1500, [
+		"Chicken bowl",
+		"Rice",
+		"Extra chicken",
+	]);
+});
+
+test("A salad with 1 g of estimated protein can beat the published 48 g salad even when a less reliable bowl looks like an exact match", () => {
+	const { day, kitchen, salad, peas } = mondayMenu();
+	kitchen.drinks = [];
+	kitchen.sides = [peas];
+	salad.nutritionPerServing = figures(500, 48, 58, 12);
+	peas.nutritionPerServing = figures(20, 1, 4, 0, true);
+	expectDraft(
+		prepareDraft(day, noRestrictions, { nutritionGoals: [aimForProtein(50)] }),
+		1300,
+		["Lentil salad", "Peas"],
+	);
+});
+
+test("When the vendor includes Rice, only the estimated Extra chicken affects the protein comparison", () => {
+	const { day, kitchen, bowl, rice, greens, wrap } = mondayMenu();
+	kitchen.mains = [bowl];
+	greens.stock = "sold-out";
+	rice.nutritionContribution = { protein: "included" };
+	wrap.nutritionPerServing = figures(600, 41.5, 60, 20);
+	expectDraft(
+		prepareDraft(day, noRestrictions, { nutritionGoals: [aimForProtein(46)] }),
 		1500,
 		["Chicken bowl", "Rice", "Extra chicken"],
 	);
-	const { totals } = lunchNutrition(priceLunch(draft.items).lines);
-	assert.deepEqual(totals, figures(686, 50, 72, 22, true));
 });
 
-test("When credit drops to £13, fuelr replaces the bowl with salad and Peas. At £10 it leaves the day open", () => {
+test("When credit drops to £13, fuelr keeps the salad and Peas. At £10 it leaves the day open", () => {
 	const { day, rice, greens } = mondayMenu();
 	const nutritionGoals = [aimForProtein(50)];
 	const original = prepareDraft(day, noRestrictions, { nutritionGoals });
@@ -191,14 +244,21 @@ test("A 45 g protein target favours the wrap with no extras. Changing the target
 	);
 });
 
-test("Maximising protein uses both extras and Peas. Prioritising fewer carbs changes the base and leaves out Peas", () => {
+test("A second goal of fewer carbs changes Rice to Greens. Putting carbs first also removes Peas", () => {
 	const { day } = mondayMenu();
+	expectDraft(
+		prepareDraft(day, noRestrictions, {
+			nutritionGoals: [mostProtein],
+		}),
+		1800,
+		["Chicken bowl", "Rice", "Extra chicken", "Cheese", "Peas"],
+	);
 	expectDraft(
 		prepareDraft(day, noRestrictions, {
 			nutritionGoals: [mostProtein, fewestCarbs],
 		}),
 		1800,
-		["Chicken bowl", "Rice", "Extra chicken", "Cheese", "Peas"],
+		["Chicken bowl", "Greens", "Extra chicken", "Cheese", "Peas"],
 	);
 	expectDraft(
 		prepareDraft(day, noRestrictions, {
@@ -216,7 +276,188 @@ test("Maximising protein uses both extras and Peas. Prioritising fewer carbs cha
 	);
 });
 
-test("When the bowl sells out, fuelr combines two different sides and a drink to get 49 g of protein", () => {
+test("A third goal of 26 g of fat adds Cheese after minimising carbs and aiming for 50 g of protein", () => {
+	const { day } = mondayMenu();
+	expectDraft(
+		prepareDraft(day, noRestrictions, {
+			nutritionGoals: [
+				fewestCarbs,
+				aimForProtein(50),
+				{ nutrient: "fat", target: 26 },
+			],
+		}),
+		1600,
+		["Chicken bowl", "Greens", "Extra chicken", "Cheese"],
+	);
+});
+
+test("With protein first, 50 g beats 45 g at the 10% calorie limit, but 45 g wins just beyond it", () => {
+	const { day, salad, wrap } = saladAndWrapOnly();
+	const goals = { nutritionGoals: [mostProtein, fewestCalories] };
+	salad.nutritionPerServing = figures(792, 50, 80, 30);
+	wrap.nutritionPerServing = figures(720, 45, 67, 30);
+	expectDraft(prepareDraft(day, noRestrictions, goals), 1100, ["Lentil salad"]);
+	salad.nutritionPerServing = figures(792.01, 50, 80, 30);
+	expectDraft(prepareDraft(day, noRestrictions, goals), 1400, ["Chicken wrap"]);
+	wrap.nutritionPerServing = figures(720, 44.99, 67, 30);
+	expectDraft(prepareDraft(day, noRestrictions, goals), 1100, ["Lentil salad"]);
+});
+
+test("When two lunches have the same estimated protein, adding Minimise calories picks the one with fewer calories", () => {
+	const { day, salad, wrap } = saladAndWrapOnly();
+	salad.nutritionPerServing = figures(642, 69, 42, 22, true);
+	wrap.nutritionPerServing = figures(628, 69, 43, 20, true);
+	const firstDraft = expectDraft(
+		prepareDraft(day, noRestrictions, { nutritionGoals: [mostProtein] }),
+		1100,
+		["Lentil salad"],
+	);
+	expectDraft(
+		prepareDraft(day, noRestrictions, {
+			previousDraft: draftSnapshot(firstDraft),
+			nutritionGoals: [mostProtein, fewestCalories],
+		}),
+		1400,
+		["Chicken wrap"],
+	);
+});
+
+test("A missing calorie count on either lunch cannot justify giving up protein for fewer calories", () => {
+	const { day, salad, wrap } = saladAndWrapOnly();
+	const goals = { nutritionGoals: [mostProtein, fewestCalories] };
+	salad.nutritionPerServing = figures(800, 50, 80, 30);
+	wrap.nutritionPerServing = { protein: { amount: 45 } };
+	expectDraft(prepareDraft(day, noRestrictions, goals), 1100, ["Lentil salad"]);
+	salad.nutritionPerServing = { protein: { amount: 50 } };
+	wrap.nutritionPerServing = figures(400, 45, 20, 10);
+	expectDraft(prepareDraft(day, noRestrictions, goals), 1100, ["Lentil salad"]);
+});
+
+test("For a 650 kcal target, a lunch can miss by 65 kcal more than the closest match to gain protein", () => {
+	const { day, salad, wrap } = saladAndWrapOnly();
+	const goals = {
+		nutritionGoals: [{ nutrient: "calories", target: 650 }, mostProtein],
+	} satisfies Parameters<typeof prepareDraft>[2];
+	salad.nutritionPerServing = figures(624, 15, 80, 28);
+	wrap.nutritionPerServing = figures(741, 40, 85, 27);
+	expectDraft(prepareDraft(day, noRestrictions, goals), 1400, ["Chicken wrap"]);
+	wrap.nutritionPerServing = figures(741.01, 40, 85, 27);
+	expectDraft(prepareDraft(day, noRestrictions, goals), 1100, ["Lentil salad"]);
+});
+
+test("Swapping the 50 g protein and 500 kcal targets changes lunch when both dishes are within 10% of both targets", () => {
+	const { day, salad, wrap } = saladAndWrapOnly();
+	const goals = {
+		nutritionGoals: [aimForProtein(50), { nutrient: "calories", target: 500 }],
+	} satisfies Parameters<typeof prepareDraft>[2];
+	salad.nutritionPerServing = figures(550, 50, 50, 17);
+	wrap.nutritionPerServing = figures(500, 45, 50, 13);
+	expectDraft(prepareDraft(day, noRestrictions, goals), 1100, ["Lentil salad"]);
+	expectDraft(
+		prepareDraft(day, noRestrictions, {
+			nutritionGoals: goals.nutritionGoals.toReversed(),
+		}),
+		1400,
+		["Chicken wrap"],
+	);
+	salad.nutritionPerServing = figures(551, 50, 50, 17);
+	expectDraft(prepareDraft(day, noRestrictions, goals), 1400, ["Chicken wrap"]);
+});
+
+test("With 100 g of protein available, the calorie goal can favour 90 g but never 81 g, regardless of menu order", () => {
+	const { day, kitchen, salad } = mondayMenu();
+	kitchen.sides = [];
+	kitchen.drinks = [];
+	kitchen.mains = [100, 90, 81].map((grams, index) => ({
+		...salad,
+		id: String(grams),
+		feedrItemId: String(grams),
+		name: `Salad with ${grams} g protein`,
+		nutritionPerServing: figures(1000 - 150 * index, grams, 50, 40),
+	}));
+	for (const mains of [kitchen.mains, kitchen.mains.toReversed()]) {
+		kitchen.mains = mains;
+		expectDraft(
+			prepareDraft(day, noRestrictions, {
+				nutritionGoals: [
+					mostProtein,
+					{ nutrient: "calories", target: "minimise" },
+				],
+			}),
+			1100,
+			["Salad with 90 g protein"],
+		);
+	}
+});
+
+test("Minimising fat can cost 10% more carbs, but a zero carb target or minimum leaves no room for extra carbs", () => {
+	const { day, salad, wrap } = saladAndWrapOnly();
+	const leastFat = {
+		nutrient: "fat",
+		target: "minimise",
+	} satisfies NutritionGoal;
+	salad.nutritionPerServing = figures(500, 30, 40, 25);
+	wrap.nutritionPerServing = figures(450, 45, 44, 10);
+	expectDraft(
+		prepareDraft(day, noRestrictions, {
+			nutritionGoals: [fewestCarbs, leastFat],
+		}),
+		1400,
+		["Chicken wrap"],
+	);
+	salad.nutritionPerServing = figures(500, 30, 0, 25);
+	wrap.nutritionPerServing = figures(450, 45, 0.1, 10);
+	for (const target of ["minimise", 0] as const) {
+		expectDraft(
+			prepareDraft(day, noRestrictions, {
+				nutritionGoals: [{ nutrient: "carbs", target }, leastFat],
+			}),
+			1100,
+			["Lentil salad"],
+		);
+	}
+});
+
+test("Adding a third goal to minimise carbs can change lunch even when the first two goals favour the same dish", () => {
+	const { day, salad, wrap } = saladAndWrapOnly();
+	salad.nutritionPerServing = figures(604, 50, 58.8, 19);
+	wrap.nutritionPerServing = figures(658, 47.8, 36.6, 36);
+	const nutritionGoals = [aimForProtein(50), fewestCalories];
+	const original = expectDraft(
+		prepareDraft(day, noRestrictions, { nutritionGoals }),
+		1100,
+		["Lentil salad"],
+	);
+	nutritionGoals.push(fewestCarbs);
+	expectDraft(
+		prepareDraft(day, noRestrictions, {
+			nutritionGoals,
+			previousDraft: draftSnapshot(original),
+		}),
+		1400,
+		["Chicken wrap"],
+	);
+	nutritionGoals.push({ nutrient: "fat", target: "minimise" });
+	expectDraft(prepareDraft(day, noRestrictions, { nutritionGoals }), 1400, [
+		"Chicken wrap",
+	]);
+});
+
+test("A fourth goal to minimise fat decides between lunches that are close on protein, calories, and carbs", () => {
+	const { day, salad, wrap } = saladAndWrapOnly();
+	salad.nutritionPerServing = figures(600, 50, 44, 20);
+	wrap.nutritionPerServing = figures(650, 48, 40, 12);
+	const nutritionGoals = [aimForProtein(50), fewestCalories, fewestCarbs];
+	expectDraft(prepareDraft(day, noRestrictions, { nutritionGoals }), 1100, [
+		"Lentil salad",
+	]);
+	nutritionGoals.push({ nutrient: "fat", target: "minimise" });
+	expectDraft(prepareDraft(day, noRestrictions, { nutritionGoals }), 1400, [
+		"Chicken wrap",
+	]);
+});
+
+test("When the bowl sells out, the 49 g salad lunch still beats the 45 g wrap", () => {
 	const { day, bowl } = mondayMenu();
 	bowl.stock = "sold-out";
 	expectDraft(
@@ -242,8 +483,8 @@ test("A user who picked the bowl keeps it when a 40 g protein target would other
 	);
 });
 
-test("When the protein target rises, fuelr keeps the user's Water and replaces the salad with a bowl", () => {
-	const { day, water } = mondayMenu();
+test("With Water chosen, fuelr keeps the 48 g salad until the vendor confirms the bowl has 50 g of protein", () => {
+	const { day, water, rice, chicken } = mondayMenu();
 	const chosenItems = [{ feedrOfferId: water.id, quantity: 1 }];
 	const original = expectDraft(
 		prepareDraft(day, noRestrictions, {
@@ -253,11 +494,22 @@ test("When the protein target rises, fuelr keeps the user's Water and replaces t
 		1200,
 		["Lentil salad", "Water"],
 	);
-	expectDraft(
+	const salad = expectDraft(
 		prepareDraft(day, noRestrictions, {
 			nutritionGoals: [aimForProtein(50)],
 			chosenItems,
 			previousDraft: draftSnapshot(original),
+		}),
+		1700,
+		["Lentil salad", "Water", "Orange slaw", "Peas"],
+	);
+	rice.nutritionPerServing = figures(176, 4, 40, 0);
+	chicken.nutritionPerServing = figures(100, 16, 0, 4);
+	expectDraft(
+		prepareDraft(day, noRestrictions, {
+			nutritionGoals: [aimForProtein(50)],
+			chosenItems,
+			previousDraft: draftSnapshot(salad),
 		}),
 		1600,
 		["Chicken bowl", "Rice", "Extra chicken", "Water"],
@@ -325,10 +577,8 @@ test("A fixed vendor and base limit which lunches fuelr can suggest, even if ano
 		chosenVendorId: kitchen.id,
 		nutritionGoals: [aimForProtein(45)],
 	};
-	expectDraft(prepareDraft(day, noRestrictions, preferences), 1600, [
-		"Chicken bowl",
-		"Rice",
-		"Cheese",
+	expectDraft(prepareDraft(day, noRestrictions, preferences), 1300, [
+		"Lentil salad",
 		"Peas",
 	]);
 	const exactBowl = {
@@ -498,8 +748,10 @@ test("When the user asks for a dip, fuelr adds it. Otherwise even an exact calor
 	);
 });
 
-test("A saved lunch wins a tie at its current price until a better lunch becomes available", () => {
-	const { day, cheese, bowl, peas } = mondayMenu();
+test("A saved lunch wins a tie between published figures until a better lunch becomes available", () => {
+	const { day, cheese, bowl, peas, rice } = mondayMenu();
+	rice.nutritionPerServing = figures(176, 4, 40, 0);
+	cheese.nutritionPerServing = figures(56, 5, 0, 4);
 	const nutritionGoals = [aimForProtein(45)];
 	const original = prepareDraft(day, noRestrictions, {
 		nutritionGoals,
@@ -537,7 +789,9 @@ test("When a vendor changes the order of the extras on the menu, the saved draft
 });
 
 test("When a paid topping replaces No topping, fuelr counts the topping once and drops the opt-out", () => {
-	const { day, extras, chicken } = mondayMenu();
+	const { day, extras, chicken, bowl, kitchen, deli } = mondayMenu();
+	kitchen.mains = [bowl];
+	deli.mains = [];
 	const noTopping = {
 		...chicken,
 		name: "No topping",
@@ -561,7 +815,9 @@ test("When a paid topping replaces No topping, fuelr counts the topping once and
 });
 
 test("If the vendor may have included Rice, fuelr prefers a lunch with known protein even when the bowl looks closer", () => {
-	const { day, rice, greens } = mondayMenu();
+	const { day, rice, greens, chicken, cheese } = mondayMenu();
+	chicken.nutritionPerServing = figures(100, 16, 0, 4);
+	cheese.nutritionPerServing = figures(56, 5, 0, 4);
 	rice.nutritionContribution = undefined;
 	greens.stock = "sold-out";
 	const nutritionGoals = [aimForProtein(50)];
@@ -691,6 +947,34 @@ test("When many free extras give the same protein, fuelr stops at the target and
 	);
 });
 
+test("fuelr only adds a loose topping as a side when the user asks for it", () => {
+	const { day, kitchen, salad, dip } = mondayMenu();
+	kitchen.mains = [salad];
+	const preferences = {
+		nutritionGoals: [{ nutrient: "calories", target: 520 }],
+	} satisfies Parameters<typeof prepareDraft>[2];
+	for (const name of [
+		"Fresh chillies",
+		"Coriander",
+		"Crispy onions",
+		"Pot of pickled jalapeños",
+		"Grated cheddar cheese",
+	]) {
+		kitchen.sides = [{ ...dip, name, description: "" }];
+		expectDraft(prepareDraft(day, noRestrictions, preferences), 1100, [
+			"Lentil salad",
+		]);
+		expectDraft(
+			prepareDraft(day, noRestrictions, {
+				...preferences,
+				chosenItems: [{ feedrOfferId: dip.id, quantity: 1 }],
+			}),
+			1150,
+			["Lentil salad", name],
+		);
+	}
+});
+
 test("fuelr skips condiments sold as sides, but can still pick a side served with sauce", () => {
 	const { day, kitchen, salad, dip } = mondayMenu();
 	kitchen.mains = [salad];
@@ -732,6 +1016,9 @@ test("fuelr skips condiments sold as sides, but can still pick a side served wit
 		"Crisps - Salt & Vinegar",
 		"Tortilla chips + large pot of guacamole",
 		"Hummus",
+		"Crispy onion rings",
+		"Coriander rice",
+		"Chilli fries",
 		"Corn",
 	]) {
 		kitchen.sides = [

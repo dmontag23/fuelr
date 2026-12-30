@@ -62,12 +62,12 @@ Discard pending sign-ins on restart. A short-lived link and code can be issued a
 
 ## What belongs to Monday?
 
-Take the [£17 lunch](user-stories.md#case-28) with Lentil salad, Peas, Orange slaw, and Water. It has 48 g of protein. Your goal is 50 g. What should happen when the Chicken bowl comes back?
+Take the [£17 lunch](user-stories.md#case-28) with Lentil salad, Peas, Orange slaw, and Water. It has 48 g of protein. Your goal is 50 g. What happens when the vendor confirms that the Chicken bowl with Rice and Extra chicken has 50 g of protein?
 
-| Who chose the food?                    | What fuelr does                                                                                   |
-| -------------------------------------- | ------------------------------------------------------------------------------------------------- |
-| You chose Water. fuelr chose the rest. | Keep Water. Switch to the bowl with Rice and Extra chicken for £16 in total and ~50 g of protein. |
-| You chose Water **and the salad**.     | Keep both. Reconsider the sides.                                                                  |
+| Who chose the food?                    | What fuelr does                                                                                  |
+| -------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| You chose Water. fuelr chose the rest. | Keep Water. Switch to the bowl with Rice and Extra chicken for £16 in total and 50 g of protein. |
+| You chose Water **and the salad**.     | Keep both. Reconsider the sides.                                                                 |
 
 **Record who picked the vendor, each item, its quantity, and each option.** Asking for two portions sets the total at two. Allowing repeated sides lets fuelr choose how many.
 

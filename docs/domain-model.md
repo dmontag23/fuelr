@@ -121,12 +121,12 @@ Each row starts fresh. “Bowl” means the £13 Chicken bowl with Rice and £2 
 
 The proposal records who picked each item, quantity, option, and vendor. You can choose Water and leave the main to fuelr.
 
-In [scenario 28](user-stories.md#case-28), Monday’s draft is Lentil salad, Peas, Orange slaw, and Water for £17. When the Chicken bowl returns, who picked the salad determines whether it stays.
+In [scenario 28](user-stories.md#case-28), Monday’s draft is Lentil salad, Peas, Orange slaw, and Water for £17. The vendor now confirms the Chicken bowl with Rice and Extra chicken has 50 g of protein. Who picked the salad determines whether it stays.
 
-| You picked      | fuelr picked          | What happens when the bowl returns                                                            |
-| --------------- | --------------------- | --------------------------------------------------------------------------------------------- |
-| Water           | Salad, Peas, and slaw | Keep Water. Switch to the bowl with Rice and Extra chicken to reach ~50 g of protein for £16. |
-| Water and salad | Peas and slaw         | Keep the salad and Water while they still fit. fuelr can reconsider both sides.               |
+| You picked      | fuelr picked          | What happens when the vendor confirms the protein total                                      |
+| --------------- | --------------------- | -------------------------------------------------------------------------------------------- |
+| Water           | Salad, Peas, and slaw | Keep Water. Switch to the bowl with Rice and Extra chicken to reach 50 g of protein for £16. |
+| Water and salad | Peas and slaw         | Keep the salad and Water while they still fit. fuelr can reconsider both sides.              |
 
 If Rice sells out while the bowl is a draft, fuelr can replace it with Greens and explain why. If you said [“Only a Chicken bowl with Rice will do”](user-stories.md#case-30), fuelr waits. If you already ordered the bowl, [a sell-out leaves that order in place](user-stories.md#case-45).
 

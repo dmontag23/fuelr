@@ -52,7 +52,7 @@ import {
 	orderedChickenBowl,
 	orderedWater,
 	samFeedrUser,
-	simulateFeedrApiResponses,
+	simulateApiResponses,
 	wednesdayDelivery,
 	wednesdayMenu,
 	wednesdayOrders,
@@ -76,6 +76,7 @@ import {
 	menusWithNutrition,
 	parkDeli,
 } from "../simulated-feedr-menu.ts";
+import { nutritionResponse } from "../simulated-nutrition-response.ts";
 import { createTestDatabase } from "./database.ts";
 
 type NumberInputAction = BlockAction<
@@ -414,16 +415,19 @@ async function startTestServer(
 	testContext: TestContext,
 	{
 		loadLunchPlan,
+		openAIResponses,
 		feedrResponses = feedrSignInResponses(),
 	}: {
 		loadLunchPlan?: LoadLunchPlan;
+		openAIResponses?: (Response | Promise<Response>)[];
 		feedrResponses?: (Response | Promise<Response>)[];
 	} = {},
 ) {
 	let nextViewUpdateError: webApi.WebAPIPlatformError | undefined;
-	const feedrRequests = simulateFeedrApiResponses(
+	const { feedrRequests, openAIRequests } = simulateApiResponses(
 		testContext,
-		...feedrResponses,
+		[...feedrResponses],
+		openAIResponses?.slice(),
 	);
 	const slackApiCalls: {
 		method: string;
@@ -494,6 +498,7 @@ async function startTestServer(
 			...testEnvironment,
 			DATABASE_URL: databaseUrl,
 			FUELR_SESSION_KEY: feedrSessionKey,
+			OPENAI_API_KEY: openAIResponses ? "test-key" : undefined,
 		} satisfies ServerEnvironment;
 		app = await createService(environment, loadLunchPlan);
 		const server = await app.start({ host: "127.0.0.1", port: 0 });
@@ -722,6 +727,7 @@ async function startTestServer(
 
 	return {
 		feedrRequests,
+		openAIRequests,
 		slackApiCalls,
 		postSignedRequest,
 		databaseUrl,
@@ -3209,6 +3215,54 @@ const wednesdayLunchAccount = {
 	upcomingCcMenus: [wednesdayMenu],
 } satisfies FeedrAccountData;
 
+test("View order counts two portions of an estimated extra and keeps the published calories for both bowls", async (testContext) => {
+	testContext.mock.timers.enable({ apis: ["Date"], now: planLoadedAt });
+	const extra = orderedChickenBowl.options.items[1];
+	assert(extra);
+	const bowls = {
+		...orderedChickenBowl,
+		qty: 2,
+		price: 30,
+		liveMenuItem: {
+			coreLiveItem: {
+				_id: "bowl",
+				macros_kcal: 410,
+				options: [
+					{
+						name: "Extras",
+						minQty: 0,
+						items: [
+							{ price: 200, item: { _id: "chicken-item", name: extra.name } },
+						],
+					},
+				],
+			},
+		},
+		options: { items: [{ ...extra, qty: 2 }] },
+	} satisfies FeedrOrderItem;
+	const user = {
+		...wednesdayLunchAccount,
+		ccOrders: wednesdayOrders(bowls),
+	} satisfies FeedrAccountData;
+	const server = await startTestServer(testContext, {
+		feedrResponses: [...feedrSignInResponses(user), feedrAccountResponse(user)],
+		openAIResponses: [
+			nutritionResponse([
+				{ index: 0, calories: null, protein: 30, carbs: 32, fat: 18 },
+				{ index: 1, calories: 100, protein: 16, carbs: 0, fat: 4 },
+			]),
+		],
+	});
+	const home = await server.connectMember("U1");
+	const { dialog } = await server.openLunchDialog(home, "View order");
+	const nutrition = await server.openLunchNutrition(dialog);
+	assert.match(
+		JSON.stringify(nutrition.blocks),
+		/2 × Chicken bowl.*820 kcal · ~60 g protein.*2 × Extra chicken.*~200 kcal · ~32 g protein.*~1,020 kcal · ~92 g protein/,
+	);
+	assert.equal(server.openAIRequests.length, 1);
+});
+
 test("View order keeps the latest nutrition figures for two juices after a restart, without copying them to a replacement order", async (testContext) => {
 	testContext.mock.timers.enable({ apis: ["Date"], now: planLoadedAt });
 	const juices = {
@@ -3544,6 +3598,49 @@ test("if the Feedr sign-in expires while opening Full menu, the user can reconne
 	);
 	homeButton(await server.openHome("U1"), "Reconnect Feedr");
 	assert.equal(server.feedrRequests.length, 5);
+});
+
+test("Slack hides a menu if the user disconnects Feedr while nutrition estimates are loading", async (testContext) => {
+	testContext.mock.timers.enable({ apis: ["Date"], now: planLoadedAt });
+	const estimates = Promise.withResolvers<Response>();
+	const server = await startTestServer(testContext, {
+		feedrResponses: [
+			...feedrSignInResponses(wednesdayLunchAccount),
+			feedrAccountResponse(wednesdayLunchAccount),
+			feedrMenuResponse({ ...menuDelivery, vendorMenus: [parkDeli] }),
+		],
+		openAIResponses: [estimates.promise],
+	});
+	const home = await server.connectMember("U1");
+	const { dialog } = await server.openLunchDialog(home, "View details");
+	const menu = await server.openMenu(dialog);
+	assert.equal(server.openAIRequests.length, 0);
+	await server.postSignedRequest(dialogButtonClick(menu, "Show nutrition"));
+	await testContext.waitFor(() =>
+		assert.equal(server.openAIRequests.length, 1),
+	);
+	const settings = await server.nextHome(
+		"U1",
+		homeButtonClick(home, "Settings"),
+	);
+	await server.nextHome("U1", homeButtonClick(settings, "Disconnect Feedr"));
+	const nextView = server.slackApiCalls.length;
+	estimates.resolve(
+		nutritionResponse([
+			{ index: 0, calories: 600, protein: 45, carbs: 60, fat: 20 },
+		]),
+	);
+	await testContext.waitFor(() => assert(server.slackApiCalls[nextView]));
+	const update = server.slackApiCalls[nextView];
+	assert.equal(update?.method, "views.update");
+	assert.match(
+		JSON.stringify(update?.args.view),
+		/Feedr connection has changed/,
+	);
+	assert.doesNotMatch(
+		JSON.stringify(update?.args.view),
+		/Chicken wrap|Park Deli|protein/,
+	);
 });
 
 test("an open menu stops showing item details if the Slack member disconnects Feedr on another device", async (testContext) => {
@@ -3979,6 +4076,13 @@ test("Settings lets the user return to Home without a second button for preparin
 	assert.doesNotMatch(
 		JSON.stringify(settings),
 		/Prepare draft orders now|Refresh plan/,
+	);
+	const privacyIndex = server.slackApiCalls.length;
+	await server.postSignedRequest(homeButtonClick(settings, "Privacy"));
+	await testContext.waitFor(() => assert(server.slackApiCalls[privacyIndex]));
+	assert.match(
+		JSON.stringify(server.slackApiCalls[privacyIndex]?.args.view),
+		/Estimates are off/,
 	);
 	const home = await server.nextHome(
 		"U1",
@@ -4505,6 +4609,136 @@ test("Slack lets the user maximise calories for one lunch without first entering
 		JSON.stringify(server.slackApiCalls[confirmationIndex]?.args.view.blocks),
 		/Tue 22 Dec · \*Maximise calories\*.*588 kcal.*Lentil salad.*Orange juice/,
 	);
+});
+
+test("Slack marks estimated protein on Home, in the review, and on the menu while keeping Feedr’s calories", async (testContext) => {
+	testContext.mock.timers.enable({ apis: ["Date"], now: planLoadedAt });
+	const deli = structuredClone(parkDeli);
+	const wrap = deli.main.items[0];
+	assert(wrap);
+	wrap.liveMenuItem.macros_kcal = 600;
+	const { bowl } = kitchenMenu();
+	bowl.liveMenuItem.options = [];
+	deli.main = categoryPage([bowl, wrap]);
+	deli.drink = categoryPage([]);
+	const user = {
+		...alexFeedrUser,
+		upcomingCcMenus: [lunchOnDate("2026-12-23", deli)],
+	} satisfies FeedrAccountData;
+	const server = await startTestServer(testContext, {
+		openAIResponses: [
+			nutritionResponse([
+				{ index: 0, calories: null, protein: 45, carbs: 60, fat: 20 },
+			]),
+		],
+		feedrResponses: [
+			...feedrSignInResponses(user),
+			feedrAccountResponse(user),
+			feedrAccountResponse(user),
+			feedrAccountResponse(user),
+			feedrMenuResponse({ ...menuDelivery, vendorMenus: [deli] }),
+		],
+	});
+	const home = await server.connectMember("U1");
+	assert.match(JSON.stringify(home), /Chicken bowl/);
+	assert.equal(server.openAIRequests.length, 0);
+	assert.doesNotMatch(JSON.stringify(home), /g protein/);
+	const settings = await server.nextHome(
+		"U1",
+		homeButtonClick(home, "Settings"),
+	);
+	const privacyIndex = server.slackApiCalls.length;
+	await server.postSignedRequest(homeButtonClick(settings, "Privacy"));
+	await testContext.waitFor(() => assert(server.slackApiCalls[privacyIndex]));
+	assert.match(
+		JSON.stringify(server.slackApiCalls[privacyIndex]?.args.view),
+		/OpenAI.*never sends.*saved allergies/,
+	);
+
+	const editor = await server.openGoalEditor(home);
+	const proteinEditor = await server.nextDialog(
+		dialogButtonClick(editor, "Protein"),
+		"views.update",
+	);
+	const maximiseProtein = await server.nextDialog(
+		selectDialogOption(proteinEditor, "Maximise"),
+		"views.update",
+	);
+	const beforeSave = server.slackApiCalls.length;
+	await server.postSignedRequest(saveGoalsPayload(maximiseProtein));
+	await testContext.waitFor(() => assert(server.slackApiCalls[beforeSave + 1]));
+	const updated = server.slackApiCalls[beforeSave + 1]?.args.view;
+	assert(updated?.type === "home");
+	assert.match(JSON.stringify(updated), /Chicken wrap.*~45 g protein/);
+	const { dialog } = await server.openLunchDialog(updated, "Review order");
+	assert.match(JSON.stringify(dialog.blocks), /~45 g protein.*estimate/);
+	const nutrition = await server.openLunchNutrition(dialog);
+	assert.match(
+		JSON.stringify(nutrition.blocks),
+		/600 kcal · ~45 g protein.*estimate/,
+	);
+	assert.doesNotMatch(JSON.stringify(nutrition.blocks), /~600 kcal/);
+	const menu = await server.openMenu(dialog);
+	assert.match(JSON.stringify(menu.blocks), /Chicken wrap.*~45 g protein/);
+	const allMacros = await server.nextDialog(
+		dialogButtonClick(menu, "All macros"),
+		"views.update",
+	);
+	const details = await server.nextDialog(
+		dialogButtonClick(allMacros, "Details for Chicken wrap"),
+		"views.push",
+	);
+	assert.match(
+		JSON.stringify(details.blocks),
+		/600 kcal · ~45 g protein.*estimate/,
+	);
+	assert.equal(server.openAIRequests.length, 1);
+});
+
+test("when estimates fail, Slack keeps the review and menu available and retries missing figures on the next refresh", async (testContext) => {
+	testContext.mock.timers.enable({ apis: ["Date"], now: planLoadedAt });
+	const deli = structuredClone(parkDeli);
+	const wrap = deli.main.items[0];
+	assert(wrap);
+	wrap.liveMenuItem.macros_kcal = 600;
+	const user = {
+		...alexFeedrUser,
+		upcomingCcMenus: [lunchOnDate("2026-12-23", deli)],
+	} satisfies FeedrAccountData;
+	const server = await startTestServer(testContext, {
+		openAIResponses: [
+			new Response(null, { status: 503 }),
+			new Response(null, { status: 503 }),
+			new Response(null, { status: 503 }),
+			nutritionResponse([
+				{ index: 0, calories: null, protein: 45, carbs: 60, fat: 20 },
+			]),
+		],
+		feedrResponses: [
+			...feedrSignInResponses(user),
+			feedrAccountResponse(user),
+			feedrMenuResponse({ ...menuDelivery, vendorMenus: [deli] }),
+			feedrAccountResponse(user),
+		],
+	});
+	const home = await server.connectMember("U1");
+	assert.match(JSON.stringify(home), /couldn’t estimate.*Chicken wrap/);
+	const { dialog } = await server.openLunchDialog(home, "Review order");
+	assert.match(JSON.stringify(dialog), /Chicken wrap.*£14/);
+	const menu = await server.openMenu(dialog);
+	assert.equal(server.openAIRequests.length, 2);
+	const figures = await server.nextDialog(
+		dialogButtonClick(menu, "Show nutrition"),
+		"views.update",
+	);
+	assert.match(
+		JSON.stringify(figures.blocks),
+		/couldn’t estimate.*Chicken wrap.*600 kcal/,
+	);
+	assert.doesNotMatch(JSON.stringify(figures.blocks), /~600|~45/);
+	const refreshed = await server.openHome("U1");
+	assert.doesNotMatch(JSON.stringify(refreshed), /couldn’t estimate/);
+	assert.equal(server.openAIRequests.length, 4);
 });
 
 test("saving a protein target in Slack updates Home, the order review, and Full menu without placing an order", async (testContext) => {

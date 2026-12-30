@@ -19,7 +19,7 @@ docker compose up -d --wait postgres
 npm run check
 ```
 
-`npm run check` runs Biome, the TypeScript compiler, and all tests. Tests use fictional accounts and lunches. They simulate Slack and Feedr responses and exercise the same sign-in form and database schema as the running app. Use `npm run fix` to apply Biome’s automatic fixes.
+`npm run check` runs Biome, the TypeScript compiler, and all tests. Tests use fictional accounts and lunches. They simulate Slack, Feedr, and OpenAI responses and exercise the same sign-in form and database schema as the running app. Use `npm run fix` to apply Biome’s automatic fixes.
 
 | Command                    | Test files                      | Requires PostgreSQL |
 | -------------------------- | ------------------------------- | ------------------- |
@@ -91,6 +91,8 @@ SLACK_SIGNING_SECRET=<SIGNING_SECRET>
 Set `FUELR_PUBLIC_URL` to the same HTTPS address you used in the manifest, without `/slack/events`. Copy the **Bot User OAuth Token** from **OAuth & Permissions** and the **Signing Secret** from **Basic Information → App Credentials**.
 
 fuelr uses `FUELR_SESSION_KEY` to encrypt Feedr sessions before storing them in PostgreSQL. It derives a separate key to detect changes to Feedr restrictions without storing the user’s allergy and dietary preference lists. Run `openssl rand -hex 32` once and replace `<SESSION_KEY_HEX>` with its output. Keep the key private and separate from the database. Changing or losing it makes saved sessions unreadable.
+
+**Optional nutrition estimates.** Set `OPENAI_API_KEY` to an OpenAI project API key to estimate missing figures with [GPT-6.2 Sol](docs/evaluations/nutrition-estimates.md). This enables paid requests for the whole installation. fuelr sends menu names, categories, descriptions, and published nutrition figures to the model. It keeps credentials, account details, goals, and saved Feedr restrictions out of the model. Leave the key unset to use only Feedr’s figures.
 
 Choose one way to run fuelr. Both use the same `.env` file and local PostgreSQL data. fuelr applies pending migrations before accepting requests.
 

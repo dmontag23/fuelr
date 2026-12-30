@@ -1,6 +1,6 @@
 # Ordering lunch with fuelr
 
-**Slack edition · 24 December 2026** · Based on the stories approved 17 December 2026
+**Slack edition · 30 December 2026** · Based on the stories approved 17 December 2026
 
 These three user stories and 64 review scenarios are the source of truth for how fuelr should work. If the current app or an earlier design differs, follow the behaviour described here.
 
@@ -16,7 +16,7 @@ These three user stories and 64 review scenarios are the source of truth for how
 
 On Friday I get a private Slack notification saying Monday’s draft is ready. I can open it from the notification or find it in **Home** alongside my other lunches.
 
-I choose **Review order**. It’s a £15 Chicken bowl with Rice and Extra chicken from Example Kitchen. I can see when and where it will arrive, how it fits the protein goal I set in my fuelr profile, and how much credit I’ll have left.
+I choose **Review order**. It’s a Lentil salad with Peas, Orange slaw, and Orange juice from Example Kitchen. The lunch costs £18 and has 49 g of protein, 1 g below my goal. I can see where and when it will arrive.
 
 I’m happy with the draft, so I choose **Place order**. Once Feedr accepts it, I see **Mon 21 Dec · Ordered on Feedr**.
 
@@ -76,6 +76,8 @@ Choose a topic to browse or a number to open a specific scenario. Each scenario 
 ## The example menu
 
 It’s Friday 18 December 2026. Monday is 21 December. Both fictional vendors deliver to the London office between 12:30 and 13:00. Each scenario starts fresh with **£18 daily employer credit**, **£0 in personal credits**, a **50 g protein goal**, no restrictions, no automatic repeats, and no orders unless stated otherwise.
+
+With those settings, fuelr picks the [£18 salad lunch](#case-12). When a scenario starts with a **£15 Chicken bowl**, the user has already chosen the bowl with Rice and Extra chicken. These examples show how to edit or order a lunch the user picked.
 
 ### Who sells what?
 
@@ -137,11 +139,11 @@ You can start [without a nutrition goal](#case-13) or set one straight away.
 
 Suppose the user set a 50 g protein goal and already ordered Tuesday’s salad on Feedr. Each date is the day lunch arrives.
 
-| Delivery date | Status           | Lunch                                                           | Next step        |
-| ------------- | ---------------- | --------------------------------------------------------------- | ---------------- |
-| Mon 21 Dec    | Draft order      | Example Kitchen · Chicken bowl with Rice and Extra chicken, £15 | **Review order** |
-| Tue 22 Dec    | Ordered on Feedr | Example Kitchen · Lentil salad, £7 credit left                  | **View order**   |
-| Wed 23 Dec    | Waiting for menu | Feedr hasn’t published Wednesday’s menu yet.                    | **View details** |
+| Delivery date | Status           | Lunch                                                                    | Next step        |
+| ------------- | ---------------- | ------------------------------------------------------------------------ | ---------------- |
+| Mon 21 Dec    | Draft order      | Example Kitchen · Lentil salad, Peas, Orange slaw, and Orange juice, £18 | **Review order** |
+| Tue 22 Dec    | Ordered on Feedr | Example Kitchen · Lentil salad, £7 credit left                           | **View order**   |
+| Wed 23 Dec    | Waiting for menu | Feedr hasn’t published Wednesday’s menu yet.                             | **View details** |
 
 Home counts each date that needs review once. That includes a draft, an [order with a food warning](#case-63), or an open day when [fuelr can’t suggest a main](#case-16). A menu that hasn’t arrived yet or a check that failed keeps its own status.
 
@@ -155,7 +157,7 @@ In **Home → Settings**, change office days, goals, and [private lunch updates]
 
 ### 02 · Preview a change before saving it
 
-On a laptop, choose **Review order** for Mon 21 Dec in **Home**, then **Edit draft**. Change the Chicken bowl’s base from Rice to Greens. The preview shows Greens. Open **Home** on a phone. Monday’s saved draft still says Rice.
+Start with the £15 Chicken bowl for Mon 21 Dec. On a laptop, choose **Home → Review order → Edit draft**. Change the base from Rice to Greens. The preview shows Greens. Open **Home** on a phone. Monday’s saved draft still says Rice.
 
 Choose **Save draft order** on the laptop. [Monday’s review](#case-34) now shows the Chicken bowl with Greens and Extra chicken, still £15. The saved lunch in Home has changed too. Nothing has been ordered.
 
@@ -226,7 +228,7 @@ Even when the date is clear, “Add orange” prompts “Orange juice or Orange 
 
 **Any vendor** is the default. fuelr compares whole lunches from every vendor still taking orders for Monday. Everything for Monday, including later additions, comes from one vendor in one delivery window. The user sees the vendor and delivery time on the draft.
 
-With a 50 g protein goal, the user sees Example Kitchen’s £15 bowl with Rice and Extra chicken. If only Park Deli is open, the draft shows its £14 Chicken wrap. Both menus are in **Full menu**. The user can choose a different vendor for Monday without changing Tuesday. See [scenario 22](#case-22).
+With a 50 g protein goal, the user sees [Example Kitchen’s £18 salad lunch](#case-12). If only Park Deli is open, the draft shows its £14 Chicken wrap. Both menus are in **Full menu**. The user can choose a different vendor for Monday without changing Tuesday. See [scenario 22](#case-22).
 
 <a id="case-05"></a>
 
@@ -261,6 +263,8 @@ You can still use **Full menu** and **Edit draft**. Suppose you avoid orange jui
 If someone mentions fuelr in a shared Slack channel, fuelr replies with a link to a private conversation. It never posts lunch or profile details in the channel.
 
 **Privacy** describes what fuelr stores and sends. fuelr doesn’t send the language service your saved Feedr allergies or dietary preferences. The service may receive details you type into a message. You can change either list in **Feedr profile** without typing a message.
+
+For nutrition estimates, fuelr sends only the food’s name, category, description, and published nutrition. The request leaves out your goals, orders, and account details.
 
 [Scenario index](#review-index) · [Example menu](#review-example) · [User stories](#review-stories)
 
@@ -304,19 +308,19 @@ Set [daily preparation to 09:00 London time](#case-08). Ordering opens for Monda
 
 > **Two draft orders ready**
 >
-> Mon 21 Dec · Chicken bowl · £15
+> Mon 21 Dec · Lentil salad, Peas, Orange slaw, and Orange juice · £18
 >
-> Tue 22 Dec · Chicken bowl · £15
+> Tue 22 Dec · Lentil salad, Peas, Orange slaw, and Orange juice · £18
 
 Open the message on a phone or laptop. It’s the same message, even if you dismissed the banner. Choose [**Review both orders**](#case-35) or **Open lunch plan** to pick just Monday.
 
-The [next daily check](#case-08) finds that Monday’s bowl sold out. A new message explains [what replaced it](#case-29). The earlier message stays in your history and loses its outdated buttons. An [old review](#case-38) can’t order the replacement without your agreement.
+The [next daily check](#case-08) finds that Monday’s salad sold out. A new message explains [what replaced it](#case-29). The earlier message stays in your history and loses its outdated buttons. An [old review](#case-38) can’t order the replacement without your agreement.
 
-If no main can replace the bowl, the update says “Mon 21 Dec · No lunch planned” and gives the ordering deadline if Feedr supplied one. Open the lunch to see why. Later checks don’t repeat the same warning.
+If no main can replace the salad, the update says “Mon 21 Dec · No lunch planned” and gives the ordering deadline if Feedr supplied one. Open the lunch to see why. Later checks don’t repeat the same warning.
 
 Try replying “What other mains are available?” in each [thread](#case-03).
 
-- **09:02 summary.** fuelr asks “Which date?” Reply “Tuesday” to see Tuesday’s other mains. If you then say “Add Water”, fuelr updates Tue 22 Dec to £16 without asking again.
+- **09:02 summary.** fuelr asks “Which date?” Reply “Tuesday” to see Tuesday’s other mains. If you then say “Remove Orange juice”, fuelr updates Tue 22 Dec to £16 without asking again.
 - **Replacement update.** It covers Monday alone, so fuelr shows Monday’s available mains straight away.
 
 **What if the message fails?** Suppose Slack couldn’t accept the 09:02 message. If you opened Home and saw both drafts before the retry, there’s nothing left to send. If you reviewed only Monday, the retry covers Tuesday alone. fuelr leaves out any draft you skipped or ordered, any draft it replaced, and any date whose ordering deadline passed.
@@ -328,7 +332,7 @@ When you choose **Refresh plan**, the results appear in **Home** without a separ
 **What if you’re in New York?** You [skip lunch on Monday 21 December](#case-33) and plan to return to London next week. Leave lunch updates on and [pause Slack notifications until 09:00 local time](technology-stack.md#office-time).
 
 - **04:00 in New York** · It’s 09:00 in London. fuelr starts checking upcoming lunches, including Tuesday 29 December.
-- **04:02** · Tuesday’s £15 Chicken bowl appears in **Lunch plan**. The summary is in your Slack DMs, and Slack silences the alert.
+- **04:02** · Tuesday’s £18 salad lunch appears in **Lunch plan**. The summary is in your Slack DMs, and Slack silences the alert.
 - **09:00** · Open the same message to review Tuesday’s draft. fuelr doesn’t send a second message when quiet hours end.
 
 [Scenario index](#review-index) · [Example menu](#review-example) · [User stories](#review-stories)
@@ -360,13 +364,13 @@ fuelr shows a deadline only if Feedr supplies one. If Wednesday’s menu becomes
 
 ### 11 · Open the lunch plan when Feedr isn’t responding
 
-At 09:00, fuelr prepared Monday’s £15 Chicken bowl. At 10:00, you open **Home**.
+At 09:00, fuelr prepared Monday’s £18 salad lunch. At 10:00, you open **Home**.
 
 - **Feedr doesn’t respond.** Home says “Couldn’t load your lunch plan from Feedr. Your account is still connected. Try again in a few minutes.” Choose **Try again** to refresh the plan. **Settings** still lets you disconnect.
-- **Only Monday’s menu fails.** Monday shows **Couldn’t check lunch**. The bowl stays saved, but you can’t review it or change an order for Monday until fuelr can check it. You can still review Tuesday’s lunch.
+- **Only Monday’s menu fails.** Monday shows **Couldn’t check lunch**. The salad lunch stays saved, but you can’t review it or change an order for Monday until fuelr can check it. You can still review Tuesday’s lunch.
 - **Only Park Deli’s menu fails.** Suppose you had a draft order for a Chicken wrap from Park Deli instead. You see “Only Example Kitchen’s menu loaded.” fuelr keeps the wrap saved until it can check whether it’s still available.
 
-Choose **Try again** or reopen **Home**. If the bowl is still available and fits your requirements, it reappears. If Feedr confirms it sold out, fuelr can [suggest a replacement](#case-29). A failed visit to Home never starts a background check.
+Choose **Try again** or reopen **Home**. If the salad is still available and fits your requirements, it reappears. If Feedr confirms it sold out, fuelr can [suggest a replacement](#case-29). A failed visit to Home never starts a background check.
 
 **When does fuelr try again on its own?** If [daily preparation](#case-08) was due, fuelr finishes that work. If it already sent [an order](#case-46), a cancellation, or [a profile change](#case-60), it checks what happened without repeating the request.
 
@@ -378,24 +382,28 @@ Choose **Try again** or reopen **Home**. If the bowl is still available and fits
 
 <a id="case-12"></a>
 
-### 12 · See why fuelr picks the bowl for a 50 g protein goal
+### 12 · See why fuelr picks 49 g for a 50 g protein goal
 
-Ask “Why spend £2 on Extra chicken?” The wrap has more protein than the plain bowl. Adding Extra chicken brings the bowl to your target.
+Ask “Why the salad when the bowl has 50 g?” The vendor gives figures for every part of the £18 salad lunch. The £15 bowl looks closer, but 20 g of its protein comes from estimates.
 
 | Lunch                                             | Price | Protein | Difference from 50 g |
 | ------------------------------------------------- | ----- | ------- | -------------------- |
 | Chicken bowl with Rice                            | £13   | ~34 g   | About 16 g short     |
 | Chicken wrap                                      | £14   | 45 g    | 5 g short            |
 | Lentil salad, Peas, Orange slaw, and Orange juice | £18   | 49 g    | 1 g short            |
-| Chicken bowl with Rice and Extra chicken          | £15   | ~50 g   | On target            |
+| Chicken bowl with Rice and Extra chicken          | £15   | ~50 g   | About on target      |
 
-**What can go in the draft?** fuelr starts with one main, chooses its required options, and considers extras. It can include any number of different sides and drinks from the same vendor and delivery window. Peas and Orange slaw can go together. So can Orange juice and Water. Ask for condiments separately.
+**When is an estimate worth using?** The Rice and Extra chicken contribute about 20 g. To replace the best lunch with a published protein total, the bowl must bring you more than a quarter of that amount closer to your target. That’s more than 5 g here. The bowl gains just 1 g, so the salad wins.
+
+If the salad sells out, the wrap is 5 g short of the target. The estimated bowl would improve on it by exactly 5 g, so the wrap wins. If the wrap also sells out, fuelr uses the best estimate available. You can always choose the bowl yourself.
+
+**What can go in the draft?** fuelr starts with one main, chooses its required options, and considers extras. It can include any number of different sides and drinks from the same vendor and delivery window. Peas and Orange slaw can go together. So can Orange juice and Water. fuelr adds standalone sauces, dips, or garnishes only when you ask for them. A dish served with a garnish is still an option.
 
 **How many of each?** By default, fuelr picks each item at most once per lunch. You can [allow repeat portions](#repeat-portions) separately for mains, sides, and drinks. With **Mains** on, fuelr can repeat the same main. Two Chicken bowls still count as two bowls even if one has Rice and the other has Greens. You can also [choose two different mains yourself](#case-24).
 
 **Which lunch wins?** fuelr compares whole lunches that fit your credit and restrictions. It picks the best match for your goals and leaves credit unused when spending more wouldn’t help.
 
-For a new draft, ties favour fewer additions, then lower cost, and then menu order. Each extra portion counts as one addition. At **45 g**, Park Deli’s £14 wrap wins because it needs no extras.
+For a new draft, ties favour fewer additions, then lower cost, and then menu order. Each extra portion counts as one addition. At **45 g**, Park Deli’s £14 wrap wins with exactly 45 g of published protein and no extras.
 
 <a id="case-13"></a>
 
@@ -471,7 +479,7 @@ If Monday’s draft order is the bowl with Rice and Extra chicken, say “Use Gr
 
 ### 19 · See where the numbers come from
 
-Choose **Nutrition for this lunch** on Monday’s draft or placed order. The user sees just that lunch, with a breakdown for each item and option. Use [**Full menu**](#case-17) to compare other food.
+Open Monday’s £15 Chicken bowl, either as a draft or a placed order. Choose **Nutrition for this lunch** to see a breakdown for each item and option. Use [**Full menu**](#case-17) to compare other food.
 
 Feedr supplied the figures for the bowl. fuelr estimated the figures for Rice and Extra chicken. The **~** marks each estimate and every total that includes an estimate.
 
@@ -502,7 +510,9 @@ A paid swap can replace food the vendor already counted. A free dressing offered
 
 A vendor can remove the bowl from the menu while Feedr still lists your order. fuelr uses any figures it has for that bowl. A figure is unavailable only if fuelr can’t calculate or estimate it.
 
-For a protein goal, fuelr prefers lunches with known or estimated protein. If none have figures, it explains why it chose the first suitable main.
+If fuelr can’t estimate a missing amount, the user can still see the vendor’s figures. For a protein goal, fuelr compares the lunches that have a protein total, using [the rule in scenario 12](#case-12). If none have a total, it explains why it chose the first suitable main.
+
+**What if the figures disagree?** Suppose the vendor lists 500 g of carbs for the 410 kcal bowl. The menu and lunch breakdown flag the discrepancy and keep the published values. When the review shows nutrition, it names the bowl in the warning. fuelr never guesses a correction.
 
 [Scenario index](#review-index) · [Example menu](#review-example) · [User stories](#review-stories)
 
@@ -584,7 +594,9 @@ If you agree, Monday’s £18 draft order now includes the bowl with Rice and Ch
 
 ### 28 · Get a better lunch when the menu changes
 
-The user chose Water. fuelr picked Lentil salad, Peas, and Orange slaw. That’s £17 for 48 g of protein. Suppose the bowl returns to the menu or drops from £17 to £13. Either way, the user receives one message.
+The user chose Water. fuelr picked Lentil salad, Peas, and Orange slaw. That’s £17 for 48 g of protein. The Chicken bowl returns to the menu at £13. With Rice, Extra chicken, and Water it would cost £16 and provide ~50 g. The [2 g improvement is too small](#case-12) to switch on estimates alone. Nothing changes.
+
+Now the vendor publishes 4 g of protein for Rice and 16 g for Extra chicken. The bowl’s full 50 g is confirmed. The user receives one message.
 
 “Monday’s draft still includes your Water. The Chicken bowl with Rice and Extra chicken replaces the salad, Peas, and slaw. Lunch now costs £16 and meets your 50 g protein goal.”
 
@@ -594,9 +606,9 @@ While the draft is still available, fuelr changes its picks only for a better ma
 
 ### 29 · See when fuelr will switch vendors for you
 
-The bowl sells out. fuelr proposes Lentil salad, Peas, Orange slaw, and Orange juice for £18. If the salad sells out too, fuelr tells the user it picked Park Deli’s £14 Chicken wrap.
+Monday’s Lentil salad sells out. fuelr switches to Park Deli’s £14 Chicken wrap. The wrap’s published 45 g wins over the [estimated 50 g bowl](#case-12).
 
-The user adds Water. When the bowl returns, the user sees “Monday’s lunch is now from Example Kitchen to meet your 50 g protein goal. Your bowl with Rice, Extra chicken, and Water costs £16.” A tie keeps the draft unchanged.
+The user adds Water. When the salad returns, the user sees “Monday’s lunch is now from Example Kitchen. Lentil salad, Peas, Orange slaw, and Water cost £17 and give you 48 g of protein, 3 g closer to your goal.” A tie keeps the draft unchanged.
 
 fuelr keeps the food you chose while it’s available. If you chose Park Deli, the wrap stays. If it sells out, wait or choose **Any vendor**. fuelr never switches a placed order automatically.
 
@@ -645,11 +657,11 @@ The user receives one offer per date. Before sending or retrying it, fuelr check
 
 The user’s [default nutrition goal](#case-53) is 50 g of protein. For **Mon 21 Dec** only, the user added “Minimise carbs first” and “No drinks”, then changed Rice to Greens in the £15 bowl with Extra chicken.
 
-| User action        | What happens to Monday’s draft order                                                                                                                                                 |
-| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| **Undo last edit** | fuelr restores Rice. If Rice has sold out, fuelr keeps Greens and explains why.                                                                                                      |
-| **Pick again**     | fuelr keeps Monday’s goal, drink rule, repeat settings, and any vendor the user chose. The £15 bowl with Greens and Extra chicken still fits best.                                   |
-| **Reset Monday**   | fuelr clears Monday’s choices and rules, including the vendor and any repeat exceptions. To meet the default 50 g goal, fuelr picks a Chicken bowl with Rice and Extra chicken, £15. |
+| User action        | What happens to Monday’s draft order                                                                                                                                  |
+| ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Undo last edit** | fuelr restores Rice. If Rice has sold out, fuelr keeps Greens and explains why.                                                                                       |
+| **Pick again**     | fuelr keeps Monday’s goal, drink rule, repeat settings, and any vendor the user chose. The £15 bowl with Greens and Extra chicken still fits best.                    |
+| **Reset Monday**   | fuelr clears Monday’s choices and rules, including the vendor and any repeat exceptions. The default 50 g goal brings back the [£18 salad lunch](#case-12) with 49 g. |
 
 After **Reset Monday**, fuelr shows “Monday reset” and the new draft order. These actions leave the user’s usual settings and existing orders on Feedr unchanged.
 
@@ -673,7 +685,7 @@ If you’ve ordered, fuelr lists the food and cost. Choose **Keep order** or **C
 
 ### 34 · Review one lunch before placing the order
 
-The user chooses **Review order** for Monday in **Lunch plan**. They can also ask “Order Monday’s lunch” or reply “Order it” in [Monday’s Slack thread](#case-03). fuelr then offers **Review order** in its reply. Both routes open the latest draft.
+The user has chosen the £15 Chicken bowl for Monday. They can choose **Review order** in **Lunch plan**, ask “Order Monday’s lunch”, or reply “Order it” in [Monday’s Slack thread](#case-03). In a conversation, fuelr offers **Review order** in its reply. Each route opens the latest draft.
 
 **Mon 21 Dec 2026 · London office · 12:30–13:00 · Example Kitchen**
 
@@ -688,7 +700,9 @@ The user chooses **Review order** for Monday in **Lunch plan**. They can also as
 
 **\~50 g protein · On target**
 
-The review shows only the nutrition figures for the user’s goals. Each total covers the whole lunch, including any food being kept. For a numeric target, the review shows **↑ Above**, **↓ Below**, or **On target**. With no goals, nutrition stays hidden until requested. [**Nutrition for this lunch**](#case-19) shows all four figures and the breakdown. A **\~** marks an estimate. [Missing totals](#case-21) say **Unavailable**.
+The review shows only the nutrition figures for the user’s goals. Each total covers the whole lunch, including any food being kept. With no goals, nutrition stays hidden until requested. [**Nutrition for this lunch**](#case-19) shows all four figures and the breakdown. A **\~** marks an estimate. [Missing totals](#case-21) say **Unavailable**.
+
+For **Aim for**, a total within 10% of the goal counts as **🎯 On target**. For a 50 g protein goal, that includes 45 g through 55 g. The review shows **47.8 g protein · 🎯 On target (50 g)** and omits the parentheses for an exact match. Outside that range, the review shows **↑ Above** or **↓ Below**. For a goal of zero, only zero is on target.
 
 **Edit draft** lets the user change the lunch. After [saving](#case-02), the user sees the updated items and total in the same review and can place the order there.
 
@@ -929,7 +943,9 @@ Replace that goal with **Calories → Aim for → 500 kcal**. Monday’s draft c
 
 In **Messages**, you can also say “Aim for 150 g of protein a day.” fuelr asks “Use 50 g for lunch?” Adjust the amount before saving.
 
-Or say “Maximise protein, then minimise carbs.” Choose **Save goals**. For each lunch, fuelr looks for the most protein and breaks ties with fewer carbs. The £18 bowl with Rice, Extra chicken, Cheese, and Peas contains ~61 g of protein.
+Try **Maximise protein** on its own. The £18 Chicken bowl with Rice, Extra chicken, Cheese, and Peas has ~61 g of protein and ~86 g of carbs.
+
+Now add **Minimise carbs** as the second goal. fuelr switches Rice to Greens. The new lunch still costs £18. It gives up about 2 g of protein to cut about 32 g of carbs, leaving ~59 g of protein and ~54 g of carbs.
 
 You can add, reorder, or remove goals for calories, protein, carbs, and fat. The first goal matters most. Your default goals apply to every lunch unless you [change a single day](#case-55). fuelr can’t track fibre or guarantee a strict calorie limit.
 
@@ -939,7 +955,23 @@ You can add, reorder, or remove goals for calories, protein, carbs, and fat. The
 
 ### 54 · Put one goal first
 
-Say “Minimise carbs on Monday.” fuelr looks for the lunch with the fewest carbs. If two meals have the same carbs, fuelr uses your 50 g protein goal to decide. The bowl with Greens and Extra chicken has ~40 g of carbs with or without Cheese. Without Cheese, ~48 g of protein is closer to 50 g than ~53 g with Cheese. If goals have equal priority, fuelr asks which matters more.
+fuelr works down your list of goals. Each goal narrows the choice to lunches that come close to the best result so far. If several lunches remain, fuelr compares them in order, starting with your first goal. If you give two goals equal priority, fuelr asks which matters more.
+
+Try **Maximise protein → Minimise carbs** on [Monday’s menu](#case-53).
+
+1. **Protein.** The most protein available is ~61 g. Keep lunches with at least 90% of that amount (~54.9 g).
+2. **Carbs.** Of those lunches, the lowest carb count is ~54 g. Keep lunches with up to 10% more (~59.4 g). The £18 bowl with Greens wins. The version with Rice has ~86 g of carbs.
+
+Now try **Minimise carbs → Aim for 50 g protein**. Two versions of the Chicken bowl with Greens and Extra chicken make it through.
+
+| Monday’s lunch | Carbs | Protein |   Fat | Price |
+| -------------- | ----: | ------: | ----: | ----: |
+| Without Cheese | ~40 g |   ~48 g | ~22 g |   £15 |
+| With Cheese    | ~40 g |   ~53 g | ~26 g |   £16 |
+
+**Aim for** allows an extra 10% of the target beyond the closest match. The closest lunch misses 50 g by ~2 g. Another lunch can miss by up to ~7 g (2 g + 5 g). Both qualify. They tie on carbs, so the closer protein match wins. The user gets the £15 bowl without Cheese.
+
+Add **Aim for 26 g fat** as the third goal. The £16 bowl with Cheese hits the target. Without Cheese, the bowl falls ~4 g short, beyond the 2.6 g allowance. The user gets the bowl with Cheese. A later goal can’t bring back a lunch that missed an earlier limit.
 
 <a id="case-55"></a>
 
@@ -1062,13 +1094,13 @@ fuelr never repeats the save request automatically.
 
 ### 61 · See which draft orders changed
 
-fuelr has proposed the £15 Chicken bowl with Rice and Extra chicken for Monday, Tuesday, and Wednesday. Make these changes in order.
+Monday, Tuesday, and Wednesday each have the [£18 salad lunch](#case-12). Make these changes in order.
 
 | Change on Feedr        | Draft orders reviewed | Draft orders changed | What the user sees                                                               |
 | ---------------------- | --------------------- | -------------------- | -------------------------------------------------------------------------------- |
 | Add Halal              | 3                     | 3                    | Each lunch becomes Lentil salad and Peas for £13. Both items are labelled Halal. |
-| Remove Halal           | 3                     | 3                    | fuelr restores the £15 bowl with Rice and Extra chicken for all three days.      |
-| Add Milk as an allergy | 3                     | 0                    | The vendor lists milk only in Cheese. None of the bowls includes Cheese.         |
+| Remove Halal           | 3                     | 3                    | Orange slaw and Orange juice return to all three lunches. Each now costs £18.    |
+| Add Milk as an allergy | 3                     | 0                    | The vendor lists milk only in Cheese. None of these lunches includes Cheese.     |
 
 Adding or removing a restriction triggers a review of every draft order and proposed change, including when you edit your profile on Feedr. fuelr keeps choices that still fit and leaves skipped days alone.
 
@@ -1078,7 +1110,7 @@ Adding or removing a restriction triggers a review of every draft order and prop
 
 ### 62 · See why a dish or option is excluded
 
-A Sesame allergy rules out Rice. fuelr proposes the bowl with Greens, Extra chicken, and slaw for £18. If the vendor omits allergen information for Greens, fuelr can’t use either base and excludes the bowl.
+You choose the Chicken bowl. Your Sesame allergy rules out Rice, so fuelr suggests Greens, Extra chicken, and Orange slaw for £18. If the vendor omits allergen information for Greens, fuelr can’t use either base and excludes the bowl.
 
 Choose Park Deli for Monday, then add Halal. Only Water qualifies there. fuelr offers **Any vendor**. Select it to see Example Kitchen’s salad and Peas for £13.
 

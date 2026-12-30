@@ -1,7 +1,12 @@
 import assert from "node:assert/strict";
 import { type TestContext, test } from "node:test";
 import { type FeedrAccountData, signInToFeedr } from "#src/feedr/account.ts";
-import { orderTotalPence, reconcileLunchOrders } from "#src/lunch/orders.ts";
+import {
+	type LunchOrder,
+	type LunchOrderHistory,
+	orderTotalPence,
+	reconcileLunchOrders,
+} from "#src/lunch/orders.ts";
 import { lunchOrderView, orderSummary } from "#src/slack/lunch-order.ts";
 import { lunchNutritionView } from "#src/slack/nutrition.ts";
 import { createSampleLunchPlan } from "../sample-lunch-plan.ts";
@@ -168,6 +173,82 @@ test("View order counts two potatoes and two optional add-ons once each, even af
 	).days;
 	assert(laterDay?.status === "ordered");
 	assert.equal(JSON.stringify(lunchNutritionView(laterDay)), details);
+});
+
+test("a placed order keeps published figures when a dish disappears and drops estimates when the service is disabled", () => {
+	const date = "2026-12-23";
+	const potato = {
+		feedrOrderItemId: 100,
+		name: "Baked Sweet Potato",
+		quantity: 2,
+	};
+	const bread = { id: 101, name: "Flat Bread", quantity: 2 };
+	const previous = new Map<string, LunchOrder>([
+		[
+			date,
+			{
+				status: "ordered",
+				items: [
+					{
+						...potato,
+						nutritionPerServing: {
+							calories: { amount: 390 },
+							protein: { amount: 8, estimated: true },
+						},
+						options: [
+							{
+								...bread,
+								nutritionContribution: {
+									calories: "additional",
+									protein: "additional",
+								},
+								nutritionPerServing: {
+									calories: { amount: 145 },
+									protein: { amount: 5, estimated: true },
+								},
+							},
+						],
+					},
+				],
+			},
+		],
+	]);
+	const history = {
+		throughDate: Temporal.PlainDate.from(date),
+		soldOutOrderItemIds: new Set<number>(),
+		itemsByDate: new Map([
+			[
+				date,
+				[
+					{
+						...potato,
+						nutritionPerServing: { protein: { amount: 7.6 } },
+						options: [bread],
+					},
+				],
+			],
+		]),
+	} satisfies LunchOrderHistory;
+	function breakdown(estimatesEnabled: boolean) {
+		const [day] = reconcileLunchOrders(
+			[],
+			history,
+			previous,
+			date,
+			{ allergies: [], dietaryPreferences: [] },
+			undefined,
+			estimatesEnabled,
+		).days;
+		assert(day?.status === "ordered");
+		return JSON.stringify(lunchNutritionView(day));
+	}
+	assert.match(
+		breakdown(true),
+		/780 kcal · 15.2 g protein.*290 kcal · ~10 g protein.*1,070 kcal · ~25.2 g protein/,
+	);
+	const published = breakdown(false);
+	assert.doesNotMatch(published, /~|25.2 g protein/);
+	assert.match(published, /780 kcal · 15.2 g protein.*290 kcal.*1,070 kcal/);
 });
 
 test("View order adds the chicken to a salad when the only free choice is No hot premium", async (testContext) => {

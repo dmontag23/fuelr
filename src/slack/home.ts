@@ -27,7 +27,7 @@ import {
 	noLunchPlannedLabel,
 	partialMenuNotice,
 } from "./missing-draft.ts";
-import { draftGoalSummary } from "./nutrition.ts";
+import { draftGoalSummary, estimatesUnavailableMessage } from "./nutrition.ts";
 import { editGoalsAction, editGoalsLabel } from "./nutrition-goals.ts";
 import {
 	purchaseSummary,
@@ -251,6 +251,8 @@ export function homeView(plan: LunchPlan, refreshedAt: Date) {
 		heading,
 		planContext(`Connected as ${name} · ${company} · ${office}`),
 	];
+	if (plan.estimatesUnavailable)
+		blocks.push(planContext(estimatesUnavailableMessage));
 
 	if (!plan.days.length) {
 		blocks.push({

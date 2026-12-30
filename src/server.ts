@@ -15,12 +15,14 @@ import { openDatabase } from "#src/database/postgres.ts";
 import { checkDuePurchases } from "#src/lunch/check-purchases.ts";
 import { createLunchPlanLoader } from "#src/lunch/load-plan.ts";
 import { createOrderReviews } from "#src/lunch/order-reviews.ts";
+import { createNutritionEstimator } from "#src/openai/nutrition.ts";
 import { createSlackApp } from "#src/slack/app.ts";
 
 export interface ServerEnvironment {
 	DATABASE_URL: string;
 	FUELR_SESSION_KEY: string;
 	FUELR_PUBLIC_URL: string;
+	OPENAI_API_KEY?: string;
 	SLACK_BOT_TOKEN: string;
 	SLACK_SIGNING_SECRET: string;
 }
@@ -55,6 +57,10 @@ export async function createService(
 
 	const feedrSessionKey = await importFeedrSessionKey(env.FUELR_SESSION_KEY);
 	const database = await openDatabase(env.DATABASE_URL);
+	const openAIKey = env.OPENAI_API_KEY?.trim();
+	const estimateNutrition = openAIKey
+		? createNutritionEstimator(openAIKey)
+		: undefined;
 	const accounts = createAccountAccess(
 		database,
 		feedrSessionKey,
@@ -62,6 +68,7 @@ export async function createService(
 			createLunchPlanLoader(
 				database,
 				deriveProfileCheckKey(env.FUELR_SESSION_KEY),
+				estimateNutrition,
 			),
 	);
 	const signIns = new SignIns(accounts.connect);
@@ -69,6 +76,7 @@ export async function createService(
 		receiver,
 		botToken,
 		accounts,
+		estimateNutrition,
 		orderReviews: createOrderReviews(database, accounts),
 		signIns,
 		publicOrigin: publicUrl.origin,

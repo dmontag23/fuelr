@@ -227,27 +227,63 @@ test("the order review lists only the nutrition figures the user chose, in order
 	assert.deepEqual(reviewSections(review).at(-1)?.[0]?.split("\n\n"), [
 		"*~72 g carbs*\nMinimise carbs",
 		"*~50 g protein*\nMaximise protein",
-		"*~686 kcal*\n↓ Below your 700 kcal goal",
+		"*~686 kcal*\n🎯 On target (700 kcal)",
 	]);
 	assert.doesNotMatch(JSON.stringify(reviewSections(review)), /fat/i);
 });
 
-test("The order review shows which totals are above or below their targets without rating either direction", () => {
+test("the order review shows the goal beside totals up to 10% above or below it", () => {
+	const { account, days } = createSampleLunchPlan();
+	const monday = days[0];
+	assert(monday?.status === "draft");
+	const review = lunchDetailsView(account, {
+		...monday,
+		items: [
+			{
+				feedrOfferId: "Tuna bowl",
+				feedrItemId: "Tuna bowl",
+				name: "Tuna bowl",
+				quantity: 1,
+				unitPricePence: 1300,
+				nutritionPerServing: {
+					calories: { amount: 658 },
+					protein: { amount: 47.8 },
+					carbs: { amount: 72 },
+					fat: { amount: 17.6 },
+				},
+			},
+		],
+		nutritionGoals: [
+			{ nutrient: "calories", target: 650 },
+			{ nutrient: "protein", target: 50 },
+			{ nutrient: "carbs", target: 80 },
+			{ nutrient: "fat", target: 16 },
+		],
+	});
+	assert.deepEqual(reviewSections(review).at(-1)?.[0]?.split("\n\n"), [
+		"*658 kcal*\n🎯 On target (650 kcal)",
+		"*47.8 g protein*\n🎯 On target (50 g)",
+		"*72 g carbs*\n🎯 On target (80 g)",
+		"*17.6 g fat*\n🎯 On target (16 g)",
+	]);
+});
+
+test("the order review shows arrows only when totals miss the goal by more than 10%", () => {
 	const { account, days } = createSampleLunchPlan();
 	const monday = days[0];
 	assert(monday?.status === "draft");
 	const review = lunchDetailsView(account, {
 		...monday,
 		nutritionGoals: [
-			{ nutrient: "calories", target: 500 },
-			{ nutrient: "carbs", target: 40 },
-			{ nutrient: "protein", target: 55 },
+			{ nutrient: "calories", target: 623 },
+			{ nutrient: "carbs", target: 0 },
+			{ nutrient: "protein", target: 56 },
 		],
 	});
 	assert.deepEqual(reviewSections(review).at(-1)?.[0]?.split("\n\n"), [
-		"*~686 kcal*\n↑ Above your 500 kcal goal",
-		"*~72 g carbs*\n↑ Above your 40 g goal",
-		"*~50 g protein*\n↓ Below your 55 g goal",
+		"*~686 kcal*\n↑ Above your 623 kcal goal",
+		"*~72 g carbs*\n↑ Above your 0 g goal",
+		"*~50 g protein*\n↓ Below your 56 g goal",
 	]);
 });
 
@@ -398,4 +434,59 @@ test("if the lunch has left the plan, the dialog explains why it can no longer b
 		/lunch is no longer on your plan/,
 	);
 	assert.equal(review.submit, undefined);
+});
+
+test("The review names a dish with conflicting Feedr figures and the breakdown keeps the published amounts", () => {
+	const { account, days } = createSampleLunchPlan();
+	const draft = days[0];
+	assert(draft?.status === "draft");
+	const bowl = draft.items[0];
+	assert(bowl);
+	bowl.nutritionPerServing = {
+		calories: { amount: 205 },
+		protein: { amount: 59 },
+		carbs: { amount: 0 },
+		fat: { amount: 4.5 },
+	};
+	const review = JSON.stringify(lunchDetailsView(account, draft).blocks);
+	assert.match(review, /Feedr’s calories don’t match.*for Chicken bowl/);
+	assert.match(
+		nutritionBreakdown(draft),
+		/205 kcal · 59 g protein · 0 g carbs · 4.5 g fat.*⚠️/,
+	);
+	assert.doesNotMatch(
+		JSON.stringify(
+			lunchDetailsView(account, { ...draft, nutritionGoals: [] }).blocks,
+		),
+		/Feedr’s calories don’t match/,
+	);
+});
+
+test("The nutrition warning requires four published figures and a gap above both 50 kcal and 25% per serving", () => {
+	const { days } = createSampleLunchPlan();
+	const draft = days[0];
+	assert(draft?.status === "draft");
+	const bowl = draft.items[0];
+	assert(bowl);
+	bowl.quantity = 2;
+	const figures = {
+		calories: { amount: 100 },
+		protein: { amount: 10 },
+		carbs: { amount: 27.5 },
+		fat: { amount: 0 },
+	};
+	bowl.nutritionPerServing = figures;
+	assert.doesNotMatch(nutritionBreakdown(draft), /⚠️/);
+	figures.calories.amount = 400;
+	figures.carbs.amount = 115;
+	assert.doesNotMatch(nutritionBreakdown(draft), /⚠️/);
+	figures.carbs.amount = 116;
+	assert.match(nutritionBreakdown(draft), /⚠️/);
+	bowl.nutritionPerServing = {
+		...figures,
+		fat: { amount: 0, estimated: true },
+	};
+	assert.doesNotMatch(nutritionBreakdown(draft), /⚠️/);
+	delete bowl.nutritionPerServing.fat;
+	assert.doesNotMatch(nutritionBreakdown(draft), /⚠️/);
 });

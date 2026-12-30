@@ -87,16 +87,16 @@ Read just what’s needed. **Full menu** can show both vendors even on a skipped
 
 For each date, the planner uses the latest check, your settings, the current lunch, and what changed. It returns a proposal or explains why there isn’t one. **Planning leaves existing orders alone.** If you add Sesame as an allergy, a proposed swap to Greens leaves the warning about ordered Rice visible.
 
-| What starts planning?                                              | Which lunches need work?                                                                                                                                                                                                                  |
-| ------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Sign-in, **Home**, **Refresh plan**, or the daily timer            | Check upcoming lunches. Prepare a draft on each office day when ordering is open and you haven’t ordered or skipped lunch.                                                                                                                |
-| A change to goals, tastes, or repeat settings                      | Reconsider the dates it applies to. Lower Monday’s goal to 40 g and fuelr’s £15 bowl becomes the £11 salad. Tuesday keeps its 50 g goal.                                                                                                  |
-| An edit to one lunch                                               | Change only what you asked for on that date. If another change is needed to make it fit, offer it first.                                                                                                                                  |
-| A restriction added or removed on Feedr, including via the website | Once verified, recheck all drafts, proposed changes, and orders. Revisit eligible days without a draft. [Adding Halal](user-stories.md#case-61) changes three £15 bowls to salad and Peas at £13 each. Removing it brings the bowls back. |
+| What starts planning?                                              | Which lunches need work?                                                                                                                                                                                                                                             |
+| ------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Sign-in, **Home**, **Refresh plan**, or the daily timer            | Check upcoming lunches. Prepare a draft on each office day when ordering is open and you haven’t ordered or skipped lunch.                                                                                                                                           |
+| A change to goals, tastes, or repeat settings                      | Lower Monday’s goal from 50 g to 40 g. The £18 salad lunch becomes an £11 salad without sides or a drink. Tuesday keeps its 50 g goal.                                                                                                                               |
+| An edit to one lunch                                               | Change only what you asked for on that date. If another change is needed to make it fit, offer it first.                                                                                                                                                             |
+| A restriction added or removed on Feedr, including via the website | Once verified, recheck all drafts, proposed changes, and orders. Revisit eligible days without a draft. [Adding Halal](user-stories.md#case-61) changes three £18 salad lunches to salad and Peas at £13 each. Removing it brings back Orange slaw and Orange juice. |
 
 ### Why does fuelr sometimes add slaw?
 
-Each example starts with Monday’s £15 Chicken bowl with Rice and Extra chicken. Your goal is 50 g of protein.
+In each example, you chose Monday’s £15 Chicken bowl with Rice and Extra chicken. Your goal is 50 g of protein.
 
 | What happened                                                       | What the planner should do                                                                                 |
 | ------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
@@ -111,7 +111,7 @@ Each example starts with Monday’s £15 Chicken bowl with Rice and Extra chicke
 ### What can the planner change?
 
 - **Your picks.** Record who chose each item, quantity, option, and vendor. Keep the choices you made while they fit. You can request [two different mains, extra portions, or just Water](user-stories.md#case-24). A strict rule such as “No chicken on Monday” stays with the date even without a proposal.
-- **fuelr’s picks.** Start a new draft with one main and its required options. Consider optional extras and any mix of different sides and drinks from the same vendor and delivery window. With **Mains** on, fuelr can repeat the same main.
+- **fuelr’s picks.** Start a new draft with one main and its required options. Consider optional extras and any mix of different sides and drinks from the same vendor and delivery window. Leave standalone condiments and loose garnishes for the user to request. With **Mains** on, fuelr can repeat the same main.
 
 <a id="saved-rules"></a>
 
@@ -124,7 +124,17 @@ Each example starts with Monday’s £15 Chicken bowl with Rice and Extra chicke
 
 ### Which lunch wins?
 
-Compare whole lunches by your goals in priority order. Keep a valid draft unless another fits better. For a new draft, ties favour fewer additions, then lower cost, and then menu order. Count each extra portion as an addition.
+Compare whole lunches across all eligible vendors and delivery times. Keep the user’s choices, restrictions, and credit limit fixed throughout.
+
+1. **Check estimates for a numeric first goal.** Compare each estimated total with the closest published total for that nutrient. Keep the estimate only if it closes the gap by more than a quarter of the estimated portion. With [20 g estimated](user-stories.md#case-12), the improvement must exceed 5 g. Skip this check if no lunch has a published total.
+2. **Narrow the list in priority order.** For each goal, use only the lunches still in the running. **Maximise** keeps at least 90% of the highest amount. **Minimise** keeps up to 110% of the lowest. **Aim for** allows the smallest gap plus 10% of the target. Include lunches right on the limit. For a zero target, keep the closest match.
+3. **Choose among the finalists.** Compare the goals in order again, this time using exact results. If every goal ties, keep the current draft if it’s among the tied lunches. Otherwise favour fewer additions, then lower cost, then menu order. Each extra portion counts as an addition.
+
+**Missing figures.** Use known totals for the first goal. If no lunch has one, move to the next goal. A later goal can’t rule out the leading lunch when its total is missing. For example, if the highest-protein lunch has no calorie count, fuelr can’t tell whether switching saves calories. If every goal lacks figures, use the first suitable main.
+
+[Scenario 54](user-stories.md#case-54) shows how adding a third goal changes lunch. [The evaluation](evaluations/goal-priorities.md) compares this rule with the alternatives.
+
+### When should fuelr use the remaining credit?
 
 - **Maximise protein.** When [you pick the salad and exclude drinks](user-stories.md#case-57), allowing repeated sides changes the £16 lunch with Peas and slaw (48 g) to a £17 lunch with 3 × Peas (58 g). Spending the last £1 wouldn’t help.
 - **Use the rest of my credit.** [Keep the £15 bowl](user-stories.md#case-15) and spend as much of the £3 as possible. Use your goals to break ties. With a 50 g target and the default settings, Orange juice and Water together beat slaw.
@@ -226,7 +236,8 @@ The [API notes](feedr-api.md#operations-seen-in-the-recordings) describe earlier
 
 - **Known dates.** Try asking for Monday and Tuesday under separate names for `me.ccMenu` in one GraphQL query. Include the account fields from `me` when the dates are already known. If one date fails, keep the valid results for the others.
 - **One menu.** [Past checks](feedr-api.md#confirmed-by-live-checks) returned the delivery slot and items together without a separate lookup for the start time. Check every window, vendor, and page. One combined item list changed the order used for ties, so try three category lists in one request if needed.
-- **Item details.** Request options, ingredients, and nutrition [directly on each menu item](feedr-api.md#browsing-a-full-menu). Use the same [rules for counting choices](user-stories.md#case-21) in drafts and placed orders. Check the group’s name, required quantity, alternatives, and prices. A missing figure for food stays unknown.
+- **Item details.** Request options, ingredients, and nutrition [directly on each menu item](feedr-api.md#browsing-a-full-menu). Use the same [rules for counting choices](user-stories.md#case-21) in drafts and placed orders. Check the group’s name, required quantity, alternatives, and prices. Keep each published figure, including zero. Estimate missing figures when possible and mark them with **~**. An estimate can’t resolve whether the dish already includes an option.
+- **Conflicting figures.** When all four figures are published, compare the listed calories with 4 kcal per gram of protein and carbs and 9 kcal per gram of fat. Flag differences over both 50 kcal and 25% of the listed calories. Keep the vendor’s figures. [Why flag only large differences?](evaluations/nutrition-estimates.md#can-a-model-fix-a-bad-label)
 - **Existing orders.** The notes show a day query that includes orders across offices. Check the office, vendor, delivery, and cancellation groups before using those items. If necessary, read the relevant dates from [order history](feedr-api.md#reading-and-cancelling-orders), including all pages. An uncertain match can’t authorise a change.
 
 **Changing Feedr**
@@ -291,7 +302,7 @@ Open a group to find the operation responsible for a decision. Each number links
 
 | Scenario                                          | Operation    | What to check                                                                                                                                                                                          |
 | ------------------------------------------------- | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| [12 · Best fit](user-stories.md#case-12)          | Plan         | Compare whole lunches, including both sides or both drinks. The £15 bowl reaches ~50 g. At 45 g the wrap wins the tie with fewer additions.                                                            |
+| [12 · Best fit](user-stories.md#case-12)          | Plan         | At 50 g, prefer the £18 salad lunch (49 g) to the £15 bowl (~50 g, including ~20 g estimated). At 45 g, choose the £14 wrap.                                                                           |
 | [13 · No goal](user-stories.md#case-13)           | Plan         | Choose the first suitable main with the cheapest required options. Rice wins by menu order. The bowl stays £13 even if repeats are allowed.                                                            |
 | [14 · Spare credit](user-stories.md#case-14)      | Check        | Show individual additions and combinations. Closing **What fits?** keeps the £15 bowl.                                                                                                                 |
 | [15 · Use the rest](user-stories.md#case-15)      | Plan         | Spend £3 on Orange juice and Water (~51 g total). With drinks excluded, choose slaw (~52 g). With repeated drinks allowed, 3 × Water keeps the total at ~50 g. Show any remainder.                     |
@@ -317,7 +328,7 @@ Open a group to find the operation responsible for a decision. Each number links
 | [25 · Stock or budget](user-stories.md#case-25) | Plan          | Offer £17 without Extra chicken for two juices. Ask before reducing a requested quantity. Explain unknown stock. Repeat permission never overrides a vendor limit.                                     |
 | [26 · Suggested swap](user-stories.md#case-26)  | Plan          | Offer Water to make room for Cheese. Declining leaves the original draft intact. A price change requires a new decision.                                                                               |
 | [27 · Strict rule](user-stories.md#case-27)     | Plan          | With no chicken, pick the salad, both sides, and Orange juice (£18, 49 g). Keep the rule if the salad sells out. A simple preference for salad permits a swap.                                         |
-| [28 · Better fit](user-stories.md#case-28)      | Plan          | Keep your Water. Replace fuelr’s salad and both sides (£17 with Water) when the bowl returns (£16 with Water). Keep a salad you chose. A lower price alone updates silently.                           |
+| [28 · Better fit](user-stories.md#case-28)      | Plan          | Keep Water. Switch fuelr’s £17 salad lunch to the £16 bowl when the vendor confirms its 50 g of protein. Keep a salad the user chose. A lower price alone updates silently.                            |
 | [29 · Vendor choice](user-stories.md#case-29)   | Plan          | After the £18 salad lunch sells out, switch to Park Deli only if the vendor is flexible. A tie keeps the draft. Offer **Any vendor** if needed.                                                        |
 | [30 · Missing base](user-stories.md#case-30)    | Plan          | Replace sold-out Rice and explain both the new base and slaw in one update. Wait if Rice was mandatory.                                                                                                |
 | [31 · Main returns](user-stories.md#case-31)    | Plan → Review | Waiting permits a new draft. “For now” permits one offer per date, rechecked before delivery or retry. “Only” or an existing main suppresses it. An ordered snack needs confirmation to add or switch. |
@@ -372,8 +383,8 @@ Open a group to find the operation responsible for a decision. Each number links
 | [50 · Foods to avoid](user-stories.md#case-50)             | Plan          | Avoiding Orange juice as a drink allows the slaw. Avoiding it as an ingredient excludes both. “Never pick drinks” excludes Water as well as Orange juice, even with repeats on.                                          |
 | [51 · Day exception](user-stories.md#case-51)              | Plan          | Allowing Cheese differs from adding it. Neither request can override a Milk allergy.                                                                                                                                     |
 | [52 · One day and future lunches](user-stories.md#case-52) | Plan          | Declining “Avoid chicken in future?” keeps Monday’s no-drinks rule. Accepting it excludes chicken on Monday and future days.                                                                                             |
-| [53 · Nutrition goals](user-stories.md#case-53)            | Plan          | Ask whether 150 g a day means 50 g for lunch. Allow ranked goals for calories, protein, carbs, and fat. Explain the limits on fibre tracking and strict calorie caps.                                                    |
-| [54 · Priority](user-stories.md#case-54)                   | Plan          | Minimise carbs, then aim for 50 g of protein. Prefer ~48 g over ~53 g at the same carbs. Resolve tied priorities by asking.                                                                                              |
+| [53 · Nutrition goals](user-stories.md#case-53)            | Plan          | Ask whether 150 g a day means 50 g for lunch. Allow ranked goals for calories, protein, carbs, and fat. Adding Minimise carbs after Maximise protein switches Rice to Greens.                                            |
+| [54 · Priority](user-stories.md#case-54)                   | Plan          | Minimise carbs, then aim for 50 g of protein. The £15 bowl wins. Adding a 26 g fat target brings back Cheese for £1.                                                                                                     |
 | [55 · Monday only](user-stories.md#case-55)                | Plan          | At 40 g, choose the salad or keep your chosen bowl with Rice and Peas. Clearing the override restores 50 g.                                                                                                              |
 | [56 · Repeat settings](user-stories.md#case-56)            | Plan          | Start with all three off. Allow repeated sides. Turn them off for Monday, restore the default, then allow all repeats for Monday. Clearing the account settings leaves Monday’s exception intact.                        |
 | [57 · Portion counts](user-stories.md#case-57)             | Plan → Review | With salad and no drinks, check 48 g by default, 58 g with repeated sides, and 54 g with only 2 × Peas in stock. After repeats are disabled, the old button opens the £16 review. At £24, two salads and Peas give 86 g. |

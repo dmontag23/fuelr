@@ -89,7 +89,7 @@ test("Switching a lunch from the default protein target to a calorie target keep
 	});
 	assert.match(
 		JSON.stringify(twoGoals.blocks),
-		/first goal.*next goal.*1\. Protein.*2\. Calories.*Move up/,
+		/1\. Protein.*2\. Calories.*Move up/,
 	);
 	const calories = editGoals(twoGoals, "goal_remove", "protein", {
 		[`${monday}_protein`]: "45",
@@ -617,5 +617,24 @@ test("Slack can edit all four priorities on every date in a month of lunches bef
 		const change = changes?.byDate.get(date.toString());
 		assert.deepEqual(change?.previousGoals, priorities);
 		assert.equal(change?.goals?.[0]?.nutrient, "calories");
+	}
+});
+
+test("The nutrition editor explains how fuelr chooses between lunches that meet a goal about equally well", () => {
+	const plan = createSampleLunchPlan();
+	const fewestCalories = {
+		nutrient: "calories",
+		target: "minimise",
+	} satisfies NutritionGoal;
+	for (const target of [50, "maximise"] as const) {
+		plan.defaultNutritionGoals = [
+			{ nutrient: "protein", target },
+			fewestCalories,
+			{ nutrient: "fat", target: "minimise" },
+		];
+		assert.match(
+			JSON.stringify(editGoalsView(linkId, plan).blocks),
+			/most important goal first.*next goal.*best match for your first goal/,
+		);
 	}
 });

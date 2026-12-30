@@ -1,5 +1,6 @@
 import type { ModalView, RichTextText } from "@slack/types";
 import {
+	hasInconsistentCalories,
 	lunchNutrition,
 	type Nutrient,
 	type NutritionFigures,
@@ -101,7 +102,13 @@ export function formatNutrition(
 }
 
 export const lunchNutritionAction = "lunch_nutrition";
+export const nutritionLabelWarning =
+	"⚠️ Feedr’s calories don’t match the listed protein, carbs, and fat.";
 export const lunchNutritionTitle = "Nutrition for this lunch";
+export const estimateLegend =
+	"~ means fuelr used an estimate. Other figures come from Feedr.";
+export const estimatesUnavailableMessage =
+	"fuelr couldn’t estimate some missing nutrition figures. Feedr’s figures are still available.";
 
 export function lunchNutritionView(day: LunchDay): ModalView | undefined {
 	if (day.status === "draft") {
@@ -156,6 +163,8 @@ function nutritionDialog(
 			type: "text",
 			text: ` · ${price}\n${formatNutrition(figures)}`,
 		});
+		if (hasInconsistentCalories(portion.nutritionPerServing))
+			food.push({ type: "text", text: `\n${nutritionLabelWarning}` });
 		if (contribution) {
 			const includedNutrients = nutrients.filter(
 				(nutrient) => contribution[nutrient] === "included",
@@ -202,12 +211,7 @@ function nutritionDialog(
 			),
 		);
 	}
-	if (hasEstimates)
-		blocks.push(
-			planContext(
-				"~ means fuelr used an estimate. Other figures come from Feedr.",
-			),
-		);
+	if (hasEstimates) blocks.push(planContext(estimateLegend));
 	else if (hasFeedrFigures)
 		blocks.push(planContext("Nutrition figures from Feedr."));
 	return {

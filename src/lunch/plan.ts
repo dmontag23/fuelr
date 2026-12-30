@@ -152,6 +152,7 @@ export interface LunchPlan {
 	defaultNutritionGoals?: readonly NutritionGoal[];
 	changedDraftDates?: ReadonlySet<string>;
 	hasFailedChecks?: boolean;
+	estimatesUnavailable?: boolean;
 }
 
 function priceLunchItem(item: LunchItem) {

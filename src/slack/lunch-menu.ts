@@ -18,7 +18,11 @@ import {
 	menuCategories,
 	type VendorMenu,
 } from "#src/lunch/menu.ts";
-import { type Nutrient, nutrients } from "#src/lunch/nutrition.ts";
+import {
+	hasInconsistentCalories,
+	type Nutrient,
+	nutrients,
+} from "#src/lunch/nutrition.ts";
 import type { NutritionGoal } from "#src/lunch/plan.ts";
 import {
 	type FeedrProfile,
@@ -43,15 +47,19 @@ import {
 	richTextBlock,
 } from "./format.ts";
 import {
+	estimateLegend,
+	estimatesUnavailableMessage,
 	formatNutrition,
 	goalFigures,
 	type lunchNutritionTitle,
+	nutritionLabelWarning,
 } from "./nutrition.ts";
 
 interface MenuGoals {
 	goalNutrients?: readonly Nutrient[];
 }
-export type MenuForDisplay = LunchMenu & MenuGoals;
+export type MenuForDisplay = LunchMenu &
+	MenuGoals & { estimatesUnavailable?: boolean };
 
 export const fullMenuAction = "full_menu";
 export const itemNutritionAction = "menu_item_nutrition";
@@ -282,6 +290,19 @@ function categoryExclusionNotice(
 		return { type: "alert", level: "info", text: { type: "plain_text", text } };
 }
 
+function menuNutrition(
+	figures: MenuChoice["nutritionPerServing"],
+	displayNutrients: readonly Nutrient[],
+	showAll: boolean,
+) {
+	const summary = showAll
+		? formatNutrition(figures, { displayNutrients })
+		: goalFigures(figures, displayNutrients);
+	return hasInconsistentCalories(figures)
+		? `${summary}\n${nutritionLabelWarning}`
+		: summary;
+}
+
 export function fullMenuView(
 	menu: MenuForDisplay,
 	selection: MenuLocation = { vendorIndex: 0, category: "main", page: 0 },
@@ -351,23 +372,35 @@ export function fullMenuView(
 			? menu.goalNutrients
 			: undefined;
 	const requested = activeGoals ?? (showNutrition ? nutrients : []);
+	if (requested.length && menu.estimatesUnavailable)
+		view.blocks.push(planContext(estimatesUnavailableMessage));
 	const displayNutrients =
 		items.length > 1
 			? requested.filter((nutrient) =>
 					items.some((item) => item.nutritionPerServing?.[nutrient]),
 				)
 			: requested;
+	const hasEstimates = items.some((item) =>
+		displayNutrients.some(
+			(nutrient) => item.nutritionPerServing?.[nutrient]?.estimated,
+		),
+	);
+	if (hasEstimates) view.blocks.push(planContext(estimateLegend));
 	if (displayNutrients.length < requested.length) {
 		const categoryName = categoryLabels[category].toLowerCase();
-		view.blocks.push(
-			planContext(
-				activeGoals
-					? `Feedr hasn’t provided ${optionList.format(activeGoals.filter((nutrient) => !displayNutrients.includes(nutrient)))} for these ${categoryName}.`
-					: displayNutrients.length
-						? `Feedr only lists ${optionList.format(displayNutrients)} for these ${categoryName}.`
-						: `Feedr hasn’t provided nutrition figures for these ${categoryName}.`,
-			),
+		const missing = optionList.format(
+			requested.filter((nutrient) => !displayNutrients.includes(nutrient)),
 		);
+		let explanation: string;
+		if (hasEstimates)
+			explanation = `No figures are available for ${missing} in these ${categoryName}.`;
+		else if (activeGoals)
+			explanation = `Feedr hasn’t provided ${missing} for these ${categoryName}.`;
+		else if (displayNutrients.length)
+			explanation = `Feedr only lists ${optionList.format(displayNutrients)} for these ${categoryName}.`;
+		else
+			explanation = `Feedr hasn’t provided nutrition figures for these ${categoryName}.`;
+		view.blocks.push(planContext(explanation));
 	}
 	const exclusionReasons = items.map((item) =>
 		menuItemExclusionReason(menuItemConflicts(item, menu.profile)),
@@ -381,9 +414,7 @@ export function fullMenuView(
 		const itemSummary = [summary.join(" · ")];
 		if (displayNutrients.length)
 			itemSummary.push(
-				activeGoals
-					? goalFigures(item.nutritionPerServing, displayNutrients)
-					: formatNutrition(item.nutritionPerServing, { displayNutrients }),
+				menuNutrition(item.nutritionPerServing, displayNutrients, !activeGoals),
 			);
 		if (exclusion && !sharedExclusion)
 			itemSummary.push(`🚫 Excluded from draft orders · ${exclusion}`);
@@ -526,16 +557,28 @@ export function menuItemView(
 	if (item.orderLimit) summary.push(`Limit ${item.orderLimit}`);
 	view.blocks.push(...menuHeading(summary.join(" · ")));
 	const { goalNutrients } = menu;
-	const formatFigures = showNutrition
-		? formatNutrition
-		: goalNutrients?.length
-			? (figures: MenuChoice["nutritionPerServing"]) =>
-					goalFigures(figures, goalNutrients)
-			: undefined;
-	if (formatFigures)
+	const displayNutrients = showNutrition ? nutrients : goalNutrients;
+	const formatFigures = displayNutrients?.length
+		? (figures: MenuChoice["nutritionPerServing"]) =>
+				menuNutrition(figures, displayNutrients, !!showNutrition)
+		: undefined;
+	if (formatFigures) {
+		if (menu.estimatesUnavailable)
+			view.blocks.push(planContext(estimatesUnavailableMessage));
 		view.blocks.push(
 			...plainTextSections(formatFigures(item.nutritionPerServing)),
 		);
+		const visibleNutrients = showNutrition ? nutrients : (goalNutrients ?? []);
+		const choices = item.options?.flatMap((group) => group.choices) ?? [];
+		if (
+			[item, ...choices].some((food) =>
+				visibleNutrients.some(
+					(nutrient) => food.nutritionPerServing?.[nutrient]?.estimated,
+				),
+			)
+		)
+			view.blocks.push(planContext(estimateLegend));
+	}
 	view.blocks.push(...profileNotice(menu.profile));
 	const exclusion = menuExclusion(menuItemConflicts(item, menu.profile));
 	if (exclusion) view.blocks.push(...plainTextSections(exclusion));

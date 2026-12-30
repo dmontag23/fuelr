@@ -23,6 +23,7 @@ import type {
 	SignInUpdate,
 	SlackHomeTarget,
 } from "#src/accounts/sign-in.ts";
+import type { EstimateNutrition } from "#src/lunch/nutrition-estimates.ts";
 import type { OrderReviews } from "#src/lunch/order-reviews.ts";
 import type { LunchDay, LunchPlan } from "#src/lunch/plan.ts";
 import { updateDialog } from "./dialog.ts";
@@ -58,6 +59,8 @@ import {
 	disconnectFeedrAction,
 	feedrProfileAction,
 	feedrProfileView,
+	privacyAction,
+	privacyView,
 	settingsView,
 	switchFeedrAccountAction,
 } from "./settings.ts";
@@ -80,6 +83,7 @@ interface SlackOptions {
 		| "disconnect"
 	>;
 	orderReviews: OrderReviews;
+	estimateNutrition?: EstimateNutrition;
 	signIns: SignIns;
 	publicOrigin: string;
 }
@@ -105,6 +109,7 @@ export async function createSlackApp({
 	botToken,
 	accounts,
 	orderReviews,
+	estimateNutrition,
 	signIns,
 	publicOrigin,
 }: SlackOptions) {
@@ -320,6 +325,7 @@ export async function createSlackApp({
 		accounts,
 		workspaceId,
 		orderReviews.closeOrderReview,
+		estimateNutrition,
 	);
 
 	app.event("app_home_opened", async ({ event, body }) => {
@@ -505,6 +511,17 @@ export async function createSlackApp({
 				undefined,
 				goalMessage(message, "Changes not saved"),
 			);
+		},
+	);
+
+	app.action<BlockButtonAction>(
+		privacyAction,
+		async ({ ack, body, client }) => {
+			await ack();
+			await client.views.open({
+				trigger_id: body.trigger_id,
+				view: privacyView(!!estimateNutrition),
+			});
 		},
 	);
 

@@ -6,7 +6,7 @@ import type {
 } from "./availability.ts";
 import {
 	chooseLunch,
-	isBetterLunch,
+	lunchCombinations,
 	type RankedLunch,
 } from "./choose-lunch.ts";
 import {
@@ -14,7 +14,7 @@ import {
 	checkDraftItem,
 	type DraftItem,
 } from "./draft-items.ts";
-import { findCondimentItemIds } from "./menu.ts";
+import { findRequestOnlySideIds } from "./menu.ts";
 import type { DraftLunch, NutritionGoal, SavedDraft } from "./plan.ts";
 import { type FeedrProfile, missingProfileSettings } from "./restrictions.ts";
 
@@ -35,10 +35,10 @@ function eligibleAdditions(
 	previousItems?: SavedDraft["items"],
 ): DraftItem[] | { unchecked: DraftCheckProblem } {
 	if (!mains || !sides || !drinks) return { unchecked: "menu" };
-	const condimentItemIds = findCondimentItemIds(mains, sides);
+	const requestOnlySideIds = findRequestOnlySideIds(mains, sides);
 	const eligibleSides = sides.filter(
 		(side) =>
-			!condimentItemIds.has(side.feedrItemId) ||
+			!requestOnlySideIds.has(side.feedrItemId) ||
 			chosenItems.some((choice) => choice.feedrOfferId === side.id),
 	);
 	const additions: DraftItem[] = [];
@@ -91,7 +91,11 @@ export function prepareDraft(
 	if (!savedVendor && savedDelivery?.vendors.some((vendor) => !vendor.id))
 		return { ...day, noDraftReason: { unchecked: "menu" } };
 
-	let best: { draft: DraftLunch; lunch: RankedLunch } | undefined;
+	const candidates: (RankedLunch & {
+		vendor: string;
+		vendorId: string;
+		delivery: LunchDelivery;
+	})[] = [];
 	let unchecked: DraftCheckProblem | undefined = day.deliveries.some(
 		(delivery) => delivery.status === "unknown",
 	)
@@ -132,7 +136,7 @@ export function prepareDraft(
 					excludedMains.push(item);
 					continue;
 				}
-				const lunch = chooseLunch(item, additions, {
+				const combinations = lunchCombinations(item, additions, {
 					creditPence: day.creditPence,
 					nutritionGoals,
 					chosenItems,
@@ -140,32 +144,37 @@ export function prepareDraft(
 					previousItems:
 						previouslySelected && !resetPreviousPick ? savedItems : undefined,
 				});
-				if (!lunch) continue;
-				if ("reason" in lunch) {
-					excludedMains.push(lunch);
+				if (!combinations) continue;
+				if ("reason" in combinations) {
+					excludedMains.push(combinations);
 					continue;
 				}
-				if (!isBetterLunch(lunch, best?.lunch)) continue;
-				const draft: DraftLunch = {
-					status: "draft",
-					date: day.date,
-					feedrMenuDate: day.feedrMenuDate,
-					vendorId: vendor.id,
-					vendor: vendor.name,
-					deliveryStart: delivery.start,
-					deliveryEnd: delivery.end,
-					deadline: delivery.deadline,
-					items: lunch.items,
-					creditPence: day.creditPence,
-					nutritionGoals,
-				};
-				if (!nutritionGoals.length && (lunch.isPreviousDraft || !previousDraft))
-					return draft;
-				best = { draft, lunch };
+				for (const lunch of combinations) {
+					candidates.push({
+						...lunch,
+						vendor: vendor.name,
+						vendorId: vendor.id,
+						delivery,
+					});
+				}
 			}
 		}
 	}
-	if (best) return best.draft;
+	const best = chooseLunch(candidates, nutritionGoals);
+	if (best)
+		return {
+			status: "draft",
+			date: day.date,
+			feedrMenuDate: day.feedrMenuDate,
+			vendorId: best.vendorId,
+			vendor: best.vendor,
+			deliveryStart: best.delivery.start,
+			deliveryEnd: best.delivery.end,
+			deadline: best.delivery.deadline,
+			items: best.items,
+			creditPence: day.creditPence,
+			nutritionGoals,
+		};
 	if (!unchecked && (chosenItems.length || chosenVendorId)) return day;
 	return {
 		...day,

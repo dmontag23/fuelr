@@ -19,6 +19,23 @@ export const nutritionFigures = z.partialRecord(
 );
 export type NutritionFigures = z.infer<typeof nutritionFigures>;
 
+// Fibre and rounding can explain small differences. Flag only large gaps
+// within one published serving, never a guess or a sum across dishes.
+export function hasInconsistentCalories(figures?: NutritionFigures) {
+	const { calories, protein, carbs, fat } = figures ?? {};
+	if (!calories || !protein || !carbs || !fat) return false;
+	if (
+		calories.estimated ||
+		protein.estimated ||
+		carbs.estimated ||
+		fat.estimated
+	)
+		return false;
+	const expectedCalories = 4 * (protein.amount + carbs.amount) + 9 * fat.amount;
+	const difference = Math.abs(calories.amount - expectedCalories);
+	return difference > 50 && difference > calories.amount * 0.25;
+}
+
 // An opt-out adds no food. For a food choice, a missing entry means
 // the vendor might already have counted that nutrient in the dish.
 export const optionContribution = z.union([
@@ -61,10 +78,11 @@ export function lunchNutrition(dishes: readonly Dish[]) {
 		})),
 	]);
 	const totals: NutritionFigures = {};
+	const estimatedAmounts: Partial<Record<Nutrient, number>> = {};
 	const ambiguousChoices = new Set<string>();
 	for (const nutrient of nutrients) {
 		let amount = 0;
-		let estimated = false;
+		let estimatedAmount: number | undefined;
 		let complete = portions.length > 0;
 		for (const portion of portions) {
 			const figure = portion.figures[nutrient];
@@ -85,9 +103,13 @@ export function lunchNutrition(dishes: readonly Dish[]) {
 				continue;
 			}
 			amount += figure.amount;
-			estimated ||= Boolean(figure.estimated);
+			if (figure.estimated)
+				estimatedAmount = (estimatedAmount ?? 0) + figure.amount;
 		}
-		if (complete) totals[nutrient] = { amount, estimated };
+		if (!complete) continue;
+		totals[nutrient] = { amount, estimated: estimatedAmount !== undefined };
+		if (estimatedAmount !== undefined)
+			estimatedAmounts[nutrient] = estimatedAmount;
 	}
-	return { portions, totals, ambiguousChoices };
+	return { portions, totals, estimatedAmounts, ambiguousChoices };
 }

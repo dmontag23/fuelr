@@ -8,8 +8,12 @@ import type {
 import type { Button, ModalView } from "@slack/types";
 import { z } from "zod";
 import type { AccountAccess } from "#src/accounts/account-access.ts";
-import type { MenuRequest } from "#src/lunch/menu.ts";
+import { type MenuRequest, menuCategories } from "#src/lunch/menu.ts";
 import { nutrients } from "#src/lunch/nutrition.ts";
+import {
+	type EstimateNutrition,
+	menuServings,
+} from "#src/lunch/nutrition-estimates.ts";
 import type { OrderReviews } from "#src/lunch/order-reviews.ts";
 import type { LunchDay } from "#src/lunch/plan.ts";
 import { parseSlackJson, updateDialog } from "./dialog.ts";
@@ -72,7 +76,32 @@ export function registerMenuActions(
 	accounts: Pick<AccountAccess, "getMemberMenu" | "currentLink">,
 	workspaceId: string,
 	closeOrderReview: OrderReviews["closeOrderReview"],
+	estimateNutrition?: EstimateNutrition,
 ) {
+	async function menuConnectionProblem(userId: string, linkId: string) {
+		const link = await accounts.currentLink({ workspaceId, userId });
+		if (!link || link.sessionExpired || link.linkId !== linkId)
+			return connectionProblemMessage(link?.sessionExpired === true);
+	}
+
+	async function fillMenuFigures(
+		menu: MenuForDisplay,
+		userId: string,
+		linkId: string,
+	) {
+		if (!estimateNutrition || menu.estimatesUnavailable !== undefined) return;
+		const status = await estimateNutrition(
+			menu.vendors.flatMap(({ items }) =>
+				menuCategories.flatMap((category) =>
+					menuServings(category, items[category]),
+				),
+			),
+		);
+		menu.estimatesUnavailable = status === "unavailable";
+		// The user could have disconnected on another device while the
+		// estimates were loading. Don't reveal food from the old account.
+		return menuConnectionProblem(userId, linkId);
+	}
 	// Each menu belongs to one open Slack dialog. A second device can browse independently.
 	const openMenus = new Map<string, { linkId: string; menu: MenuForDisplay }>();
 	const nutritionViews = new Map<string, { linkId: string; view: ModalView }>();
@@ -151,6 +180,18 @@ export function registerMenuActions(
 				return;
 			}
 			const menu = { ...result.data, goalNutrients };
+			if (goalNutrients?.length) {
+				const problem = await fillMenuFigures(menu, body.user.id, linkId);
+				if (problem) {
+					await updateDialog(
+						client,
+						viewId,
+						view.hash,
+						menuDialog(menuMessage(problem), parentReview),
+					);
+					return;
+				}
+			}
 			openMenus.set(viewId, { linkId, menu });
 			// Slack may never send a close event if the user loses their connection.
 			setTimeout(() => openMenus.delete(viewId), dialogLifetimeMs).unref();
@@ -216,17 +257,19 @@ export function registerMenuActions(
 				);
 				return;
 			}
-			const link = await accounts.currentLink({
-				workspaceId,
-				userId: body.user.id,
-			});
-			if (!link || link.sessionExpired || link.linkId !== openMenu.linkId) {
-				await updateMenuDialog(
-					menuMessage(
-						connectionProblemMessage(link?.sessionExpired === true),
-						title,
-					),
+			let problem = await menuConnectionProblem(body.user.id, openMenu.linkId);
+			if (
+				!problem &&
+				location.data.showNutrition &&
+				action.action_id !== "menu_item"
+			)
+				problem = await fillMenuFigures(
+					openMenu.menu,
+					body.user.id,
+					openMenu.linkId,
 				);
+			if (problem) {
+				await updateMenuDialog(menuMessage(problem, title));
 				return;
 			}
 			if (action.action_id === "menu_item") {

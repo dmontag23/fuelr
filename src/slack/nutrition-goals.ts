@@ -211,7 +211,7 @@ export function goalEditorView(
 		blocks.push({
 			type: "section",
 			text: plainText(
-				"If two lunches fit your first goal equally well, fuelr uses your next goal to choose between them.",
+				"Put your most important goal first. If several lunches meet that goal about equally well, fuelr uses your next goal to narrow the lunch choice. If several lunches still qualify after all your goals have been applied, fuelr picks the best match for your first goal.",
 			),
 		});
 	for (const [index, goal] of goals.entries())

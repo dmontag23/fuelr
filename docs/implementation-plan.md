@@ -19,7 +19,7 @@ Start with the [Slack app setup](../README.md#slack-app-setup). Use fictional ac
 
 ## Why this order?
 
-- **[Order lunch](user-stories.md#story-1) by F5.** A user can open Friday’s private message, review Monday’s £15 bowl against a 50 g goal, and confirm it. The buttons use the same review as Home. Neither typing a reply nor building a custom lunch is required.
+- **[Order lunch](user-stories.md#story-1) by F5.** A user can open Friday’s private message, review Monday’s £18 salad lunch against a 50 g goal, and confirm it. The buttons use the same review as Home. Neither typing a reply nor building a custom lunch is required.
 - **[Change Tuesday’s lunch](user-stories.md#story-2) by H4.** First let the user select exact portions in Home. Then make adding just the £2 Peas work on a placed order. A typed request can use those same decisions. Replacing an item comes later because it can also require a cancellation.
 - **[Save preferences](user-stories.md#story-3) by K2.** Apply food rules to both drafts and proposed changes. Feedr restrictions already protect every lunch from C4. Saving a change to those restrictions through fuelr needs its own confirmation and recovery across all dates.
 
@@ -148,9 +148,9 @@ Show **Nutrition for this lunch** and the same figures in **Full menu**. Track w
 
 ### E2 · Choose the best whole lunch for a list of goals
 
-Compare whole lunches across vendors, including required options, extras, and any mix of distinct sides and drinks. Honour exact choices. Compare goals in priority order, aiming for a target, maximising, or minimising each figure. Apply the [tie rules](application-logic.md#saved-rules). Test the planner with known, missing, and estimated figures before connecting the settings screen.
+Compare whole lunches across vendors, including required options, extras, and any mix of distinct sides and drinks. Honour exact choices. Compare goals in priority order, aiming for a target, maximising, or minimising each figure. Use the [same selection rule](application-logic.md#which-lunch-wins) across vendors. Test the planner with known, missing, and estimated figures before connecting the settings screen.
 
-- With the example estimates, a 50 g protein goal picks the £15 bowl. At £13 credit, get salad and Peas. With £18 restored, a 45 g goal picks the £14 wrap and a 500 kcal goal picks the £11 salad. [12](user-stories.md#case-12) · [13](user-stories.md#case-13) · [16](user-stories.md#case-16) · [21](user-stories.md#case-21) · [53](user-stories.md#case-53)
+- With published figures, a 50 g protein goal picks the £18 salad lunch at 49 g. At £13 credit, get salad and Peas. With £18 restored, a 45 g goal picks the £14 wrap and a 500 kcal goal picks the £11 salad. [12](user-stories.md#case-12) · [13](user-stories.md#case-13) · [16](user-stories.md#case-16) · [21](user-stories.md#case-21) · [53](user-stories.md#case-53)
 
 ### E3 · Set default nutrition goals and change them for individual dates
 
@@ -174,11 +174,11 @@ List any cases the live menus couldn’t exercise and the automated checks cover
 
 ### E4 · Fill gaps with labelled estimates
 
-Introduce the optional language service for missing figures. Mark estimates and totals that use them. Explain data use in **Privacy** and keep saved restrictions out of requests.
+Fill missing nutrition with an optional model. Mark estimates and totals that use them. Explain data use in **Privacy** and keep saved restrictions out of requests. See the [pilot](evaluations/nutrition-pilot.md) and [expanded comparison of 16 models](evaluations/nutrition-estimates.md).
 
-On unfamiliar menus, test whether the model can distinguish condiments from sides when the vendor’s wording is unclear. Compare the lunches with and without the model’s help. Check how often it rules out genuine sides and what it costs in time and money.
-
-- With the example estimates, the bowl with Rice and Extra chicken has about 686 kcal and 50 g of protein. Disable estimates. The vendor’s figures stay available. Missing figures say **Unavailable**. [06](user-stories.md#case-06) · [19](user-stories.md#case-19) · [21](user-stories.md#case-21)
+- **Check what counts.** With the example estimates, the bowl with Rice and Extra chicken has about 686 kcal and 50 g of protein. Disable estimates. Published values, including zero, stay available. Missing figures say **Unavailable**. Check that a large calorie discrepancy triggers a warning and keeps the listed values. [06](user-stories.md#case-06) · [19](user-stories.md#case-19) · [21](user-stories.md#case-21)
+- **Compare lunches.** With a 50 g protein target, the published 49 g salad lunch beats the estimated 50 g bowl. Check the [10% limits](evaluations/goal-priorities.md#how-the-shortlist-works) for each type of goal. Maximise protein, then minimise carbs. Greens replaces Rice at £18. Minimise carbs, aim for 50 g of protein, then add a 26 g fat target. Cheese takes the bowl from £15 to £16. Check that a fourth goal can change the result without relaxing the earlier limits. [12](user-stories.md#case-12) · [53](user-stories.md#case-53) · [54](user-stories.md#case-54)
+- **Check the menu.** Leave standalone garnishes and sauces out of automatic picks. Keep them in the menu and allow sides served with sauce. Compare the [model and menu rules](evaluations/nutrition-estimates.md#should-a-model-identify-condiments) on unfamiliar menus.
 
 <a id="morning"></a>
 
@@ -213,7 +213,7 @@ For an account with updates enabled, group changes from a scheduled check. Inclu
 
 Enable **Private lunch updates** and the [read-only Messages tab](https://docs.slack.dev/reference/app-manifest/). Use `chat:write` to post one summary with Home’s review buttons. Add `im:history` for [checking the app’s DM](https://docs.slack.dev/reference/methods/conversations.history/) after a lost reply. Save the message reference with the included dates. Retire obsolete buttons and filter again before [retrying delivery](data-model.md#updates). If Slack’s reply is lost, check for the original message before resending. Switching off updates or disconnecting discards pending deliveries.
 
-- Follow [the first journey](user-stories.md#story-1) from Friday’s message to Monday’s confirmed £15 bowl. Interrupt delivery after Slack accepts a two-date summary. Find the original, open both lunches from it, and confirm in the simulator. Test a refusal, a failed lookup, and turning updates off. Quiet hours never trigger another send. [05](user-stories.md#case-05) · [09](user-stories.md#case-09) · [35](user-stories.md#case-35)
+- Follow [the first journey](user-stories.md#story-1) from Friday’s message to Monday’s confirmed £18 salad lunch. Interrupt delivery after Slack accepts a two-date summary. Find the original, open both lunches from it, and confirm in the simulator. Test a refusal, a failed lookup, and turning updates off. Quiet hours never trigger another send. [05](user-stories.md#case-05) · [09](user-stories.md#case-09) · [35](user-stories.md#case-35)
 
 <a id="edit"></a>
 
@@ -235,7 +235,7 @@ Allow any mix from one vendor and delivery, including no main. Let the user choo
 
 Preview a main or vendor change, including lost items. Respect a fixed vendor. **Pick again** keeps it. **Any vendor** reopens the choice. On refresh, replace fuelr’s picks if they become unavailable or another lunch better fits the goals. Explain replacements together.
 
-- Preview the loss of Peas on switching to Park Deli. With **Any vendor**, bring back the bowl. Keep the user’s Water and replace only a salad fuelr picked. Sell out Rice and explain the switch to Greens and slaw. A tie keeps the draft. [22](user-stories.md#case-22) · [28](user-stories.md#case-28) · [29](user-stories.md#case-29) · [30](user-stories.md#case-30)
+- Preview the loss of Peas on switching to Park Deli. With **Any vendor**, bring back the bowl and then publish its missing protein figures. Keep the user’s Water and replace only a salad fuelr picked. Sell out Rice and explain the switch to Greens and slaw. A tie keeps the draft. [22](user-stories.md#case-22) · [28](user-stories.md#case-28) · [29](user-stories.md#case-29) · [30](user-stories.md#case-30)
 
 ### G4 · Ask before changing another item
 

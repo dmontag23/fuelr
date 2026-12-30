@@ -686,3 +686,53 @@ test("Full menu and the bowl’s options follow the user’s goal order and show
 	);
 	assert.doesNotMatch(sides, /Carbs unavailable|Protein unavailable/);
 });
+
+test("Full menu flags conflicting calories on a dish and an option only when their nutrition is visible", async (context) => {
+	const { kitchen } = kitchenMenu();
+	const { result } = loadMenu(
+		context,
+		feedrMenuResponse({ ...menuDelivery, vendorMenus: [kitchen] }),
+	);
+	const menu = await result;
+	assert(menu !== "session-expired");
+	const bowl = menu.vendors[0]?.items.main[0];
+	const rice = bowl?.options?.[0]?.choices[0];
+	assert(bowl && rice);
+	bowl.nutritionPerServing = {
+		calories: { amount: 338 },
+		protein: { amount: 20 },
+		carbs: { amount: 500 },
+		fat: { amount: 10 },
+	};
+	rice.nutritionPerServing = {
+		calories: { amount: 200 },
+		protein: { amount: 4 },
+		carbs: { amount: 80 },
+		fat: { amount: 0 },
+	};
+	const selection = {
+		vendorIndex: 0,
+		category: "main",
+		page: 0,
+		itemIndex: 0,
+	} as const;
+	const warning = /Feedr’s calories don’t match/g;
+	assert.doesNotMatch(JSON.stringify(fullMenuView(menu).blocks), warning);
+	assert.doesNotMatch(
+		JSON.stringify(menuItemView(menu, selection).blocks),
+		warning,
+	);
+	const withGoals = { ...menu, goalNutrients: ["carbs"] as const };
+	assert.match(
+		menuDishLabels(fullMenuView(withGoals))[0] ?? "",
+		/500 g carbs.*⚠️/s,
+	);
+	const details = JSON.stringify(
+		menuItemView(menu, { ...selection, showNutrition: true }).blocks,
+	);
+	assert.match(
+		details,
+		/338 kcal.*500 g carbs.*⚠️.*Rice.*200 kcal.*80 g carbs.*⚠️/,
+	);
+	assert.equal(details.match(warning)?.length, 2);
+});

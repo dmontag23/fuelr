@@ -52,24 +52,44 @@ export interface LunchMenu {
 
 const condimentGroupName = /\b(?:sauces?|dips?|dressings?|condiments?)\b/i;
 
-export function findCondimentItemIds(
+// A pot of grated cheese isn't a side to add just to reach a target.
+// Match the whole name so dishes like coriander rice and onion rings stay eligible.
+function isLooseTopping(side: MenuItem) {
+	const name = side.name
+		.toLowerCase()
+		.replace(/^(?:large |small )?pot of /, "")
+		.trim();
+	return (
+		/^(?:fresh )?(?:coriander|parsley|cilantro|basil|mint|chives)$/.test(
+			name,
+		) ||
+		/^(?:crispy|red|spring|chopped) onions?$/.test(name) ||
+		/^(?:(?:fresh|green|red|pickled) )?(?:chilli(?:es)?|jalape[nñ]os?)$/.test(
+			name,
+		) ||
+		/^grated (?:[\w ]+ )?cheese$/.test(name)
+	);
+}
+
+export function findRequestOnlySideIds(
 	mains: readonly MenuItem[],
 	sides: readonly MenuItem[],
 ) {
 	// A vendor can sell a sauce on its own and offer it with wings. Feedr
 	// gives both the same item ID, even when the name is just a flavour.
-	const condimentItemIds = new Set<string>();
+	const requestOnlySideIds = new Set<string>();
 	for (const dish of [...mains, ...sides]) {
 		for (const group of dish.options ?? []) {
 			if (!condimentGroupName.test(group.name)) continue;
 			for (const choice of group.choices)
-				condimentItemIds.add(choice.feedrItemId);
+				requestOnlySideIds.add(choice.feedrItemId);
 		}
 	}
 	for (const side of sides) {
-		if (isCondiment(side, { mains })) condimentItemIds.add(side.feedrItemId);
+		if (isCondiment(side, { mains }) || isLooseTopping(side))
+			requestOnlySideIds.add(side.feedrItemId);
 	}
-	return condimentItemIds;
+	return requestOnlySideIds;
 }
 
 export function isCondiment(

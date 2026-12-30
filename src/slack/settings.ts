@@ -11,6 +11,40 @@ import { editGoalsAction, editGoalsLabel } from "./nutrition-goals.ts";
 export const switchFeedrAccountAction = "switch_account";
 export const disconnectFeedrAction = "disconnect_feedr";
 export const feedrProfileAction = "feedr_profile";
+export const privacyAction = "privacy";
+
+export function privacyView(estimatesEnabled: boolean): ModalView {
+	return {
+		type: "modal",
+		title: { type: "plain_text", text: "Privacy" },
+		close: { type: "plain_text", text: "Close" },
+		blocks: [
+			richTextBlock([
+				boldText("Your account"),
+				{
+					type: "text",
+					text: "\nfuelr links your Slack and Feedr accounts and saves an encrypted Feedr session. It never saves your password. Disconnecting removes the session.",
+				},
+			]),
+			richTextBlock([
+				boldText("Your lunch plan"),
+				{
+					type: "text",
+					text: "\nfuelr saves your nutrition goals, draft orders, and order details. It reads your allergies and dietary preferences from Feedr.",
+				},
+			]),
+			richTextBlock([
+				boldText("Nutrition estimates"),
+				{
+					type: "text",
+					text: estimatesEnabled
+						? "\nTo estimate missing figures, fuelr sends OpenAI menu item names, categories, descriptions, and published nutrition figures. It never sends OpenAI your account details, goals, saved allergies, or dietary preferences.\n\nNumbers that start with ~, like ~450 kcal, are estimates."
+						: "\nEstimates are off. fuelr uses only the nutrition figures supplied by Feedr.",
+				},
+			]),
+		],
+	};
+}
 
 export function feedrProfileView(profile: FeedrProfile | string): ModalView {
 	const view: ModalView = {
@@ -101,6 +135,11 @@ export const settingsView = {
 					type: "button",
 					action_id: refreshPlanAction,
 					text: { type: "plain_text", text: "Back to lunch plan" },
+				},
+				{
+					type: "button",
+					action_id: privacyAction,
+					text: { type: "plain_text", text: "Privacy" },
 				},
 			],
 		},

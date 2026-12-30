@@ -217,7 +217,16 @@ export function simulateFeedrApiResponses(
 	testContext: TestContext,
 	...responses: (Response | Promise<Response>)[]
 ) {
-	const requests: Request[] = [];
+	return simulateApiResponses(testContext, responses).feedrRequests;
+}
+
+export function simulateApiResponses(
+	testContext: TestContext,
+	feedrResponses: (Response | Promise<Response>)[],
+	openAIResponses: (Response | Promise<Response>)[] = [],
+) {
+	const feedrRequests: Request[] = [];
+	const openAIRequests: Request[] = [];
 	const localFetch = globalThis.fetch;
 	testContext.mock.method(
 		globalThis,
@@ -227,11 +236,12 @@ export function simulateFeedrApiResponses(
 			if (new URL(request.url).hostname === "127.0.0.1")
 				return localFetch(request);
 			// Never send a test password or a test session to the real service.
-			requests.push(request);
-			const response = responses.shift();
+			const isOpenAI = new URL(request.url).hostname === "api.openai.com";
+			(isOpenAI ? openAIRequests : feedrRequests).push(request);
+			const response = (isOpenAI ? openAIResponses : feedrResponses).shift();
 			assert(response, "Unexpected external request");
 			return response;
 		},
 	);
-	return requests;
+	return { feedrRequests, openAIRequests };
 }

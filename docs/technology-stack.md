@@ -22,7 +22,7 @@ Hosting everyone together saves one deployment. It also makes one operator respo
 
 **Before inviting users**, confirm that the company uses Feedr, approves the handling of Feedr sessions, and has named an operator. Give at least two continuing maintainers access. Slack may [uninstall an app when the installer leaves][Slack lifecycle]. Check the team can deploy, rotate secrets, and restore a backup independently.
 
-Keep the service portable. Each team chooses its host, secret manager, and optional language provider. An approved operator can promote the tested image unchanged, supplying the target installation’s configuration.
+Keep the service portable. Each team chooses its host, secret manager, and whether to enable OpenAI nutrition estimates. An approved operator can promote the tested image unchanged, supplying the target installation’s configuration.
 
 <a id="choices"></a>
 

@@ -2,6 +2,7 @@ import type { LunchAvailability, LunchDelivery } from "./availability.ts";
 import {
 	lunchNutrition,
 	type NutritionFigures,
+	nutrients,
 	type OptionContribution,
 } from "./nutrition.ts";
 import {
@@ -145,11 +146,30 @@ function orderedDeliveryStatus(
 	return delivery?.status ?? "unknown";
 }
 
-// Feedr can remove a dish from its menu while the order is still valid.
+// A vendor may remove a dish after checkout. A new estimate must never
+// replace a figure Feedr published for the same order.
+function orderNutrition(
+	current: NutritionFigures | undefined,
+	previous: NutritionFigures | undefined,
+	keepEstimates: boolean,
+) {
+	if (!previous) return current;
+	const figures: NutritionFigures = {};
+	for (const nutrient of nutrients) {
+		const latest = current?.[nutrient];
+		const saved = previous[nutrient];
+		const figure = latest && !latest.estimated ? latest : (saved ?? latest);
+		if (figure && (keepEstimates || !figure.estimated))
+			figures[nutrient] = figure;
+	}
+	return Object.keys(figures).length ? figures : undefined;
+}
+
 // Keep only the missing figures for the same order line, never its old food labels.
 function keepKnownNutrition(
 	item: OrderedItem,
-	previousItems?: readonly OrderedItem[],
+	previousItems: readonly OrderedItem[] | undefined,
+	keepEstimates: boolean,
 ): OrderedItem {
 	const previous = previousItems?.find(
 		(candidate) =>
@@ -162,9 +182,11 @@ function keepKnownNutrition(
 	if (!previous) return item;
 	return {
 		...item,
-		nutritionPerServing: previous.nutritionPerServing
-			? { ...previous.nutritionPerServing, ...item.nutritionPerServing }
-			: item.nutritionPerServing,
+		nutritionPerServing: orderNutrition(
+			item.nutritionPerServing,
+			previous.nutritionPerServing,
+			keepEstimates,
+		),
 		options: item.options.map((option) => {
 			const oldChoice = previous.options.find(
 				({ id, name }) => id === option.id && name === option.name,
@@ -172,9 +194,11 @@ function keepKnownNutrition(
 			if (!oldChoice) return option;
 			return {
 				...option,
-				nutritionPerServing: oldChoice.nutritionPerServing
-					? { ...oldChoice.nutritionPerServing, ...option.nutritionPerServing }
-					: option.nutritionPerServing,
+				nutritionPerServing: orderNutrition(
+					option.nutritionPerServing,
+					oldChoice.nutritionPerServing,
+					keepEstimates,
+				),
 				nutritionContribution:
 					option.nutritionContribution ?? oldChoice.nutritionContribution,
 			};
@@ -189,6 +213,7 @@ export function reconcileLunchOrders(
 	today: string,
 	profile: FeedrProfile,
 	receiptItemsByDate?: ReadonlyMap<string, readonly OrderedItem[]>,
+	keepEstimates = true,
 ) {
 	// An order placed on the website can be missing from the calendar.
 	const availabilityByDate = new Map(
@@ -239,6 +264,7 @@ export function reconcileLunchOrders(
 					keepKnownNutrition(
 						item,
 						previousItems ?? receiptItemsByDate?.get(date),
+						keepEstimates,
 					),
 				),
 			};

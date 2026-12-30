@@ -6,6 +6,7 @@ import type {
 	SectionBlock,
 } from "@slack/types";
 import {
+	hasInconsistentCalories,
 	lunchNutrition,
 	type NutritionFigures,
 	sameNutritionAmount,
@@ -25,7 +26,11 @@ import {
 	planContext,
 } from "./format.ts";
 import { fullMenuButton } from "./lunch-menu.ts";
-import { formatNutritionFigure, missingGoalExplanation } from "./nutrition.ts";
+import {
+	estimateLegend,
+	formatNutritionFigure,
+	missingGoalExplanation,
+} from "./nutrition.ts";
 
 // Slack stacks these columns on phones. Keep each pair together in one frame.
 function reviewRow(
@@ -64,6 +69,10 @@ function nutritionSummary(
 			}
 			if (sameNutritionAmount(total.amount, target))
 				return `*${heading}*\n🎯 On target`;
+			const difference = Math.abs(total.amount - target);
+			const tolerance = target * 0.1;
+			if (difference < tolerance || sameNutritionAmount(difference, tolerance))
+				return `*${heading}*\n🎯 On target (${target} ${unit})`;
 			const comparison = total.amount > target ? "↑ Above" : "↓ Below";
 			return `*${heading}*\n${comparison} your ${target} ${unit} goal`;
 		})
@@ -138,10 +147,16 @@ function reviewItem({ quantity, name, costPence, options }: PricedLunchItem) {
 
 function reviewBlocks(draft: DraftLunch, office: string): KnownBlock[] {
 	const { lines, totalPence } = priceLunch(draft.items);
-	const totals = draft.nutritionGoals.length
-		? lunchNutrition(lines).totals
-		: {};
+	const { totals, portions } = draft.nutritionGoals.length
+		? lunchNutrition(lines)
+		: { totals: {}, portions: [] };
+	const suspectLabels = portions
+		.filter((portion) => hasInconsistentCalories(portion.nutritionPerServing))
+		.map((portion) => portion.name);
 	const explanation = missingGoalExplanation(draft.nutritionGoals, totals);
+	const showsEstimate = draft.nutritionGoals.some(
+		({ nutrient }) => totals[nutrient]?.estimated,
+	);
 	const date = `${formatDeliveryDate(draft.date)} ${draft.date.year}`;
 	const delivery = formatDeliveryWindow(draft.deliveryStart, draft.deliveryEnd);
 	return [
@@ -152,6 +167,14 @@ function reviewBlocks(draft: DraftLunch, office: string): KnownBlock[] {
 		planContext(`${draft.vendor} → ${office}`),
 		...lines.map(reviewItem),
 		reviewSummary(draft, totalPence, totals),
+		...(suspectLabels.length
+			? [
+					planContext(
+						`⚠️ Feedr’s calories don’t match the listed protein, carbs, and fat for ${optionList.format(suspectLabels)}.`,
+					),
+				]
+			: []),
+		...(showsEstimate ? [planContext(estimateLegend)] : []),
 		...(explanation ? [planContext(explanation)] : []),
 	];
 }
