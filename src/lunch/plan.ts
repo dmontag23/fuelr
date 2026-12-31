@@ -5,6 +5,7 @@ import {
 	nutritionFigures,
 	optionContribution,
 } from "./nutrition.ts";
+import type { LunchSchedule } from "./office-days.ts";
 import type { LunchOrderDay, OrderedFoodWarning } from "./orders.ts";
 import type { CheckoutProblem, ReviewedLunch } from "./reviewed-lunch.ts";
 import type {
@@ -135,6 +136,8 @@ export type LunchDay = (
 	| LunchAvailability
 	| PurchaseDay
 ) & {
+	// Only dates that can still be planned or skipped have a schedule here.
+	schedule?: LunchSchedule;
 	nutritionGoals?: readonly NutritionGoal[];
 	hasOwnGoals?: boolean;
 	previousAttempt?: "not-sent" | "refused";

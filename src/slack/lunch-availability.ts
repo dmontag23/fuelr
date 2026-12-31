@@ -1,8 +1,14 @@
-import type { ModalView, RichTextText, SectionBlock } from "@slack/types";
+import type {
+	Button,
+	ModalView,
+	RichTextText,
+	SectionBlock,
+} from "@slack/types";
 import type {
 	LunchAvailability,
 	LunchDelivery,
 } from "#src/lunch/availability.ts";
+import { isPausedDay, isPlannedDay } from "#src/lunch/office-days.ts";
 import type { LunchDay, LunchPlan } from "#src/lunch/plan.ts";
 import {
 	boldText,
@@ -21,6 +27,7 @@ import {
 	noLunchPlannedLabel,
 	partialMenuNotice,
 } from "./missing-draft.ts";
+import { dayPlanButton } from "./office-days.ts";
 import { orderReviewView } from "./order-review.ts";
 import {
 	checkoutUnavailable,
@@ -140,10 +147,28 @@ export function lunchDetailsView(
 	day: LunchDay | undefined,
 ): ModalView {
 	const view = lunchDialog(account, day);
-	if (day?.previousAttempt)
+	if (!day) return view;
+	if (day.previousAttempt)
 		view.blocks.unshift(planContext(unsentOrderMessage(day.previousAttempt)));
-	const notice = day && partialMenuNotice(day);
+	const notice = partialMenuNotice(day);
 	if (notice) view.blocks.unshift(planContext(notice));
+
+	const buttons: Button[] = [];
+	const planButton =
+		!isPlannedDay(day.schedule) && dayPlanButton(account.officeId, day);
+	if (planButton) buttons.push({ ...planButton, style: "primary" });
+	if (
+		"feedrMenuDate" in day &&
+		day.feedrMenuDate &&
+		(day.status !== "scheduled" ||
+			day.deliveries.some((delivery) => delivery.status !== "empty-menu"))
+	)
+		buttons.push(
+			fullMenuButton(account.officeId, day.feedrMenuDate, day.nutritionGoals),
+		);
+	if (buttons.length) view.blocks.push({ type: "actions", elements: buttons });
+	if (day.status === "draft" && day.checkoutProblem)
+		view.blocks.push(checkoutUnavailable(day.checkoutProblem));
 	return view;
 }
 
@@ -151,28 +176,9 @@ function lunchDialog(
 	account: LunchPlan["account"],
 	day: LunchDay | undefined,
 ): ModalView {
-	if (day?.status === "draft") {
-		const view = orderReviewView(day, account);
-		if (day.checkoutProblem)
-			view.blocks.push(checkoutUnavailable(day.checkoutProblem));
-		return view;
-	}
-	if (day?.status === "purchase") {
-		const view = purchaseView(day);
-		if (day.feedrMenuDate)
-			view.blocks.push(
-				fullMenuButton(account.officeId, day.feedrMenuDate, day.nutritionGoals),
-			);
-		return view;
-	}
-	if (day && showsOrderStatus(day)) {
-		const view = lunchOrderView(day, account.office);
-		if (day.feedrMenuDate)
-			view.blocks.push(
-				fullMenuButton(account.officeId, day.feedrMenuDate, day.nutritionGoals),
-			);
-		return view;
-	}
+	if (day?.status === "draft") return orderReviewView(day, account.office);
+	if (day?.status === "purchase") return purchaseView(day);
+	if (day && showsOrderStatus(day)) return lunchOrderView(day, account.office);
 	const view: ModalView = {
 		type: "modal",
 		title: { type: "plain_text", text: "Lunch details" },
@@ -190,6 +196,13 @@ function lunchDialog(
 	const lunchContext = [formatDeliveryDate(day.date), account.office];
 	if (day.status !== "no-service") lunchContext.push(creditSummary(day));
 	view.blocks.push(planContext(lunchContext.join(" · ")));
+	if (isPausedDay(day.schedule)) {
+		const reason =
+			day.schedule === "skipped"
+				? "You skipped lunch for this date."
+				: `${day.date.toLocaleString("en-GB", { weekday: "long" })}s aren’t on your office schedule.`;
+		view.blocks.push(richTextBlock([boldText(reason)]));
+	}
 	if (day.status !== "scheduled") {
 		view.blocks.push({
 			type: "section",
@@ -229,9 +242,5 @@ function lunchDialog(
 	}
 	if (day.deliveries.every((delivery) => delivery.status === "ended"))
 		view.blocks.push(planContext("You have no order on Feedr."));
-	if (day.deliveries.some((delivery) => delivery.status !== "empty-menu"))
-		view.blocks.push(
-			fullMenuButton(account.officeId, day.feedrMenuDate, day.nutritionGoals),
-		);
 	return view;
 }

@@ -28,6 +28,7 @@ export interface Database {
 		slack_linked_at: Date | null;
 		encrypted_feedr_session: Buffer | null;
 		feedr_profile_fingerprint: Buffer | null;
+		office_days: Generated<readonly number[]>;
 		plan_revision: Generated<number>;
 		nutrition_goals: JSONColumnType<
 			readonly NutritionGoal[],
@@ -39,6 +40,7 @@ export interface Database {
 		account_id: string;
 		feedr_office_id: string;
 		delivery_date: ColumnType<Date, string, string>;
+		plan_lunch_on_date: boolean | null;
 		nutrition_goals_override: JSONColumnType<
 			readonly NutritionGoal[] | null,
 			string | null,

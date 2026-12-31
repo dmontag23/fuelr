@@ -154,7 +154,7 @@ Compare whole lunches across vendors, including required options, extras, and an
 
 ### E3 · Set default nutrition goals and change them for individual dates
 
-Choose **Edit nutrition goals** in Settings to set the defaults or on a lunch card to change one day. Let the user set, rank, or remove goals for calories, protein, carbs, and fat. Save edits to several dates together. Show the saved targets first, then the draft orders that changed. For lunches with goals, load sides and drinks alongside mains. Show active goals in priority order and explain when figures are missing. Recheck every item and option at checkout.
+Set default goals in **Settings → Nutrition goals**. Choose **Edit nutrition goals** on a lunch card to change one day. Let the user set, rank, or remove goals for calories, protein, carbs, and fat. Save edits to several dates together. Show the saved targets first, then the draft orders that changed. For lunches with goals, load sides and drinks alongside mains. Show active goals in priority order and explain when figures are missing. Recheck every item and option at checkout.
 
 - Set a 45 g protein target for all lunches and 40 g for Monday. Monday gets the salad. Tuesday gets the wrap. Clear Monday’s override and check that both days get the wrap. Reverse two priorities. Remove all goals and check that nutrition stays hidden until requested. [53](user-stories.md#case-53) · [54](user-stories.md#case-54) · [55](user-stories.md#case-55)
 
@@ -186,9 +186,10 @@ Fill missing nutrition with an optional model. Mark estimates and totals that us
 
 ### F1 · Plan only the requested office days
 
-Set regular days, add a one-off date, skip a lunch, or restore it with **Plan this day**. Preserve feasible choices. Removing an office day leaves existing orders visible.
+Start with Monday to Friday selected. Allow any combination of office days, including weekends. Skip a lunch on Home. Use **Plan this day** on Home or in **View details** to add one date, restore a skipped lunch, or request a new draft after cancelling an order. Removing an office day leaves existing orders visible.
 
-- Remove Tuesdays, skip one Monday, and add one Thursday. Check that Tuesday’s draft disappears and an ordered Tuesday stays visible. [07](user-stories.md#case-07) · [33](user-stories.md#case-33)
+- Check the default week, add Saturday, and remove Tuesday. Tuesday’s draft disappears. An ordered Tuesday stays visible. [07](user-stories.md#case-07)
+- Restore a skipped Monday. After cancelling a lunch on Feedr, request a new draft from the cancellation dialog. Check that neither action places an order. [33](user-stories.md#case-33) · [44](user-stories.md#case-44)
 
 ### F2 · Prepare lunches on office time
 
@@ -233,9 +234,10 @@ Allow any mix from one vendor and delivery, including no main. Let the user choo
 
 ### G3 · Keep the user’s picks when the menu changes
 
-Preview a main or vendor change, including lost items. Respect a fixed vendor. **Pick again** keeps it. **Any vendor** reopens the choice. On refresh, replace fuelr’s picks if they become unavailable or another lunch better fits the goals. Explain replacements together.
+Preview a main or vendor change, including lost items. Respect a fixed vendor. **Pick again** keeps it. **Any vendor** reopens the choice. On refresh, replace fuelr’s picks if they become unavailable or another lunch better fits the goals. Explain replacements together. When the user restores a skipped lunch, explain why any item they chose had to change.
 
 - Preview the loss of Peas on switching to Park Deli. With **Any vendor**, bring back the bowl and then publish its missing protein figures. Keep the user’s Water and replace only a salad fuelr picked. Sell out Rice and explain the switch to Greens and slaw. A tie keeps the draft. [22](user-stories.md#case-22) · [28](user-stories.md#case-28) · [29](user-stories.md#case-29) · [30](user-stories.md#case-30)
+- Skip Monday, change the menu, and restore Monday. If fuelr picked the bowl, show only the new draft. If the user picked the bowl and it sold out, explain the replacement. [33](user-stories.md#case-33)
 
 ### G4 · Ask before changing another item
 
@@ -268,7 +270,7 @@ Allow replies in Messages. Subscribe to [private messages and shared mentions](t
 
 ### H4 · Apply a clear request once
 
-Save a clear draft request and its Slack event reference together. Reuse the editor’s checks and Undo. For a placed order, show the proposed change for confirmation. **Type a change** affects only the editor preview. Use buttons for **Save goals** and **Review order**.
+Save a clear draft request and its Slack event reference together. Reuse the editor’s checks and Undo. For a placed order, show the proposed change for confirmation. **Type a change** affects only the editor preview. Use **Save** to confirm nutrition goals and **Review order** to check the lunch.
 
 - Clarify “Add orange” before editing. Replay “Add Water” after a restart. Only one Water appears. Correct Monday to Tuesday, then undo Monday’s edit. “Order it” offers a review for Tuesday. “Yes” orders nothing. [02](user-stories.md#case-02) · [03](user-stories.md#case-03) · [32](user-stories.md#case-32) · [34](user-stories.md#case-34) · [38](user-stories.md#case-38) · [53](user-stories.md#case-53)
 - Follow [the second journey](user-stories.md#story-2). “Add Peas on Tuesday” opens a £2 addition to the ordered salad. Only **Add Peas for £2** can send it. Repeat H1’s Water comparison from Messages. [40](user-stories.md#case-40)
@@ -305,7 +307,7 @@ The [third journey](user-stories.md#story-3) separates preferences saved in fuel
 
 ### J1 · Give a food rule the right scope
 
-Apply an exclusion to an item, ingredient, or category. A lasting preference needs **Save in fuelr**. Reconsider affected drafts and proposed changes. Leave out food whose ingredients cannot be checked against an exclusion. A date exception can override a taste. Feedr restrictions still apply. **Pick again** keeps date rules. **Reset Monday** clears all of Monday’s choices and exceptions.
+Apply an exclusion to an item, ingredient, or category. Choose **Save** to keep a preference for future lunches. Reconsider affected drafts and proposed changes. Leave out food whose ingredients cannot be checked against an exclusion. A date exception can override a taste. Feedr restrictions still apply. **Pick again** keeps date rules. **Reset Monday** clears all of Monday’s choices and exceptions.
 
 - Avoid Orange juice as a drink, then as an ingredient. Only the latter excludes slaw. Decline a lasting rule and keep the one-day edit. A strict exclusion survives a sell-out. [06](user-stories.md#case-06) · [27](user-stories.md#case-27) · [32](user-stories.md#case-32) · [50](user-stories.md#case-50) · [51](user-stories.md#case-51) · [52](user-stories.md#case-52)
 

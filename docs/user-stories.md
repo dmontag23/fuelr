@@ -38,7 +38,7 @@ If I choose **Add Peas for £2**, fuelr orders only the Peas. If I close the rev
 
 ### 3. Tell fuelr what to remember
 
-I say “I don’t drink orange juice” and choose **Save in fuelr**. Future draft orders can include slaw made with orange juice but won’t include Orange juice as a drink.
+I say “I don’t drink orange juice” and choose **Save**. Future draft orders can include slaw made with orange juice but won’t include Orange juice as a drink.
 
 I can [allow repeat portions](#repeat-portions) of mains, sides, or drinks for all lunches or for Monday alone. I still review the exact quantities before ordering.
 
@@ -151,7 +151,7 @@ While Example Kitchen is taking orders for Tuesday’s delivery, **Home** shows 
 
 Suppose you keep just the salad. Choose **Refresh plan** after ordering closes and the card shows **£11 total**. **View order** now highlights **£11 total**, with £7 unused credit underneath. Both screens also highlight the total if fuelr can’t confirm the balance or whether the vendor is still taking orders for that delivery.
 
-In **Home → Settings**, change office days, goals, and [private lunch updates](#case-09).
+In **Home → Settings**, change office days, nutrition goals, and [private lunch updates](#case-09).
 
 <a id="case-02"></a>
 
@@ -276,7 +276,9 @@ For nutrition estimates, fuelr sends only the food’s name, category, descripti
 
 ### 07 · Take Tuesdays off your office schedule
 
-Initially, fuelr prepares draft orders for every day Feedr offers lunch. In **Office days**, select Monday, Tuesday, and Wednesday. For an extra day in the office, select Thursday and choose **Plan this day**.
+Open **Home → Settings → Office days**. Monday to Friday are selected by default. If Feedr delivers lunch to your office at weekends, you can also select Saturday, Sunday, or both.
+
+Select only Monday, Tuesday, and Wednesday, and choose **Save**. Coming in on Thursday 24 December as well? Choose **Plan this day** on Thursday’s card or in **View details**. Other Thursdays stay off the schedule. If your office days vary every week, clear all the checkboxes and use **Plan this day** for each date you want lunch.
 
 Remove Tuesday from **Office days**. fuelr removes Tuesday’s draft orders from **Review all new orders** and stops preparing new ones for Tuesdays. For any Tuesday lunches already ordered, fuelr asks about each affected date.
 
@@ -669,9 +671,11 @@ After **Reset Monday**, fuelr shows “Monday reset” and the new draft order. 
 
 ### 33 · Skip one Monday without changing your usual office days
 
-Say “No lunch on Monday 21 December.” If you haven’t ordered, fuelr marks 21 December **Skipped**, removes the draft order from **Review all new orders**, and stops draft order notifications for that date. Future Mondays stay on your office schedule.
+On **Home**, choose **Skip this day** on Monday’s card, or say “No lunch on Monday 21 December.” If you haven’t ordered, fuelr marks 21 December **Skipped**, removes the draft order from **Review all new orders**, and stops draft order notifications for that date. Future Mondays stay on your office schedule.
 
-If you change your mind, choose **Plan this day**. fuelr restores your choices where available and explains any replacements.
+Changing your weekly schedule keeps the dates you added and leaves skipped dates off the plan. To bring Monday back, choose **Plan this day** on the card or in **View details**. The dialog opens the new draft for review if one is ready. Even if the food is identical, you need a new review to order it.
+
+If fuelr picked the original lunch, the card shows just the current suggestion. If you chose the Chicken bowl yourself, fuelr keeps it when possible. If the bowl sold out, fuelr [explains what changed and why](#case-30).
 
 If you’ve ordered, fuelr lists the food and cost. Choose **Keep order** or **Confirm cancellation**. Monday stays **Ordered on Feedr** until Feedr confirms the cancellation.
 
@@ -831,7 +835,7 @@ Feedr shows a Lentil salad and Water ordered for Monday, £12 in total. You’ve
 
 Go back to the £14 review in Slack and press **Add Peas for £2**. fuelr shows the salad still ordered for £11 and asks “Add Peas for £2? New total £13.” Only agreeing to the £13 total orders Peas. Water stays off the order.
 
-Cancel the whole order on the website and fuelr shows **Cancelled on Feedr**. Earlier reviews can’t restore that order. Choose **Plan this day** if you want a fresh draft order. Any later website order appears in **Lunch plan**, even if you previously skipped Monday.
+Cancel the whole order on the website and fuelr shows **Cancelled on Feedr**. Earlier reviews can’t restore that order. While ordering is open, choose **Plan this day** on the card or in **View details** to request a new draft. The dialog shows the draft for review. Only **Place order** sends it to Feedr. If you’ve already placed a new order on the website, fuelr shows that order instead, even if you previously skipped Monday.
 
 <a id="case-45"></a>
 
@@ -905,7 +909,7 @@ If the connection failed before fuelr sent Tuesday’s request, the user sees **
 
 ### 50 · Tell fuelr what to avoid in future draft orders
 
-Open **My preferences → All lunches** to change which foods fuelr avoids. Choose **Mon 21 Dec** to see or change just that day’s exceptions. To change a nutrition target, open [**Edit nutrition goals**](#case-53).
+Open **My preferences → All lunches** to change which foods fuelr avoids. Choose **Mon 21 Dec** to see or change just that day’s exceptions. To change a nutrition target, open [**Settings → Nutrition goals**](#case-53).
 
 | What you say                                 | What fuelr excludes                                               |
 | -------------------------------------------- | ----------------------------------------------------------------- |
@@ -913,7 +917,7 @@ Open **My preferences → All lunches** to change which foods fuelr avoids. Choo
 | “Avoid orange juice in all food and drinks.” | Both the drink and the slaw, because the dressing contains juice. |
 | “Never pick drinks.”                         | All drinks, including Water. Orange slaw still counts as a side.  |
 
-Choose **Save in fuelr** to update affected drafts and proposed changes. Your Feedr profile and placed orders stay unchanged. If you exclude drinks, [allowing repeat portions](#repeat-portions) won’t bring them back.
+Choose **Save** to update affected drafts and proposed changes. Your Feedr profile and placed orders stay unchanged. If you exclude drinks, [allowing repeat portions](#repeat-portions) won’t bring them back.
 
 <a id="case-51"></a>
 
@@ -937,7 +941,7 @@ Monday’s draft order includes Water. “No drinks on Monday and stop choosing 
 
 ### 53 · Save a target or a priority for every lunch
 
-In Slack, open **Home → Settings → Edit nutrition goals**. The editor opens on **Default goals**. Choose **Protein**, leave **Aim for** selected, enter **45** grams per lunch, and choose **Save goals**. The user sees **45 g protein** above the draft orders that changed. If fuelr chose Monday’s lunch, the new draft is Park Deli’s £14 Chicken wrap.
+In Slack, open **Home → Settings → Nutrition goals**. The editor opens on **Default goals**. Choose **Protein**, leave **Aim for** selected, enter **45** grams per lunch, and choose **Save**. The user sees **45 g protein** above the draft orders that changed. If fuelr chose Monday’s lunch, the new draft is Park Deli’s £14 Chicken wrap.
 
 Replace that goal with **Calories → Aim for → 500 kcal**. Monday’s draft changes to Example Kitchen’s £11 Lentil salad. The user now sees 500 kcal. After each save, fuelr shows which draft orders changed, or says if they all stayed the same. Placed orders stay as they are.
 
@@ -977,7 +981,7 @@ Add **Aim for 26 g fat** as the third goal. The £16 bowl with Cheese hits the t
 
 ### 55 · Change the target for Monday only
 
-On Monday’s lunch card, choose **Edit nutrition goals**. The editor shows the default of **50 g protein** above an editable 50. Change it to 40 and choose **Save goals**. Only Monday changes. The user sees Monday’s £11 Lentil salad with 40 g of protein. If the user chose the bowl and left the rest to fuelr, the draft keeps the bowl and includes Rice and Peas for ~40 g at £15.
+On Monday’s lunch card, choose **Edit nutrition goals**. The editor shows the default of **50 g protein** above an editable 50. Change it to 40 and choose **Save**. Only Monday changes. The user sees Monday’s £11 Lentil salad with 40 g of protein. If the user chose the bowl and left the rest to fuelr, the draft keeps the bowl and includes Rice and Peas for ~40 g at £15.
 
 **Use default goals** brings back 50 g and links Monday to future changes to the default. If there are no defaults, **Clear custom goals** removes Monday’s targets. The user can choose a new target before saving.
 
@@ -985,7 +989,7 @@ Choose **Ignore goals for this lunch** to leave Monday out of the default goals.
 
 The user can also choose **Ignore goals for this lunch** before setting any defaults. In that case, **Allow default goals** undoes the exception. Monday has no target until the user sets one.
 
-The user can switch between dates and **Default goals** without losing edits. **Save goals** applies the changes together. If a target is missing, fuelr returns to that date and points to the amount to fix. **Cancel** discards all edits since opening the dialog.
+The user can switch between dates and **Default goals** without losing edits. **Save** applies the changes together. If a target is missing, fuelr returns to that date and points to the amount to fix. **Cancel** discards all edits since opening the dialog.
 
 [Scenario index](#review-index) · [Example menu](#review-example) · [User stories](#review-stories)
 
@@ -1005,7 +1009,7 @@ Open **My preferences → All lunches → Repeat portions**. All three settings 
 - [ ] Sides
 - [ ] Drinks
 
-Tick **Sides** or say “I’m happy having multiple portions of the same side.” Choose **Save in fuelr**. Now fuelr can pick more than one portion of Peas if that helps meet your goal. **Mains** and **Drinks** stay off.
+Tick **Sides** or say “I’m happy having multiple portions of the same side.” Choose **Save**. Now fuelr can pick more than one portion of Peas if that helps meet your goal. **Mains** and **Drinks** stay off.
 
 Open **My preferences → Mon 21 Dec → Repeat portions**. Try these changes in order, saving each one.
 

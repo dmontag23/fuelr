@@ -32,6 +32,7 @@ import {
 	cognitoTokenResponse,
 	feedrAccountResponse,
 	feedrCredentials,
+	orderedChickenBowl,
 	orderedWater,
 	simulateFeedrApiResponses,
 	wednesdayOrders,
@@ -1584,6 +1585,276 @@ test("a bowl with Rice and a bowl with Greens share the vendor’s stock and ord
 	);
 });
 
+const defaultOfficeDays = [1, 2, 3, 4, 5];
+
+test("Skipping Monday stops an order still being checked and restoring the same bowl requires a fresh review", async (testContext) => {
+	await using database = await openDatabase(
+		await createTestDatabase(testContext),
+	);
+	const delayedCheck = Promise.withResolvers<Response>();
+	const service = await openMondayReview(
+		testContext,
+		database,
+		delayedCheck.promise,
+		feedrAccountResponse(accountWithLunches),
+		feedrAccountResponse(accountWithLunches),
+		feedrAccountResponse(accountWithLunches),
+		...receiptResponses(),
+	);
+	const { owner, account, reviewId, bowl } = service;
+	const inProgress = service.confirmOrderReview(owner, reviewId);
+	await testContext.waitFor(() => assert.equal(service.requests.length, 1));
+	const phone = await startOrderService(database);
+	const monday = { officeId: account.officeId, date: bowl.date.toString() };
+	const skipped = await phone.accounts.saveLunchSettings(member, owner.linkId, {
+		...monday,
+		previousSchedule: "regular",
+	});
+	assert(skipped.status === "ready");
+	assert.equal(skipped.data.days[0]?.schedule, "skipped");
+	assert.equal(await phone.openOrderReview(owner, account, bowl), undefined);
+	const restored = await phone.accounts.saveLunchSettings(
+		member,
+		owner.linkId,
+		{
+			...monday,
+			previousSchedule: "skipped",
+		},
+	);
+	assert(restored.status === "ready");
+	assert.deepEqual(restored.data.days[0], bowl);
+	delayedCheck.resolve(feedrAccountResponse(accountWithLunches));
+	assert.equal(await inProgress, "closed");
+	assert.equal(await service.confirmOrderReview(owner, reviewId), "closed");
+	assert.equal(service.requests.length, 3);
+	const freshReview = await service.openOrderReview(owner, account, bowl);
+	assert(freshReview);
+	assert.equal(await service.confirmOrderReview(owner, freshReview), "ordered");
+});
+
+test("Removing Monday from office days closes Monday’s review even if the menu disappeared, and leaves Tuesday’s review valid", async (testContext) => {
+	await using database = await openDatabase(
+		await createTestDatabase(testContext),
+	);
+	const service = await openMondayReview(
+		testContext,
+		database,
+		feedrAccountResponse({
+			...accountWithLunches,
+			upcomingCcMenus: [
+				{ date: monday.date, lunch: { menuIsPublished: false } },
+				tuesday,
+			],
+		}),
+		...Array.from({ length: 3 }, () =>
+			feedrAccountResponse(accountWithLunches),
+		),
+		...receiptResponses(tuesdayReceipt),
+	);
+	const { owner, account, reviewId, wrap, accounts } = service;
+	const tuesdayReview = await service.openOrderReview(owner, account, wrap);
+	assert(tuesdayReview);
+	const missingMenu = await accounts.getMemberPlan(member);
+	assert(missingMenu.status === "ready");
+	assert.equal(missingMenu.data.days[0]?.status, "waiting-for-menu");
+	const onlyTuesday = await accounts.saveLunchSettings(member, owner.linkId, {
+		previousOfficeDays: defaultOfficeDays,
+		officeDays: [2],
+	});
+	assert(onlyTuesday.status === "ready");
+	assert.equal(onlyTuesday.data.days[0]?.schedule, "off-schedule");
+	assert.deepEqual(onlyTuesday.data.days[1], wrap);
+	const bothDays = await accounts.saveLunchSettings(member, owner.linkId, {
+		previousOfficeDays: [2],
+		officeDays: [1, 2],
+	});
+	assert(bothDays.status === "ready");
+	assert.deepEqual(bothDays.data.days[0], service.bowl);
+	assert.equal(await service.confirmOrderReview(owner, reviewId), "closed");
+	assert.equal(
+		await service.confirmOrderReview(owner, tuesdayReview),
+		"ordered",
+	);
+});
+
+test("Removing an office day while Feedr processes the purchase keeps the order visible and blocks a second purchase", async (testContext) => {
+	await using database = await openDatabase(
+		await createTestDatabase(testContext),
+	);
+	const delayedPurchase = Promise.withResolvers<Response>();
+	const service = await openMondayReview(
+		testContext,
+		database,
+		feedrAccountResponse(accountWithLunches),
+		delayedPurchase.promise,
+		feedrAccountResponse(accountWithLunches),
+		...receiptResponses().slice(1),
+	);
+	const { owner, reviewId } = service;
+	const confirmation = service.confirmOrderReview(owner, reviewId);
+	await testContext.waitFor(() => assert.equal(service.requests.length, 2));
+	const phone = await startOrderService(database);
+	const updated = await phone.accounts.saveLunchSettings(member, owner.linkId, {
+		previousOfficeDays: defaultOfficeDays,
+		officeDays: [2],
+	});
+	assert(updated.status === "ready");
+	assert.partialDeepStrictEqual(updated.data.days[0], {
+		status: "purchase",
+		purchaseStatus: "pending",
+	});
+	assert.equal(await phone.confirmOrderReview(owner, reviewId), "pending");
+	delayedPurchase.resolve(purchaseStarted());
+	assert.equal(await confirmation, "ordered");
+	assert.equal(service.requests.length, 5);
+});
+
+test("After a website cancellation, Plan this day allows a new purchase but never reopens an old review", async (testContext) => {
+	await using database = await openDatabase(
+		await createTestDatabase(testContext),
+	);
+	const mondayOrder = {
+		...accountWithLunches,
+		ccOrders: {
+			pageInfo: { offset: 0, count: 1, hasMore: false },
+			orders: [
+				{
+					date: monday.date,
+					meal: "lunch",
+					items: [
+						{
+							...orderedChickenBowl,
+							price: 13,
+							options: { items: orderedChickenBowl.options.items.slice(0, 1) },
+							ccSupplierOrder: {
+								arrivalTime: "2026-12-21T12:30:00Z",
+								arrivalTimeEnd: "2026-12-21T13:00:00Z",
+							},
+						},
+					],
+				},
+			],
+		},
+	} satisfies FeedrAccountData;
+	const service = await openMondayReview(
+		testContext,
+		database,
+		feedrAccountResponse(accountWithLunches),
+		...receiptResponses(),
+		feedrAccountResponse(mondayOrder),
+		...Array.from({ length: 5 }, () =>
+			feedrAccountResponse(accountWithLunches),
+		),
+		...receiptResponses({ ...mondayReceipt, reference: "NEW123" }),
+	);
+	const { owner, reviewId, account, accounts, bowl } = service;
+	const olderReview = await service.openOrderReview(owner, account, bowl);
+	assert(olderReview);
+	assert.equal(await service.confirmOrderReview(owner, reviewId), "ordered");
+	const ordered = await accounts.getMemberPlan(member);
+	assert(
+		ordered.status === "ready" && ordered.data.days[0]?.status === "ordered",
+	);
+	const cancelled = await accounts.getMemberPlan(member);
+	assert(
+		cancelled.status === "ready" &&
+			cancelled.data.days[0]?.status === "cancelled",
+	);
+	for (const [previousOfficeDays, officeDays] of [
+		[defaultOfficeDays, [2]],
+		[[2], defaultOfficeDays],
+	] as const) {
+		const saved = await accounts.saveLunchSettings(member, owner.linkId, {
+			previousOfficeDays,
+			officeDays,
+		});
+		assert(
+			saved.status === "ready" && saved.data.days[0]?.status === "cancelled",
+		);
+	}
+	const replacement = await accounts.saveLunchSettings(member, owner.linkId, {
+		officeId: account.officeId,
+		date: bowl.date.toString(),
+		previousSchedule: "cancelled",
+	});
+	assert(replacement.status === "ready");
+	const [newBowl] = replacement.data.days;
+	assert(newBowl?.status === "draft");
+	assert.equal(await service.confirmOrderReview(owner, olderReview), "closed");
+	const freshReview = await service.openOrderReview(owner, account, newBowl);
+	assert(freshReview);
+	assert.equal(await service.confirmOrderReview(owner, freshReview), "ordered");
+});
+
+test("Saving office days preserves individual skips, extra lunches, and the nutrition goal for a skipped date", async (testContext) => {
+	await using database = await openDatabase(
+		await createTestDatabase(testContext),
+	);
+	const { kitchen, deli } = menusWithNutrition();
+	const calendar = {
+		...alexFeedrUser,
+		upcomingCcMenus: [
+			lunchOnDate("2026-12-21", kitchen, deli),
+			lunchOnDate("2026-12-22", kitchen, deli),
+			lunchOnDate("2026-12-28", kitchen, deli),
+		],
+	} satisfies FeedrAccountData;
+	const { accounts, owner, account } = await openMondayReview(
+		testContext,
+		database,
+		...Array.from({ length: 6 }, () => feedrAccountResponse(calendar)),
+	);
+	const officeId = account.officeId;
+	const date = "2026-12-21";
+	const goal = await accounts.saveLunchSettings(member, owner.linkId, {
+		officeId,
+		previousDefaults: [],
+		byDate: new Map([
+			[
+				date,
+				{ previousGoals: null, goals: [{ nutrient: "protein", target: 40 }] },
+			],
+		]),
+	});
+	assert(goal.status === "ready");
+	const salad = goal.data.days[0];
+	assert(salad?.status === "draft" && salad.items[0]?.name === "Lentil salad");
+	const skip = await accounts.saveLunchSettings(member, owner.linkId, {
+		officeId,
+		date,
+		previousSchedule: "regular",
+	});
+	assert(skip.status === "ready");
+	assert.equal(skip.data.days[0]?.schedule, "skipped");
+	assert.equal(skip.data.days[2]?.status, "draft");
+	await accounts.saveLunchSettings(member, owner.linkId, {
+		previousOfficeDays: defaultOfficeDays,
+		officeDays: [1],
+	});
+	const extra = await accounts.saveLunchSettings(member, owner.linkId, {
+		officeId,
+		date: "2026-12-22",
+		previousSchedule: "off-schedule",
+	});
+	assert(extra.status === "ready" && extra.data.days[1]?.status === "draft");
+	const withWednesday = await accounts.saveLunchSettings(member, owner.linkId, {
+		previousOfficeDays: [1],
+		officeDays: [1, 3],
+	});
+	assert(withWednesday.status === "ready");
+	assert.deepEqual(
+		withWednesday.data.days.map((day) => day.schedule),
+		["skipped", "extra", "regular"],
+	);
+	const restored = await accounts.saveLunchSettings(member, owner.linkId, {
+		officeId,
+		date,
+		previousSchedule: "skipped",
+	});
+	assert(restored.status === "ready");
+	assert.deepEqual(restored.data.days[0], salad);
+});
+
 test("saving, overriding, and clearing protein goals replans only lunches that follow those goals, even after a restart", async (testContext) => {
 	await using database = await openDatabase(
 		await createTestDatabase(testContext),
@@ -1626,7 +1897,7 @@ test("saving, overriding, and clearing protein goals replans only lunches that f
 		expectedMains: string[],
 	) {
 		const { accounts } = await startOrderService(database);
-		const result = await accounts.saveNutritionGoals(
+		const result = await accounts.saveLunchSettings(
 			member,
 			owner.linkId,
 			change,
@@ -1697,14 +1968,14 @@ test("if the iPhone changes Monday’s lunch, the Mac cannot overwrite the new g
 		...Array.from({ length: 4 }, () => feedrAccountResponse(mondayMenu)),
 	);
 	const { accounts, owner, reviewId } = service;
-	const phone = await accounts.saveNutritionGoals(member, owner.linkId, {
+	const phone = await accounts.saveLunchSettings(member, owner.linkId, {
 		officeId: alexFeedrUser.accountLocation.id,
 		previousDefaults: [],
 		byDate: new Map(),
 		defaults: [{ nutrient: "protein", target: 49 }],
 	});
 	assert.equal(phone.status, "ready");
-	const mac = await accounts.saveNutritionGoals(member, owner.linkId, {
+	const mac = await accounts.saveLunchSettings(member, owner.linkId, {
 		officeId: alexFeedrUser.accountLocation.id,
 		previousDefaults: [],
 		byDate: new Map(),
@@ -1782,7 +2053,7 @@ async function reviewSaladWithSidesAndDrink(
 		...responses,
 	);
 	const { accounts, owner } = service;
-	const plan = await accounts.saveNutritionGoals(member, owner.linkId, {
+	const plan = await accounts.saveLunchSettings(member, owner.linkId, {
 		officeId: alexFeedrUser.accountLocation.id,
 		previousDefaults: [],
 		byDate: new Map(),
@@ -1964,7 +2235,7 @@ test("A goal saved before Monday’s menu appears applies when it opens and leav
 		feedrAccountResponse(beforePublication),
 		feedrAccountResponse(upcoming),
 	);
-	const saved = await accounts.saveNutritionGoals(member, owner.linkId, {
+	const saved = await accounts.saveLunchSettings(member, owner.linkId, {
 		officeId: upcoming.accountLocation.id,
 		previousDefaults: [],
 		byDate: new Map([
@@ -2012,11 +2283,7 @@ test("When Feedr is unavailable, fuelr leaves the previous goals and draft in pl
 		byDate: new Map(),
 		defaults: [{ nutrient: "protein", target: 45 }],
 	} satisfies NutritionGoalChanges;
-	const failed = await accounts.saveNutritionGoals(
-		member,
-		owner.linkId,
-		change,
-	);
+	const failed = await accounts.saveLunchSettings(member, owner.linkId, change);
 	assert.equal(failed.status, "unavailable");
 	const unchanged = await accounts.getMemberPlan(member);
 	assert.equal(unchanged.status, "ready");
@@ -2024,7 +2291,7 @@ test("When Feedr is unavailable, fuelr leaves the previous goals and draft in pl
 	const [bowl] = unchanged.data.days;
 	assert(bowl?.status === "draft");
 	assert.equal(bowl.items[0]?.name, "Chicken bowl");
-	const retry = await accounts.saveNutritionGoals(member, owner.linkId, change);
+	const retry = await accounts.saveLunchSettings(member, owner.linkId, change);
 	assert.equal(retry.status, "ready");
 	assert.deepEqual(retry.data.defaultNutritionGoals, change.defaults);
 	const [wrap] = retry.data.days;
@@ -2051,7 +2318,7 @@ test("if Monday’s menu is missing when the user removes the last goal, the nex
 	const proteinTarget = [
 		{ nutrient: "protein", target: 45 },
 	] satisfies NutritionGoal[];
-	const withGoals = await accounts.saveNutritionGoals(member, owner.linkId, {
+	const withGoals = await accounts.saveLunchSettings(member, owner.linkId, {
 		officeId: alexFeedrUser.accountLocation.id,
 		previousDefaults: [],
 		byDate: new Map(),
@@ -2061,7 +2328,7 @@ test("if Monday’s menu is missing when the user removes the last goal, the nex
 	const [wrap] = withGoals.data.days;
 	assert(wrap?.status === "draft");
 	assert.equal(wrap.items[0]?.name, "Chicken wrap");
-	const cleared = await accounts.saveNutritionGoals(member, owner.linkId, {
+	const cleared = await accounts.saveLunchSettings(member, owner.linkId, {
 		officeId: alexFeedrUser.accountLocation.id,
 		previousDefaults: proteinTarget,
 		byDate: new Map(),
@@ -2103,12 +2370,12 @@ test("If the iPhone saves Tuesday’s goals first, the Mac cannot save any part 
 		{ nutrient: "protein", target: 40 },
 	] satisfies NutritionGoal[];
 	const initialGoals = { officeId: account.officeId, previousDefaults: [] };
-	const phone = await accounts.saveNutritionGoals(member, owner.linkId, {
+	const phone = await accounts.saveLunchSettings(member, owner.linkId, {
 		...initialGoals,
 		byDate: new Map([[tuesday, { previousGoals: null, goals: target45 }]]),
 	});
 	assert.equal(phone.status, "ready");
-	const mac = await accounts.saveNutritionGoals(member, owner.linkId, {
+	const mac = await accounts.saveLunchSettings(member, owner.linkId, {
 		...initialGoals,
 		defaults: target45,
 		byDate: new Map([
@@ -2126,7 +2393,7 @@ test("If the iPhone saves Tuesday’s goals first, the Mac cannot save any part 
 	);
 
 	// Tuesday’s change on the phone doesn’t conflict with a separate edit to Monday.
-	const mondayOnly = await accounts.saveNutritionGoals(member, owner.linkId, {
+	const mondayOnly = await accounts.saveLunchSettings(member, owner.linkId, {
 		...initialGoals,
 		byDate: new Map([[monday, { previousGoals: null, goals: target40 }]]),
 	});
@@ -2137,7 +2404,7 @@ test("If the iPhone saves Tuesday’s goals first, the Mac cannot save any part 
 		[target40, target45],
 	);
 
-	const useDefaults = await accounts.saveNutritionGoals(member, owner.linkId, {
+	const useDefaults = await accounts.saveLunchSettings(member, owner.linkId, {
 		...initialGoals,
 		defaults: target45,
 		byDate: new Map([
@@ -2179,12 +2446,12 @@ test("Restoring Monday’s defaults requires the user to see a new protein targe
 		{ nutrient: "protein", target: 45 },
 	] satisfies NutritionGoal[];
 	const original = { officeId: account.officeId, previousDefaults: [] };
-	const mondayOnly = await accounts.saveNutritionGoals(member, owner.linkId, {
+	const mondayOnly = await accounts.saveLunchSettings(member, owner.linkId, {
 		...original,
 		byDate: new Map([[monday, { previousGoals: null, goals: target40 }]]),
 	});
 	assert.equal(mondayOnly.status, "ready");
-	const changedDefaults = await accounts.saveNutritionGoals(
+	const changedDefaults = await accounts.saveLunchSettings(
 		member,
 		owner.linkId,
 		{
@@ -2196,14 +2463,10 @@ test("Restoring Monday’s defaults requires the user to see a new protein targe
 	assert.equal(changedDefaults.status, "ready");
 	assert.deepEqual(changedDefaults.data.changedDraftDates, new Set());
 
-	const restoreMonday = await accounts.saveNutritionGoals(
-		member,
-		owner.linkId,
-		{
-			...original,
-			byDate: new Map([[monday, { previousGoals: target40, goals: null }]]),
-		},
-	);
+	const restoreMonday = await accounts.saveLunchSettings(member, owner.linkId, {
+		...original,
+		byDate: new Map([[monday, { previousGoals: target40, goals: null }]]),
+	});
 	assert.equal(restoreMonday.status, "stale");
 	const current = await accounts.getMemberPlan(member);
 	assert.equal(current.status, "ready");

@@ -14,6 +14,10 @@ export async function up(database: Kysely<unknown>) {
 		.addColumn("slack_linked_at", "timestamptz")
 		.addColumn("encrypted_feedr_session", "bytea")
 		.addColumn("feedr_profile_fingerprint", "bytea")
+		// ISO weekdays run from Monday (1) to Sunday (7).
+		.addColumn("office_days", sql`smallint[]`, (column) =>
+			column.notNull().defaultTo(sql`'{1,2,3,4,5}'::smallint[]`),
+		)
 		.addColumn("nutrition_goals", "jsonb", (column) =>
 			column.notNull().defaultTo(sql`'[]'::jsonb`),
 		)

@@ -6,7 +6,8 @@ import {
 import { foodLabelName, profileSettingNames } from "./food-labels.ts";
 import { boldText, optionList, planContext, richTextBlock } from "./format.ts";
 import { refreshPlanAction } from "./home.ts";
-import { editGoalsAction, editGoalsLabel } from "./nutrition-goals.ts";
+import { editGoalsAction, nutritionGoalsLabel } from "./nutrition-goals.ts";
+import { officeDaysAction, officeDaysLabel } from "./office-days.ts";
 
 export const switchFeedrAccountAction = "switch_account";
 export const disconnectFeedrAction = "disconnect_feedr";
@@ -30,7 +31,7 @@ export function privacyView(estimatesEnabled: boolean): ModalView {
 				boldText("Your lunch plan"),
 				{
 					type: "text",
-					text: "\nfuelr saves your nutrition goals, draft orders, and order details. It reads your allergies and dietary preferences from Feedr.",
+					text: "\nfuelr saves your office days, nutrition goals, draft orders, and order details. It reads your allergies and dietary preferences from Feedr.",
 				},
 			]),
 			richTextBlock([
@@ -103,9 +104,14 @@ export const settingsView = {
 			elements: [
 				{
 					type: "button",
+					action_id: officeDaysAction,
+					text: { type: "plain_text", text: officeDaysLabel },
+				},
+				{
+					type: "button",
 					action_id: editGoalsAction,
 					value: "all",
-					text: { type: "plain_text", text: editGoalsLabel },
+					text: { type: "plain_text", text: nutritionGoalsLabel },
 				},
 			],
 		},

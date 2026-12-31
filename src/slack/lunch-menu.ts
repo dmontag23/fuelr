@@ -1,5 +1,4 @@
 import type {
-	ActionsBlock,
 	AlertBlock,
 	Button,
 	HeaderBlock,
@@ -106,19 +105,14 @@ export function fullMenuButton(
 	officeId: string,
 	feedrMenuDate: Temporal.Instant,
 	goals?: readonly NutritionGoal[],
-): ActionsBlock {
-	return {
-		type: "actions",
-		elements: [
-			menuButton(fullMenuAction, "Full menu", {
-				officeId,
-				feedrMenuDate: feedrMenuDate.toString({ fractionalSecondDigits: 3 }),
-				goalNutrients: goals?.length
-					? goals.map(({ nutrient }) => nutrient)
-					: undefined,
-			}),
-		],
-	};
+): Button {
+	return menuButton(fullMenuAction, "Full menu", {
+		officeId,
+		feedrMenuDate: feedrMenuDate.toString({ fractionalSecondDigits: 3 }),
+		goalNutrients: goals?.length
+			? goals.map(({ nutrient }) => nutrient)
+			: undefined,
+	});
 }
 
 export function menuMessage(

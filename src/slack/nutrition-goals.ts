@@ -27,7 +27,7 @@ import {
 import { draftGoalSummary } from "./nutrition.ts";
 
 export const editGoalsAction = "edit_goals";
-export const editGoalsLabel = "Edit nutrition goals";
+export const nutritionGoalsLabel = "Nutrition goals";
 export const goalEditorId = "nutrition_goals";
 const nutrientNames = {
 	calories: "Calories",
@@ -268,8 +268,8 @@ export function goalEditorView(
 		type: "modal",
 		callback_id: goalEditorId,
 		private_metadata: encodeGoalEditor(editor),
-		title: plainText("Nutrition goals"),
-		submit: plainText("Save goals"),
+		title: plainText(nutritionGoalsLabel),
+		submit: plainText("Save"),
 		close: plainText("Cancel"),
 		blocks,
 	};
@@ -296,7 +296,7 @@ export function updateGoalsView(
 
 export function goalMessage(
 	text: string,
-	title = "Nutrition goals",
+	title = nutritionGoalsLabel,
 ): ModalView {
 	return {
 		type: "modal",

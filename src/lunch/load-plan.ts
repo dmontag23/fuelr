@@ -11,6 +11,7 @@ import {
 	selectedServings,
 	vendorServings,
 } from "./nutrition-estimates.ts";
+import { isPausedDay, isPlannedDay, planOfficeDays } from "./office-days.ts";
 import {
 	type LunchOrder,
 	type OrderedItem,
@@ -81,7 +82,10 @@ export function createLunchPlanLoader(
 	profileCheckKey: ArrayBuffer,
 	estimateNutrition?: EstimateNutrition,
 ): LoadLunchPlan {
-	return async (account, saveFeedrSession, verifiedUser, goalChanges) => {
+	return async (account, saveFeedrSession, verifiedUser, changes) => {
+		const goalChanges = changes && "byDate" in changes ? changes : undefined;
+		const officeDaysChange =
+			changes && !("byDate" in changes) ? changes : undefined;
 		// A second server can start a refresh while Feedr is responding.
 		// Check the revision before saving so a late reply can’t replace the newer plan.
 		const planCheck = await database
@@ -94,6 +98,7 @@ export function createLunchPlanLoader(
 			.where("encrypted_feedr_session", "is not", null)
 			.returning([
 				"plan_revision",
+				"office_days",
 				"nutrition_goals",
 				"feedr_profile_fingerprint",
 			])
@@ -136,6 +141,8 @@ export function createLunchPlanLoader(
 			account_id: account.accountId,
 			feedr_office_id: officeId,
 		};
+		if (changes && "officeId" in changes && changes.officeId !== officeId)
+			return "stale";
 
 		const savedLunches = await database
 			.selectFrom("lunch")
@@ -143,6 +150,7 @@ export function createLunchPlanLoader(
 				sql<string>`to_char(delivery_date, 'YYYY-MM-DD')`.as("date"),
 				"draft_order",
 				"last_verified_feedr_order",
+				"plan_lunch_on_date",
 				"nutrition_goals_override",
 			])
 			.where((where) => where.and(officeKey))
@@ -167,6 +175,27 @@ export function createLunchPlanLoader(
 				if (draft.success) savedDrafts.set(lunch.date, draft.data);
 			}
 		}
+		const schedule = planOfficeDays(
+			planCheck.office_days,
+			savedLunches,
+			lunchCalendar ?? [],
+			lunchOrders,
+			previousOrders,
+			officeDaysChange,
+		);
+		if (schedule === "stale") return "stale";
+		const {
+			officeDays,
+			exceptions,
+			schedules,
+			weeklyChange,
+			oneDay,
+			shouldCloseReview,
+		} = schedule;
+		const resumeCancelledDate =
+			oneDay?.previousSchedule === "cancelled" ? oneDay.date : undefined;
+		if (resumeCancelledDate) previousOrders.delete(resumeCancelledDate);
+
 		const goalsByDate = new Map(previousGoalsByDate);
 		const defaultNutritionGoals = goalChanges?.defaults
 			? nutritionGoalsSchema.parse(goalChanges.defaults)
@@ -174,7 +203,6 @@ export function createLunchPlanLoader(
 		if (goalChanges) {
 			// A phone can save new goals while the editor is open on a Mac.
 			// Check every edited date before writing any part of the change.
-			if (goalChanges.officeId !== officeId) return "stale";
 			let usesDefaults = !!goalChanges.defaults;
 			for (const [date, { previousGoals, goals }] of goalChanges.byDate) {
 				if (
@@ -231,12 +259,7 @@ export function createLunchPlanLoader(
 			const servings: MenuServing[] = [];
 			for (const day of lunchCalendar ?? []) {
 				const date = day.date.toString();
-				if (
-					day.status !== "scheduled" ||
-					lunchOrders.itemsByDate.has(date) ||
-					previousOrders.has(date) ||
-					date > lunchOrders.throughDate.toString()
-				)
+				if (day.status !== "scheduled" || !isPlannedDay(schedules.get(date)))
 					continue;
 				if ((goalsByDate.get(date) ?? defaultNutritionGoals).length) {
 					for (const delivery of day.deliveries) {
@@ -288,6 +311,7 @@ export function createLunchPlanLoader(
 			for (const date of [
 				...savedDrafts.keys(),
 				...previousGoalsByDate.keys(),
+				...exceptions.keys(),
 			]) {
 				if (!calendar.has(date))
 					calendar.set(date, {
@@ -295,21 +319,45 @@ export function createLunchPlanLoader(
 						status: "unknown",
 					});
 			}
-			const confirmations = await transaction
+			// A review can still be open after Feedr withdraws the menu and
+			// fuelr removes the draft. Check those reviews on schedule changes too.
+			const reviews = await transaction
 				.selectFrom("review_part")
 				.select([
+					"review_id",
 					sql<string>`to_char(delivery_date, 'YYYY-MM-DD')`.as("date"),
 					"review_snapshot",
 					"feedr_purchase_status",
 					"feedr_purchase_evidence",
 				])
 				.where((where) => where.and(officeKey))
-				.where("confirmed_at", "is not", null)
+				.$if(!officeDaysChange, (query) =>
+					query.where("confirmed_at", "is not", null),
+				)
 				.orderBy("confirmed_at")
 				.execute();
-			const latestPurchases = new Map(
-				confirmations.map((review) => [review.date, review]),
-			);
+			const reviewIdsToClose: string[] = [];
+			const latestPurchases = new Map<string, (typeof reviews)[number]>();
+			for (const review of reviews) {
+				const status = review.feedr_purchase_status;
+				if (shouldCloseReview(review.date)) {
+					// Never discard a purchase that may have reached Feedr. An
+					// accepted order can be retired only after a verified cancellation
+					// and an explicit request to plan this date again.
+					if (
+						!status ||
+						status === "checking" ||
+						status === "not-sent" ||
+						status === "refused" ||
+						(status === "ordered" && review.date === resumeCancelledDate)
+					) {
+						reviewIdsToClose.push(review.review_id);
+						continue;
+					}
+					if (oneDay) return "stale";
+				}
+				if (status) latestPurchases.set(review.date, review);
+			}
 			const receiptItemsByDate = new Map<string, OrderedItem[]>();
 			for (const [date, purchase] of latestPurchases) {
 				const receipt = purchase.feedr_purchase_evidence?.receipt;
@@ -341,15 +389,30 @@ export function createLunchPlanLoader(
 						.where("id", "=", account.accountId)
 						.execute();
 			}
+			if (weeklyChange)
+				await transaction
+					.updateTable("account")
+					.set({ office_days: officeDays })
+					.where("id", "=", account.accountId)
+					.execute();
+
+			// Restoring the same food must not reactivate a review on another device.
+			if (reviewIdsToClose.length)
+				await transaction
+					.deleteFrom("review_part")
+					.where("review_id", "in", reviewIdsToClose)
+					.execute();
 			const days = checkedDays.map((day): LunchDay => {
 				const date = day.date.toString();
+				const daySchedule = schedules.get(date);
 				const nutritionGoals = goalsByDate.get(date) ?? defaultNutritionGoals;
 				const lunch =
-					day.status === "scheduled"
+					day.status === "scheduled" && isPlannedDay(daySchedule)
 						? (draftsWithoutGoals.get(date) ?? planLunch(day))
 						: day;
 				return {
 					...lunch,
+					schedule: daySchedule,
 					...(day.status === "scheduled" &&
 						lunch.status === "draft" && {
 							checkoutProblem: checkoutProblem(user, day, lunch.items),
@@ -378,10 +441,12 @@ export function createLunchPlanLoader(
 				const checked = lunchOrders && !draftCheckIncomplete(day);
 				// A failed refresh keeps the saved food. Removing the last goal
 				// retires that automatic pick even if the menu is missing today.
-				const keepDraft = !checked && !clearedLastGoal(date);
+				const paused = isPausedDay(day.schedule);
+				const keepDraft = (paused || !checked) && !clearedLastGoal(date);
 				const editedGoals = goalChanges?.byDate.has(date);
-				if (keepDraft && !editedGoals) continue;
-				if (!keepDraft) draftsToRecheck.delete(date);
+				const editedDate = oneDay?.date === date;
+				if (paused || !keepDraft) draftsToRecheck.delete(date);
+				if (keepDraft && !editedGoals && !editedDate) continue;
 				const verifiedOrder = checked
 					? verifiedOrders.get(date)
 					: previousOrders.get(date);
@@ -393,15 +458,23 @@ export function createLunchPlanLoader(
 						: undefined;
 				if (
 					goalChanges &&
+					!paused &&
 					checked &&
 					!isDeepStrictEqual(draftContents(previousDraft), draftContents(draft))
 				)
 					changedDraftDates.add(date);
 				const override = goalsByDate.get(date);
-				if (verifiedOrder || draft || override) {
+				const planLunchOnDate = exceptions.get(date);
+				if (
+					verifiedOrder ||
+					draft ||
+					override ||
+					planLunchOnDate !== undefined
+				) {
 					updatedLunches.push({
 						...officeKey,
 						delivery_date: date,
+						plan_lunch_on_date: planLunchOnDate ?? null,
 						draft_order: draft ? JSON.stringify(draft) : null,
 						last_verified_feedr_order: verifiedOrder
 							? JSON.stringify(verifiedOrder)
@@ -410,7 +483,7 @@ export function createLunchPlanLoader(
 							? JSON.stringify(override)
 							: null,
 					});
-				} else if (savedDrafts.has(date) || editedGoals) {
+				} else if (savedDrafts.has(date) || editedGoals || editedDate) {
 					obsoleteDraftDates.push(date);
 				}
 			}
@@ -446,6 +519,7 @@ export function createLunchPlanLoader(
 						conflict
 							.columns(["account_id", "feedr_office_id", "delivery_date"])
 							.doUpdateSet(({ ref }) => ({
+								plan_lunch_on_date: ref("excluded.plan_lunch_on_date"),
 								draft_order: ref("excluded.draft_order"),
 								nutrition_goals_override: ref(
 									"excluded.nutrition_goals_override",
@@ -465,7 +539,12 @@ export function createLunchPlanLoader(
 				const status = purchase.feedr_purchase_status;
 				if (!status) continue;
 				if (status === "refused" || status === "not-sent") {
-					if (day && day.status !== "ordered" && day.status !== "cancelled")
+					if (
+						day &&
+						day.status !== "ordered" &&
+						day.status !== "cancelled" &&
+						!isPausedDay(day.schedule)
+					)
 						day.previousAttempt = status;
 					continue;
 				}

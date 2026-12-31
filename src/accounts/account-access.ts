@@ -22,6 +22,7 @@ import { readConnectedMenu } from "#src/feedr/lunch-menu.ts";
 import { readConnectedProfile } from "#src/feedr/profile.ts";
 import type { LunchAvailability } from "#src/lunch/availability.ts";
 import type { MenuRequest } from "#src/lunch/menu.ts";
+import type { OfficeDaysChange } from "#src/lunch/office-days.ts";
 import type { LunchOrderHistory } from "#src/lunch/orders.ts";
 import type { LunchPlan, NutritionGoalChanges } from "#src/lunch/plan.ts";
 import type { FeedrProfile } from "#src/lunch/restrictions.ts";
@@ -72,7 +73,7 @@ export type LoadLunchPlan = (
 	account: ConnectedAccount,
 	saveFeedrSession: (session: string) => Promise<void>,
 	verifiedUser?: VerifiedFeedrUser,
-	goalChanges?: NutritionGoalChanges,
+	changes?: NutritionGoalChanges | OfficeDaysChange,
 ) => Promise<LunchPlan | "session-expired" | "stale" | undefined>;
 export type SignInResult =
 	"connected" | "already-linked" | "different-account" | "superseded";
@@ -399,14 +400,23 @@ export function createAccountAccess(
 		);
 	}
 
-	function saveNutritionGoals(
+	async function getOfficeDays(member: SlackMember, expectedLinkId: string) {
+		const account = await memberAccount(member)
+			.select("office_days")
+			.where("slack_link_id", "=", expectedLinkId)
+			.where("encrypted_feedr_session", "is not", null)
+			.executeTakeFirst();
+		return account?.office_days;
+	}
+
+	function saveLunchSettings(
 		member: SlackMember,
 		expectedLinkId: string,
-		goalChanges: NutritionGoalChanges,
+		changes: NutritionGoalChanges | OfficeDaysChange,
 	) {
-		// Saving needs its own check. A Home refresh already in progress uses the previous goals.
+		// A Home refresh already in progress uses the previous settings.
 		return readMemberLunchData(member, expectedLinkId, (account, saveSession) =>
-			loadLunchPlan(account, saveSession, undefined, goalChanges),
+			loadLunchPlan(account, saveSession, undefined, changes),
 		);
 	}
 
@@ -472,7 +482,8 @@ export function createAccountAccess(
 		disconnect,
 		currentLink,
 		getMemberPlan,
-		saveNutritionGoals,
+		getOfficeDays,
+		saveLunchSettings,
 		getMemberMenu,
 		getMemberProfile,
 		checkFeedrBeforeOrdering,

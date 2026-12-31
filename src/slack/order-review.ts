@@ -13,7 +13,6 @@ import {
 } from "#src/lunch/nutrition.ts";
 import {
 	type DraftLunch,
-	type LunchPlan,
 	type PricedLunchItem,
 	priceLunch,
 } from "#src/lunch/plan.ts";
@@ -25,7 +24,6 @@ import {
 	optionList,
 	planContext,
 } from "./format.ts";
-import { fullMenuButton } from "./lunch-menu.ts";
 import {
 	estimateLegend,
 	formatNutritionFigure,
@@ -179,21 +177,11 @@ function reviewBlocks(draft: DraftLunch, office: string): KnownBlock[] {
 	];
 }
 
-export function orderReviewView(
-	draft: DraftLunch,
-	account: LunchPlan["account"],
-): ModalView {
+export function orderReviewView(draft: DraftLunch, office: string): ModalView {
 	return {
 		type: "modal",
 		title: { type: "plain_text", text: "Review order" },
 		close: { type: "plain_text", text: "Close" },
-		blocks: [
-			...reviewBlocks(draft, account.office),
-			fullMenuButton(
-				account.officeId,
-				draft.feedrMenuDate,
-				draft.nutritionGoals,
-			),
-		],
+		blocks: reviewBlocks(draft, office),
 	};
 }

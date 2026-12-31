@@ -34,7 +34,7 @@ For every step, compare the full change with the relevant user stories. Give the
 
 Use the normal Slack and Feedr flows. The maintainer can test on a Mac and iPhone, place real orders using employer credit, and cancel them afterwards. Do not add test-only code, temporary scripts, or purchase blockers for live checks.
 
-For each check, give the starting conditions, exact actions, expected results, what should stay unchanged, and how to undo temporary changes. Use current dates, dishes, and prices when available. Say what to verify in Slack and on Feedr for each affected date. Distinguish what passed live, what remains for the maintainer to try, and what was only simulated. For anything a live check cannot prove, explain why, what evidence covers it, and any remaining gap.
+For each check, give the starting conditions, exact actions, expected results, what should stay unchanged, and how to undo temporary changes. Put every check beside the action that makes it possible, before asking the maintainer to move on or change the setup. Use current dates, dishes, and prices when available. Say what to verify in Slack and on Feedr for each affected date. Distinguish what passed live, what remains for the maintainer to try, and what was only simulated. For anything a live check cannot prove, explain why, what evidence covers it, and any remaining gap.
 
 Use the Oxford comma in replies, documentation, and other user-facing text.
 

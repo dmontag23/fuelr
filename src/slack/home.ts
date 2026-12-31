@@ -8,7 +8,13 @@ import type {
 	ModalView,
 	SectionBlock,
 } from "@slack/types";
-import { type LunchDay, type LunchPlan, priceLunch } from "#src/lunch/plan.ts";
+import { isPausedDay } from "#src/lunch/office-days.ts";
+import {
+	type LunchDay,
+	type LunchItem,
+	type LunchPlan,
+	priceLunch,
+} from "#src/lunch/plan.ts";
 import {
 	formatDeliveryDate,
 	formatItemDescription,
@@ -28,7 +34,13 @@ import {
 	partialMenuNotice,
 } from "./missing-draft.ts";
 import { draftGoalSummary, estimatesUnavailableMessage } from "./nutrition.ts";
-import { editGoalsAction, editGoalsLabel } from "./nutrition-goals.ts";
+import { editGoalsAction, nutritionGoalsLabel } from "./nutrition-goals.ts";
+import {
+	dayPlanButton,
+	officeDaysLabel,
+	offScheduleLabel,
+	skippedLabel,
+} from "./office-days.ts";
 import {
 	purchaseSummary,
 	unsentOrderMessage,
@@ -39,6 +51,7 @@ export const homeHelpAction = "home_help";
 export const refreshPlanAction = "refresh_plan";
 export const lunchDetailsAction = "lunch_details";
 export const settingsAction = "settings";
+const editGoalsLabel = "Edit nutrition goals";
 
 const settingsButton = {
 	type: "button",
@@ -46,29 +59,33 @@ const settingsButton = {
 	text: { type: "plain_text", text: "Settings" },
 } satisfies Button;
 
-export const planUnavailableView = {
-	type: "home",
-	blocks: [
-		{
-			type: "section",
-			text: {
-				type: "plain_text",
-				text: "Couldn’t load your lunch plan from Feedr. Your account is still connected. Try again in a few minutes.",
-			},
-		},
-		{
-			type: "actions",
-			elements: [
-				{
-					type: "button",
-					action_id: refreshPlanAction,
-					text: { type: "plain_text", text: "Try again" },
+export function planUnavailableView(
+	message = "Couldn’t load your lunch plan from Feedr. Your account is still connected. Try again in a few minutes.",
+) {
+	return {
+		type: "home",
+		blocks: [
+			{
+				type: "section",
+				text: {
+					type: "plain_text",
+					text: message,
 				},
-				settingsButton,
-			],
-		},
-	],
-} satisfies HomeView;
+			},
+			{
+				type: "actions",
+				elements: [
+					{
+						type: "button",
+						action_id: refreshPlanAction,
+						text: { type: "plain_text", text: "Try again" },
+					},
+					settingsButton,
+				],
+			},
+		],
+	} satisfies HomeView;
+}
 
 const statusLabels = {
 	draft: "📝 Draft order",
@@ -95,12 +112,16 @@ export const homeHelp = {
 				type: "mrkdwn",
 				text: [
 					"*Refresh plan* checks Feedr for changes and prepares any new draft orders. It never places an order.",
-					`Set your default goals in *Settings*. To change just one lunch, choose *${editGoalsLabel}* on its card.`,
+					`In *Settings → ${officeDaysLabel}*, choose which days of the week you want lunch at the office.`,
+					"On Home, choose *Plan this day* to request a draft lunch order or *Skip this day* if you don’t need lunch. Your choice applies only to the date on that card.",
+					`Set your default goals in *Settings → ${nutritionGoalsLabel}*. To change them for one lunch, choose *${editGoalsLabel}* on its card.`,
 					`*${statusLabels.draft}*\nfuelr checks your credit, allergies, and dietary preferences before suggesting a main. You haven’t ordered it yet.`,
 					`*${noLunchPlannedLabel}*\nOrdering is open, but fuelr couldn’t suggest a main. Choose View details to see why and browse the menu.`,
 					`*${waitingForFeedr}*\nfuelr is checking your order. Don’t order again. The result will appear on Home.`,
 					`*${statusLabels.ordered}*\nFeedr has confirmed your order for this date.`,
-					`*${statusLabels.cancelled}*\nFeedr no longer lists the order. fuelr won’t prepare a replacement automatically.`,
+					`*${skippedLabel}*\nYou skipped lunch for this date.`,
+					`*${offScheduleLabel}*\nThis day isn’t on your weekly schedule.`,
+					`*${statusLabels.cancelled}*\nFeedr no longer lists the order. Choose Plan this day if you want a new draft order while ordering is open.`,
 					`*${statusLabels["order-unknown"]}*\nChoose Try again to check the order on Feedr.`,
 					`*${statusLabels.open}*\nFeedr is taking orders for this delivery.`,
 					`*${statusLabels.scheduled}*\nChoose View details to check each delivery’s deadline.`,
@@ -137,14 +158,24 @@ function planHeading({ days, hasFailedChecks }: LunchPlan) {
 	return "🍱 Lunch plan";
 }
 
+function describeDraftItem({ name, quantity, options }: LunchItem) {
+	return formatItemDescription(
+		quantity === 1 ? name : `${quantity} × ${name}`,
+		options,
+	);
+}
+
 function lunchSummary(day: LunchDay) {
 	if (day.status === "purchase") return purchaseSummary(day);
 	if (showsOrderStatus(day)) return orderSummary(day);
-	if (day.status !== "draft") return availabilitySummary(day);
-	const items = day.items.map(({ name, quantity, options }) => {
-		const item = quantity === 1 ? name : `${quantity} × ${name}`;
-		return formatItemDescription(item, options);
-	});
+	if (day.status !== "draft") {
+		const summary = availabilitySummary(day);
+		if (day.schedule === "skipped") return { ...summary, status: skippedLabel };
+		if (day.schedule === "off-schedule")
+			return { ...summary, status: offScheduleLabel };
+		return summary;
+	}
+	const items = day.items.map(describeDraftItem);
 	const { totalPence } = priceLunch(day.items);
 	const goals = draftGoalSummary(day);
 	const deadline = formatOrderDeadline(day.date, {
@@ -165,7 +196,7 @@ function lunchSummary(day: LunchDay) {
 	};
 }
 
-function lunchRow(days: readonly LunchDay[]): LayoutBlock {
+function lunchRow(officeId: string, days: readonly LunchDay[]): LayoutBlock {
 	const cards: ContainerBlock[] = [];
 	const fallback: LayoutBlock["fallback"] = [];
 	for (const day of days) {
@@ -207,11 +238,12 @@ function lunchRow(days: readonly LunchDay[]): LayoutBlock {
 		cards.push(card);
 		fallback.push(heading, ...details);
 		if (
-			isDraft ||
-			day.status === "waiting-for-menu" ||
-			day.status === "waiting-for-time" ||
-			(day.status === "scheduled" &&
-				day.deliveries.some((delivery) => delivery.status === "open"))
+			!isPausedDay(day.schedule) &&
+			(isDraft ||
+				day.status === "waiting-for-menu" ||
+				day.status === "waiting-for-time" ||
+				(day.status === "scheduled" &&
+					day.deliveries.some((delivery) => delivery.status === "open")))
 		) {
 			const editGoals: Button = {
 				type: "button",
@@ -227,6 +259,15 @@ function lunchRow(days: readonly LunchDay[]): LayoutBlock {
 				accessory: editGoals,
 			});
 		}
+		const dateButton = dayPlanButton(officeId, day);
+		if (dateButton) {
+			actions.push(dateButton);
+			fallback.push({
+				type: "section",
+				text: { type: "plain_text", text: date },
+				accessory: dateButton,
+			});
+		}
 		card.child_blocks.push({ type: "actions", elements: actions });
 	}
 	return {
@@ -238,7 +279,7 @@ function lunchRow(days: readonly LunchDay[]): LayoutBlock {
 }
 
 export function homeView(plan: LunchPlan, refreshedAt: Date) {
-	if (!plan.days.length && plan.hasFailedChecks) return planUnavailableView;
+	if (!plan.days.length && plan.hasFailedChecks) return planUnavailableView();
 	// TODO: Remove `& { level: 1 }` when @slack/types declares HeaderBlock.level.
 	// https://docs.slack.dev/tools/node-slack-sdk/reference/types/interfaces/HeaderBlock/
 	const heading = {
@@ -263,7 +304,9 @@ export function homeView(plan: LunchPlan, refreshedAt: Date) {
 
 	// Slack fits up to three items per row and stacks them on mobile.
 	for (let index = 0; index < plan.days.length; index += 3) {
-		blocks.push(lunchRow(plan.days.slice(index, index + 3)));
+		blocks.push(
+			lunchRow(plan.account.officeId, plan.days.slice(index, index + 3)),
+		);
 	}
 
 	blocks.push({ type: "divider" });

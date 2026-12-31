@@ -128,7 +128,7 @@ type SlackRequestPayload =
 				Partial<
 					Pick<
 						NonNullable<BlockButtonAction["view"]>,
-						"id" | "previous_view_id" | "callback_id"
+						"id" | "type" | "previous_view_id" | "callback_id"
 					>
 				>;
 	  })
@@ -186,7 +186,10 @@ function homeButtons(view: HomeView) {
 }
 
 function homeButton(view: HomeView, label: string): Button {
-	const button = homeButtons(view).find((button) => button.text.text === label);
+	const button = homeButtons(view).find(
+		(button) =>
+			button.text.text === label || button.accessibility_label === label,
+	);
 	assert(button, `Home needs a ${label} button`);
 	return button;
 }
@@ -236,7 +239,11 @@ function homeButtonClick(
 	);
 	return {
 		...buttonClick(homeButton(view, label), userId, triggerId),
-		view: { private_metadata: view.private_metadata, hash: "original-home" },
+		view: {
+			type: view.type,
+			private_metadata: view.private_metadata,
+			hash: "original-home",
+		},
 	} satisfies SlackRequestPayload;
 }
 
@@ -252,8 +259,10 @@ function dialogButtonClick(view: ModalView, label: string) {
 	return {
 		...buttonClick(button, "U1", "dialog-trigger"),
 		view: {
+			type: view.type,
 			id:
 				view.callback_id === goalEditorId ||
+				label === "Plan this day" ||
 				label === "Full menu" ||
 				label === "Nutrition for this lunch"
 					? "V1"
@@ -291,12 +300,45 @@ function saveGoalsPayload(
 	editor: ModalView,
 	values: ViewSubmitAction["view"]["state"]["values"] = {},
 ) {
-	assert.equal(editor.submit?.text, "Save goals");
+	assert.equal(editor.submit?.text, "Save");
+	return settingsSubmission(editor, values);
+}
+
+function saveOfficeDaysPayload(editor: ModalView, weekdays: string[]) {
+	assert.equal(editor.submit?.text, "Save");
+	const input = editor.blocks[0];
+	assert(
+		input?.type === "input" &&
+			"element" in input &&
+			input.element.type === "checkboxes",
+	);
+	const selected = input.element.options
+		.filter((option) => weekdays.includes(option.text.text))
+		.map(({ text, value }) => {
+			assert(text.type === "plain_text" && value);
+			return { text, value };
+		});
+	assert.equal(selected.length, weekdays.length);
+	assert(input.block_id && input.element.action_id);
+	return settingsSubmission(editor, {
+		[input.block_id]: {
+			[input.element.action_id]: {
+				type: "checkboxes",
+				selected_options: selected,
+			},
+		},
+	});
+}
+
+function settingsSubmission(
+	editor: ModalView,
+	values: ViewSubmitAction["view"]["state"]["values"],
+) {
 	assert(editor.callback_id && editor.private_metadata);
 	return {
 		type: "view_submission",
 		api_app_id: "A1",
-		trigger_id: "save-goals",
+		trigger_id: "save-settings",
 		team: { id: "T1", domain: "test-workspace" },
 		user: { id: "U1", name: "Alex" },
 		view: {
@@ -570,10 +612,20 @@ async function startTestServer(
 	async function openGoalEditor(home: HomeView) {
 		const settings = await nextHome("U1", homeButtonClick(home, "Settings"));
 		const nextCall = slackApiCalls.length;
-		await postSignedRequest(homeButtonClick(settings, "Edit nutrition goals"));
+		await postSignedRequest(homeButtonClick(settings, "Nutrition goals"));
 		await testContext.waitFor(() => assert(slackApiCalls[nextCall + 1]));
 		const editor = slackApiCalls[nextCall + 1]?.args.view;
-		assert(editor?.type === "modal");
+		assert(editor?.type === "modal" && editor.title.text === "Nutrition goals");
+		return editor;
+	}
+
+	async function openOfficeDays(home: HomeView) {
+		const settings = await nextHome("U1", homeButtonClick(home, "Settings"));
+		const nextCall = slackApiCalls.length;
+		await postSignedRequest(homeButtonClick(settings, "Office days"));
+		await testContext.waitFor(() => assert(slackApiCalls[nextCall]));
+		const editor = slackApiCalls[nextCall]?.args.view;
+		assert(editor?.type === "modal" && editor.title.text === "Office days");
 		return editor;
 	}
 
@@ -629,6 +681,23 @@ async function startTestServer(
 			);
 		}
 		return dialog.args.view;
+	}
+
+	async function planDayFromDialog(dialog: ModalView) {
+		const nextCall = slackApiCalls.length;
+		const updated = await nextDialog(
+			dialogButtonClick(dialog, "Plan this day"),
+			"views.update",
+		);
+		await testContext.waitFor(() => assert(slackApiCalls[nextCall + 1]));
+		const home = slackApiCalls[nextCall + 1];
+		assert(
+			home?.method === "views.publish" &&
+				"user_id" in home.args &&
+				home.args.view.type === "home",
+		);
+		assert.equal(home.args.hash, undefined, "A dialog hash cannot update Home");
+		return { dialog: updated, home: home.args.view };
 	}
 
 	function openMenu(dialog: ModalView) {
@@ -737,7 +806,9 @@ async function startTestServer(
 		nextHome,
 		openHome,
 		openGoalEditor,
+		openOfficeDays,
 		openLunchDialog,
+		planDayFromDialog,
 		openLunchNutrition,
 		rejectNextViewUpdate(error: string) {
 			nextViewUpdateError = new webApi.WebAPIPlatformError({
@@ -3792,7 +3863,426 @@ test("Home finds an order missing from the calendar and View order confirms the 
 	);
 });
 
-test("Home shows a substitution, remembers a full cancellation after restart, and shows a later website order", async (testContext) => {
+test("Weekend deliveries start off the schedule and can be added for one date or every week", async (testContext) => {
+	testContext.mock.timers.enable({ apis: ["Date"], now: planLoadedAt });
+	const weekend = {
+		...alexFeedrUser,
+		upcomingCcMenus: [
+			lunchOnDate("2026-12-19", exampleKitchen),
+			lunchOnDate("2026-12-20", parkDeli),
+		],
+	} satisfies FeedrAccountData;
+	const server = await startTestServer(testContext, {
+		feedrResponses: [
+			...feedrSignInResponses(weekend),
+			...Array.from({ length: 4 }, () => feedrAccountResponse(weekend)),
+		],
+	});
+	const home = await server.connectMember("U1");
+	assert.match(
+		JSON.stringify(home.blocks),
+		/Sat 19 Dec.*Not an office day.*Sun 20 Dec.*Not an office day/,
+	);
+	assert.doesNotMatch(JSON.stringify(home.blocks), /Review order/);
+
+	const saturday = await server.openLunchDialog(home, "View details");
+	const planned = await server.planDayFromDialog(saturday.dialog);
+	assert.match(JSON.stringify(planned.dialog), /Review order.*Chicken bowl/);
+	assert.match(
+		JSON.stringify(planned.home),
+		/Sat 19 Dec.*Draft order.*Sun 20 Dec.*Not an office day/,
+	);
+
+	const weekdays = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday"];
+	async function setOfficeDays(
+		plan: HomeView,
+		days: string[],
+		expectedSummary: string,
+	) {
+		const editor = await server.openOfficeDays(plan);
+		const nextCall = server.slackApiCalls.length;
+		await server.postSignedRequest(saveOfficeDaysPayload(editor, days));
+		await testContext.waitFor(() => assert(server.slackApiCalls[nextCall + 1]));
+		const confirmation = server.slackApiCalls[nextCall]?.args.view;
+		assert(
+			confirmation?.type === "modal" &&
+				JSON.stringify(confirmation.blocks).includes(expectedSummary),
+		);
+		const updated = server.slackApiCalls[nextCall + 1]?.args.view;
+		assert(updated?.type === "home");
+		return updated;
+	}
+	const allDays = await setOfficeDays(
+		planned.home,
+		[...weekdays, "Saturday", "Sunday"],
+		"Monday to Sunday",
+	);
+	assert.match(
+		JSON.stringify(allDays),
+		/Sat 19 Dec.*Chicken bowl.*Sun 20 Dec.*Chicken wrap/,
+	);
+	const weekdaysOnly = await setOfficeDays(
+		allDays,
+		weekdays,
+		"Monday to Friday",
+	);
+	assert.match(
+		JSON.stringify(weekdaysOnly),
+		/Sat 19 Dec.*Chicken bowl.*Sun 20 Dec.*Not an office day/,
+	);
+});
+
+test("Clearing all office days removes draft orders, keeps Wednesday’s Feedr order visible, and lets the user add one Monday", async (testContext) => {
+	testContext.mock.timers.enable({ apis: ["Date"], now: planLoadedAt });
+	const user = {
+		...alexFeedrUser,
+		upcomingCcMenus: [
+			lunchOnDate("2026-12-21", exampleKitchen),
+			lunchOnDate("2026-12-23", exampleKitchen),
+			lunchOnDate("2026-12-28", parkDeli),
+		],
+		ccOrders: wednesdayOrders(orderedWater),
+	} satisfies FeedrAccountData;
+	const server = await startTestServer(testContext, {
+		feedrResponses: [
+			...feedrSignInResponses(user),
+			feedrAccountResponse(user),
+			feedrAccountResponse(user),
+			feedrAccountResponse(user),
+			feedrAccountResponse(user),
+		],
+	});
+	const home = await server.connectMember("U1");
+	assert.equal(
+		homeButtons(home).filter((button) => button.text.text === "Skip this day")
+			.length,
+		2,
+	);
+	const mac = await server.openOfficeDays(home);
+	const phone = await server.openOfficeDays(home);
+	const week = mac.blocks[0];
+	assert(
+		week?.type === "input" &&
+			"element" in week &&
+			week.element.type === "checkboxes",
+	);
+	assert.deepEqual(
+		week.element.initial_options?.map((option) => option.text.text),
+		["Monday", "Tuesday", "Wednesday", "Thursday", "Friday"],
+	);
+	const saveIndex = server.slackApiCalls.length;
+	const response = await server.postSignedRequest(
+		saveOfficeDaysPayload(phone, []),
+	);
+	assert.equal(response.status, 200);
+	await testContext.waitFor(() => assert(server.slackApiCalls[saveIndex + 1]));
+	const confirmation = server.slackApiCalls[saveIndex]?.args.view;
+	assert(confirmation?.type === "modal");
+	assert.match(
+		JSON.stringify(confirmation.blocks),
+		/No regular office days.*Wed 23 Dec.*Still ordered on Feedr · £1.*Water/,
+	);
+	const noOfficeDays = server.slackApiCalls[saveIndex + 1]?.args.view;
+	assert(noOfficeDays?.type === "home");
+	assert.match(
+		JSON.stringify(noOfficeDays.blocks),
+		/Mon 21 Dec.*Not an office day.*Wed 23 Dec.*Ordered on Feedr.*Water.*Mon 28 Dec.*Not an office day/,
+	);
+	assert.doesNotMatch(
+		JSON.stringify(noOfficeDays.blocks),
+		/Review order|Skip this day|Chicken bowl|Chicken wrap/,
+	);
+	const macSaveIndex = server.slackApiCalls.length;
+	await server.postSignedRequest(saveOfficeDaysPayload(mac, ["Monday"]));
+	await testContext.waitFor(() => assert(server.slackApiCalls[macSaveIndex]));
+	assert.match(
+		JSON.stringify(server.slackApiCalls[macSaveIndex]?.args.view),
+		/Changes not saved.*out of date.*Office days/,
+	);
+	const oneMonday = await server.nextHome(
+		"U1",
+		homeButtonClick(noOfficeDays, "Plan this day · Mon 21 Dec"),
+	);
+	assert.match(
+		JSON.stringify(oneMonday.blocks),
+		/Mon 21 Dec.*Chicken bowl.*Review order.*Wed 23 Dec.*Water.*Mon 28 Dec.*Not an office day/,
+	);
+	await server.restartServer();
+	const afterRestart = await server.openHome("U1");
+	assert.match(
+		JSON.stringify(afterRestart.blocks),
+		/Mon 21 Dec.*Chicken bowl.*Mon 28 Dec.*Not an office day/,
+	);
+	const saved = await server.openOfficeDays(afterRestart);
+	assert.doesNotMatch(JSON.stringify(saved.blocks), /initial_options/);
+});
+
+test("A skipped Monday stays off the plan until the user restores it, even if another device repeats Skip this day", async (testContext) => {
+	testContext.mock.timers.enable({ apis: ["Date"], now: planLoadedAt });
+	const monday = {
+		...alexFeedrUser,
+		upcomingCcMenus: [lunchOnDate("2026-12-21", exampleKitchen)],
+	} satisfies FeedrAccountData;
+	const server = await startTestServer(testContext, {
+		feedrResponses: [
+			...feedrSignInResponses(monday),
+			...Array.from({ length: 4 }, () => feedrAccountResponse(monday)),
+			feedrAccountResponse({
+				...monday,
+				upcomingCcMenus: [lunchOnDate("2026-12-21", parkDeli)],
+			}),
+		],
+	});
+	const home = await server.connectMember("U1");
+	const skip = homeButtonClick(home, "Skip this day");
+	const skipped = await server.nextHome("U1", skip);
+	assert.match(
+		JSON.stringify(skipped.blocks),
+		/Skipped.*View details.*Plan this day/,
+	);
+	assert.doesNotMatch(
+		JSON.stringify(skipped.blocks),
+		/Chicken bowl|Review order|Edit nutrition goals/,
+	);
+	const stillSkipped = await server.nextHome("U1", skip);
+	const { dialog, home: refreshed } = await server.openLunchDialog(
+		stillSkipped,
+		"View details",
+	);
+	assert.match(
+		JSON.stringify(dialog.blocks),
+		/skipped lunch.*Plan this day.*Full menu/,
+	);
+	const restored = await server.nextHome(
+		"U1",
+		homeButtonClick(refreshed, "Plan this day"),
+	);
+	assert.match(JSON.stringify(restored.blocks), /Chicken wrap.*Review order/);
+	assert.doesNotMatch(
+		JSON.stringify(restored.blocks),
+		/Chicken bowl|Example Kitchen|Previous draft order/,
+	);
+});
+
+const accountAwaitingWednesdayMenu = {
+	...alexFeedrUser,
+	upcomingCcMenus: [
+		{ date: wednesdayMenu.date, lunch: { menuIsPublished: false } },
+	],
+} satisfies FeedrAccountData;
+
+test("When the user restores Wednesday before Feedr publishes the menu, Slack shows Waiting for menu without offering a review", async (testContext) => {
+	testContext.mock.timers.enable({ apis: ["Date"], now: planLoadedAt });
+	const server = await startTestServer(testContext, {
+		feedrResponses: [
+			...feedrSignInResponses(accountAwaitingWednesdayMenu),
+			...Array.from({ length: 3 }, () =>
+				feedrAccountResponse(accountAwaitingWednesdayMenu),
+			),
+		],
+	});
+	const home = await server.connectMember("U1");
+	const skipped = await server.nextHome(
+		"U1",
+		homeButtonClick(home, "Skip this day"),
+	);
+	const details = await server.openLunchDialog(skipped, "View details");
+	assert.doesNotMatch(JSON.stringify(details.dialog.blocks), /Full menu/);
+	const restored = await server.planDayFromDialog(details.dialog);
+	assert.match(
+		JSON.stringify(restored.home),
+		/Waiting for menu.*Skip this day/,
+	);
+	assert.match(
+		JSON.stringify(restored.dialog),
+		/Feedr hasn’t published Wednesday’s menu/,
+	);
+	assert.doesNotMatch(
+		JSON.stringify(restored),
+		/Plan this day|Full menu|Place order|Review order/,
+	);
+});
+
+test("Skipping Wednesday before its menu appears prevents a draft but still shows a lunch ordered on Feedr", async (testContext) => {
+	testContext.mock.timers.enable({ apis: ["Date"], now: planLoadedAt });
+	const server = await startTestServer(testContext, {
+		feedrResponses: [
+			...feedrSignInResponses(accountAwaitingWednesdayMenu),
+			feedrAccountResponse(accountAwaitingWednesdayMenu),
+			feedrAccountResponse(accountBeforePurchase),
+			feedrAccountResponse(accountAfterPurchase),
+		],
+	});
+	const home = await server.connectMember("U1");
+	assert.match(JSON.stringify(home.blocks), /Waiting for menu/);
+	const skipped = await server.nextHome(
+		"U1",
+		homeButtonClick(home, "Skip this day"),
+	);
+	assert.match(JSON.stringify(skipped.blocks), /Skipped.*Plan this day/);
+	const published = await server.openHome("U1");
+	assert.match(
+		JSON.stringify(published.blocks),
+		/Skipped.*Order by.*Plan this day/,
+	);
+	assert.doesNotMatch(
+		JSON.stringify(published.blocks),
+		/Review order|day to review/,
+	);
+	const ordered = await server.openHome("U1");
+	assert.match(
+		JSON.stringify(ordered.blocks),
+		/Ordered on Feedr.*Chicken bowl.*£5 credit left/,
+	);
+	assert.doesNotMatch(
+		JSON.stringify(ordered.blocks),
+		/Skipped|Plan this day|Skip this day/,
+	);
+});
+
+test("A missing weekday selection in Slack’s request or a failed Feedr check leaves the user’s office days unchanged", async (testContext) => {
+	testContext.mock.timers.enable({ apis: ["Date"], now: planLoadedAt });
+	const server = await startTestServer(testContext, {
+		feedrResponses: [
+			...feedrSignInResponses(accountBeforePurchase),
+			new Response(null, { status: 503 }),
+			new Response(null, { status: 503 }),
+			feedrAccountResponse(accountBeforePurchase),
+		],
+	});
+	const home = await server.connectMember("U1");
+	const editor = await server.openOfficeDays(home);
+	const incomplete = await server.postSignedRequest(
+		settingsSubmission(editor, {}),
+	);
+	assert.match(
+		await incomplete.text(),
+		/Changes not saved.*reopen Settings → Office days/,
+	);
+	const retryEditor = await server.openOfficeDays(home);
+	const saveIndex = server.slackApiCalls.length;
+	await server.postSignedRequest(
+		saveOfficeDaysPayload(retryEditor, ["Monday"]),
+	);
+	await testContext.waitFor(() => assert(server.slackApiCalls[saveIndex]));
+	assert.match(
+		JSON.stringify(server.slackApiCalls[saveIndex]?.args.view),
+		/Changes not saved.*couldn’t check Feedr.*Office days/,
+	);
+	const unavailable = await server.nextHome(
+		"U1",
+		homeButtonClick(home, "Skip this day"),
+	);
+	assert.match(
+		JSON.stringify(unavailable.blocks),
+		/Couldn’t check Feedr.*hasn’t changed.*Try again/,
+	);
+	const recovered = await server.nextHome(
+		"U1",
+		homeButtonClick(unavailable, "Try again"),
+	);
+	assert.match(
+		JSON.stringify(recovered.blocks),
+		/Wed 23 Dec.*Draft order.*Chicken bowl.*Skip this day/,
+	);
+});
+
+test("Plan this day in a cancellation dialog opens a fresh review and leaves the order unplaced", async (testContext) => {
+	testContext.mock.timers.enable({ apis: ["Date"], now: planLoadedAt });
+	const server = await startTestServer(testContext, {
+		feedrResponses: [
+			...feedrSignInResponses(accountAfterPurchase),
+			feedrAccountResponse(accountBeforePurchase),
+			feedrAccountResponse(accountBeforePurchase),
+		],
+	});
+	const home = await server.connectMember("U1");
+	const cancellation = await server.openLunchDialog(home, "View order");
+	assert.equal(cancellation.dialog.title.text, "Cancelled on Feedr");
+	assert.deepEqual(
+		cancellation.dialog.blocks
+			.flatMap(buttonsInBlock)
+			.map((button) => button.text.text),
+		["Plan this day", "Full menu"],
+	);
+	assert.equal(cancellation.dialog.submit, undefined);
+	const replacement = await server.planDayFromDialog(cancellation.dialog);
+	assert.equal(replacement.dialog.title.text, "Review order");
+	assert.equal(replacement.dialog.submit?.text, "Place order");
+	assert(replacement.dialog.external_id);
+	assert.match(
+		JSON.stringify(replacement.dialog.blocks),
+		/Chicken bowl.*Rice.*£13/,
+	);
+	assert.doesNotMatch(
+		JSON.stringify(replacement.dialog.blocks),
+		/Plan this day|Skip this day/,
+	);
+	assert.match(
+		JSON.stringify(replacement.home),
+		/Draft order.*Chicken bowl.*Review order/,
+	);
+	for (const request of server.feedrRequests.slice(1))
+		assert.match(await request.text(), /"query":"query /);
+});
+
+test("When the deadline passes, a cancellation dialog no longer offers to plan a replacement lunch", async (testContext) => {
+	testContext.mock.timers.enable({
+		apis: ["Date"],
+		now: new Date("2026-12-23T09:59:59Z"),
+	});
+	const server = await startTestServer(testContext, {
+		feedrResponses: [
+			...feedrSignInResponses(accountAfterPurchase),
+			feedrAccountResponse(accountBeforePurchase),
+		],
+	});
+	const home = await server.connectMember("U1");
+	testContext.mock.timers.setTime(Date.parse("2026-12-23T10:00:00Z"));
+	const cancellation = await server.openLunchDialog(home, "View order");
+	assert.equal(cancellation.dialog.title.text, "Cancelled on Feedr");
+	assert.doesNotMatch(
+		JSON.stringify(cancellation),
+		/Plan this day|Skip this day|Place order/,
+	);
+});
+
+test("A lunch cancelled on Feedr gets a replacement draft only after the user chooses Plan this day", async (testContext) => {
+	testContext.mock.timers.enable({ apis: ["Date"], now: planLoadedAt });
+	const server = await startTestServer(testContext, {
+		feedrResponses: [
+			...feedrSignInResponses(accountAfterPurchase),
+			...Array.from({ length: 3 }, () =>
+				feedrAccountResponse(accountBeforePurchase),
+			),
+		],
+	});
+	const home = await server.connectMember("U1");
+	const cancellation = await server.nextHome(
+		"U1",
+		homeButtonClick(home, "Refresh plan"),
+	);
+	assert.match(
+		JSON.stringify(cancellation.blocks),
+		/Cancelled on Feedr.*Plan this day/,
+	);
+	const replacement = await server.nextHome(
+		"U1",
+		homeButtonClick(cancellation, "Plan this day"),
+	);
+	assert.match(
+		JSON.stringify(replacement.blocks),
+		/Draft order.*Chicken bowl.*Review order/,
+	);
+	assert.doesNotMatch(
+		JSON.stringify((await server.openHome("U1")).blocks),
+		/Cancelled on Feedr/,
+	);
+	for (const request of server.feedrRequests.slice(1))
+		assert.match(await request.text(), /"query":"query /);
+});
+
+test("After a substitution, cancellation, and restart, an old Plan this day button shows the new Feedr order", async (testContext) => {
 	testContext.mock.timers.enable({ apis: ["Date"], now: planLoadedAt });
 	const salad = {
 		...orderedChickenBowl,
@@ -3803,6 +4293,10 @@ test("Home shows a substitution, remembers a full cancellation after restart, an
 		options: { items: [] },
 	};
 	const cancelled = { ...alexFeedrUser, upcomingCcMenus: [wednesdayMenu] };
+	const newOrder = {
+		...alexFeedrUser,
+		ccOrders: wednesdayOrders(orderedWater),
+	} satisfies FeedrAccountData;
 	const server = await startTestServer(testContext, {
 		feedrResponses: [
 			cognitoTokenResponse(),
@@ -3816,10 +4310,8 @@ test("Home shows a substitution, remembers a full cancellation after restart, an
 			}),
 			feedrAccountResponse(cancelled),
 			feedrAccountResponse(cancelled),
-			feedrAccountResponse({
-				...alexFeedrUser,
-				ccOrders: wednesdayOrders(orderedWater),
-			}),
+			feedrAccountResponse(newOrder),
+			feedrAccountResponse(newOrder),
 		],
 	});
 	const home = await server.connectMember("U1");
@@ -3845,7 +4337,15 @@ test("Home shows a substitution, remembers a full cancellation after restart, an
 		JSON.stringify(afterRestart),
 		/Review order|View order|Open for orders|Lentil salad/,
 	);
-	const laterOrder = await server.openHome("U1");
+	const { dialog: order, home: laterOrder } = await server.planDayFromDialog(
+		cancellation.dialog,
+	);
+	assert.equal(order.title.text, "Ordered on Feedr");
+	assert.match(JSON.stringify(order.blocks), /Water · £1/);
+	assert.doesNotMatch(
+		JSON.stringify(order),
+		/Plan this day|Place order|Review order/,
+	);
 	assert.match(
 		JSON.stringify(laterOrder),
 		/Wed 23 Dec.*Ordered on Feedr.*Water.*£1/,
@@ -4925,7 +5425,7 @@ test("If the user turns off Monday’s goals on one device, Slack explains why a
 	assert.equal(conflict.title.text, "Changes not saved");
 	assert.match(
 		JSON.stringify(conflict.blocks),
-		/out of date.*choose Edit nutrition goals again/,
+		/out of date.*reopen Settings → Nutrition goals/,
 	);
 
 	const defaults = await server.openGoalEditor(home);

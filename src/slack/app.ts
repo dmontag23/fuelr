@@ -24,8 +24,16 @@ import type {
 	SlackHomeTarget,
 } from "#src/accounts/sign-in.ts";
 import type { EstimateNutrition } from "#src/lunch/nutrition-estimates.ts";
+import type {
+	SingleDayChange,
+	WeeklyScheduleChange,
+} from "#src/lunch/office-days.ts";
 import type { OrderReviews } from "#src/lunch/order-reviews.ts";
-import type { LunchDay, LunchPlan } from "#src/lunch/plan.ts";
+import type {
+	LunchDay,
+	LunchPlan,
+	NutritionGoalChanges,
+} from "#src/lunch/plan.ts";
 import { updateDialog } from "./dialog.ts";
 import { planContext } from "./format.ts";
 import { submittedGoals } from "./goal-editor.ts";
@@ -42,14 +50,23 @@ import { lunchDetailsView } from "./lunch-availability.ts";
 import { registerMenuActions } from "./menu-actions.ts";
 import {
 	editGoalsAction,
-	editGoalsLabel,
 	editGoalsView,
 	goalEditorId,
 	goalEditorView,
 	goalMessage,
+	nutritionGoalsLabel,
 	savedGoalsView,
 	updateGoalsView,
 } from "./nutrition-goals.ts";
+import {
+	changeDayPlanAction,
+	officeDaysAction,
+	officeDaysLabel,
+	officeDaysView,
+	readDayPlanChange,
+	savedOfficeDaysView,
+	submittedOfficeDays,
+} from "./office-days.ts";
 import {
 	confirmationMessage,
 	openFeedrLink,
@@ -76,7 +93,8 @@ interface SlackOptions {
 	accounts: Pick<
 		AccountAccess,
 		| "getMemberPlan"
-		| "saveNutritionGoals"
+		| "getOfficeDays"
+		| "saveLunchSettings"
 		| "getMemberMenu"
 		| "getMemberProfile"
 		| "currentLink"
@@ -93,12 +111,13 @@ interface HomeRequest {
 	expectedLinkId?: string;
 	verifiedUser?: VerifiedFeedrUser;
 	homeHash?: string;
+	dayChange?: SingleDayChange;
 }
 
-function lunchDialogMessage(text: string): ModalView {
+function lunchDialogMessage(text: string, title = "Lunch plan"): ModalView {
 	return {
 		type: "modal",
-		title: { type: "plain_text", text: "Lunch plan" },
+		title: { type: "plain_text", text: title },
 		close: { type: "plain_text", text: "Close" },
 		blocks: [planContext(text)],
 	};
@@ -229,12 +248,21 @@ export async function createSlackApp({
 		expectedLinkId,
 		verifiedUser,
 		homeHash,
+		dayChange,
 	}: HomeRequest) {
-		const result = await accounts.getMemberPlan(
-			target.member,
-			expectedLinkId,
-			verifiedUser,
-		);
+		const readPlan = () =>
+			accounts.getMemberPlan(target.member, expectedLinkId, verifiedUser);
+		let result =
+			dayChange && expectedLinkId
+				? await accounts.saveLunchSettings(
+						target.member,
+						expectedLinkId,
+						dayChange,
+					)
+				: await readPlan();
+		// If the lunch changed on another device, show the new plan without
+		// applying the old button to it.
+		if (dayChange && result.status === "stale") result = await readPlan();
 		if (result.status === "ready")
 			return { plan: result.data, linkId: result.linkId };
 		if (result.status === "signed-out")
@@ -252,7 +280,14 @@ export async function createSlackApp({
 		if (result.status === "unavailable") {
 			await publishHomeView(
 				target.member.userId,
-				{ ...planUnavailableView, private_metadata: result.linkId },
+				{
+					...planUnavailableView(
+						dayChange
+							? "Couldn’t check Feedr. Your lunch hasn’t changed. Reload the plan, then choose the date again."
+							: undefined,
+					),
+					private_metadata: result.linkId,
+				},
 				homeHash,
 			);
 		}
@@ -295,6 +330,11 @@ export async function createSlackApp({
 
 	async function publishHome(request: HomeRequest) {
 		const result = await loadCurrentPlan(request);
+		if (
+			request.dayChange &&
+			signIns.pendingFeedrLink(request.target.member.userId)
+		)
+			return;
 		if (result)
 			await publishCheckedPlan(request.target.member, result, request.homeHash);
 	}
@@ -374,6 +414,127 @@ export async function createSlackApp({
 		});
 	});
 
+	app.action<BlockButtonAction>(officeDaysAction, async ({ ack, body }) => {
+		await ack();
+		const connection = await getConnectionForButton(body);
+		if (!connection) return;
+		const { linkId } = connection.feedrLink;
+		const officeDays = await accounts.getOfficeDays(
+			connection.target.member,
+			linkId,
+		);
+		if (!officeDays) return;
+		await client.views.open({
+			trigger_id: body.trigger_id,
+			view: officeDaysView(linkId, officeDays),
+		});
+	});
+
+	app.action<BlockButtonAction>(
+		changeDayPlanAction,
+		async ({ ack, body, action }) => {
+			await ack();
+			const dayChange = readDayPlanChange(action.value);
+			const linkId = buttonLinkId(body);
+			if (!dayChange || !linkId) return;
+			const request = {
+				target: homeTarget(body.user.id, body.api_app_id),
+				expectedLinkId: linkId,
+				dayChange,
+			} satisfies HomeRequest;
+			if (body.view?.type === "modal") {
+				await refreshLunchDialog(
+					request,
+					dayChange.date,
+					body.view.id,
+					body.view.hash,
+				);
+				return;
+			}
+			await publishHome({ ...request, homeHash: body.view?.hash });
+		},
+	);
+
+	async function saveLunchSettings(
+		target: SlackHomeTarget,
+		viewId: string,
+		linkId: string,
+		changes: NutritionGoalChanges | WeeklyScheduleChange,
+	) {
+		const result = await accounts.saveLunchSettings(
+			target.member,
+			linkId,
+			changes,
+		);
+		if (result.status === "ready") {
+			await updateDialog(
+				client,
+				viewId,
+				undefined,
+				"byDate" in changes
+					? savedGoalsView(result.data, changes)
+					: savedOfficeDaysView(result.data, changes),
+			);
+			if (!signIns.pendingFeedrLink(target.member.userId))
+				await publishCheckedPlan(target.member, { plan: result.data, linkId });
+			return;
+		}
+		if (result.status === "session-expired")
+			await publishSignIn(target, { linkId, sessionExpired: true });
+		const settingsName =
+			"byDate" in changes ? nutritionGoalsLabel : officeDaysLabel;
+		const message =
+			result.status === "stale"
+				? `This form is out of date. Close it and reopen Settings → ${settingsName}.`
+				: result.status === "unavailable"
+					? `fuelr couldn’t check Feedr. Reopen Settings → ${settingsName} to try again.`
+					: "Reconnect Feedr from Home and try again.";
+		await updateDialog(
+			client,
+			viewId,
+			undefined,
+			lunchDialogMessage(message, "Changes not saved"),
+		);
+	}
+
+	app.view<ViewSubmitAction>(
+		{ callback_id: officeDaysAction, type: "view_submission" },
+		async ({ ack, body, view }) => {
+			const submission = submittedOfficeDays(
+				view.private_metadata,
+				view.state.values,
+			);
+			if (!submission) {
+				await ack({
+					response_action: "update",
+					view: lunchDialogMessage(
+						`Close this dialog and reopen Settings → ${officeDaysLabel} to try again.`,
+						"Changes not saved",
+					),
+				});
+				return;
+			}
+			const { linkId, changes } = submission;
+			if (changes.previousOfficeDays.join() === changes.officeDays.join()) {
+				await ack();
+				return;
+			}
+			await ack({
+				response_action: "update",
+				view: lunchDialogMessage(
+					"Saving your office days and checking Feedr…",
+					officeDaysLabel,
+				),
+			});
+			await saveLunchSettings(
+				homeTarget(body.user.id, body.api_app_id),
+				view.id,
+				linkId,
+				changes,
+			);
+		},
+	);
+
 	app.action<BlockButtonAction>(
 		editGoalsAction,
 		async ({ ack, body, action }) => {
@@ -434,7 +595,7 @@ export async function createSlackApp({
 				view.hash,
 				updated ??
 					goalMessage(
-						`Couldn’t read these goals. Close this dialog and reopen ${editGoalsLabel}.`,
+						`Couldn’t read these goals. Close this dialog and reopen Settings → ${nutritionGoalsLabel}.`,
 					),
 			);
 		},
@@ -451,7 +612,7 @@ export async function createSlackApp({
 				await ack({
 					response_action: "update",
 					view: goalMessage(
-						`Close this dialog and reopen ${editGoalsLabel} to try again.`,
+						`Close this dialog and reopen Settings → ${nutritionGoalsLabel} to try again.`,
 						"Changes not saved",
 					),
 				});
@@ -477,39 +638,11 @@ export async function createSlackApp({
 				response_action: "update",
 				view: goalMessage("Saving your goals and checking draft orders…"),
 			});
-			const target = homeTarget(body.user.id, body.api_app_id);
-			const result = await accounts.saveNutritionGoals(
-				target.member,
+			await saveLunchSettings(
+				homeTarget(body.user.id, body.api_app_id),
+				view.id,
 				linkId,
 				changes,
-			);
-			if (result.status === "ready") {
-				await updateDialog(
-					client,
-					view.id,
-					undefined,
-					savedGoalsView(result.data, changes),
-				);
-				if (!signIns.pendingFeedrLink(target.member.userId))
-					await publishCheckedPlan(target.member, {
-						plan: result.data,
-						linkId,
-					});
-				return;
-			}
-			if (result.status === "session-expired")
-				await publishSignIn(target, { linkId, sessionExpired: true });
-			const message =
-				result.status === "stale"
-					? `This form is out of date. Close it and choose ${editGoalsLabel} again.`
-					: result.status === "unavailable"
-						? `fuelr couldn’t check Feedr. Reopen ${editGoalsLabel} to try again.`
-						: "Reconnect Feedr from Home and try again.";
-			await updateDialog(
-				client,
-				view.id,
-				undefined,
-				goalMessage(message, "Changes not saved"),
 			);
 		},
 	);
@@ -781,47 +914,59 @@ export async function createSlackApp({
 		},
 	);
 
+	async function refreshLunchDialog(
+		request: HomeRequest,
+		date: string,
+		viewId: string,
+		dialogHash?: string,
+	) {
+		const result = await loadCurrentPlan(request);
+		if (!result) {
+			await updateDialog(
+				client,
+				viewId,
+				dialogHash,
+				lunchDialogMessage(
+					"Couldn’t check this lunch. Close this dialog and return to Home.",
+				),
+			);
+			return;
+		}
+		const { member } = request.target;
+		const day = result.plan.days.find(
+			(lunch) => lunch.date.toString() === date,
+		);
+		await showLunchDetails(member, result, day, viewId, dialogHash);
+		// Keep the card behind the dialog in sync without interrupting an account switch.
+		if (
+			(request.homeHash || request.dayChange) &&
+			!signIns.pendingFeedrLink(member.userId)
+		)
+			await publishCheckedPlan(member, result, request.homeHash);
+	}
+
 	app.action<BlockButtonAction>(
 		lunchDetailsAction,
 		async ({ ack, action, body, client }) => {
 			await ack();
 			const connection = await getConnectionForButton(body);
-			if (!connection) return;
+			if (!connection || !action.value) return;
 			// Slack gives the app three seconds to open the dialog. Feedr can take longer.
 			const { view } = await client.views.open({
 				trigger_id: body.trigger_id,
 				view: lunchDialogMessage("Checking Feedr…"),
 			});
 			if (!view?.id) throw new Error("Slack didn’t return a dialog ID.");
-			const result = await loadCurrentPlan({
-				target: connection.target,
-				expectedLinkId: connection.feedrLink.linkId,
-				homeHash: body.view?.hash,
-			});
-			const unavailable = lunchDialogMessage(
-				"Couldn’t check this lunch. Close this dialog and return to Home.",
-			);
-			if (!result) {
-				await updateDialog(client, view.id, view.hash, unavailable);
-				return;
-			}
-			const day = result.plan.days.find(
-				(lunch) => lunch.date.toString() === action.value,
-			);
-			await showLunchDetails(
-				connection.target.member,
-				result,
-				day,
+			await refreshLunchDialog(
+				{
+					target: connection.target,
+					expectedLinkId: connection.feedrLink.linkId,
+					homeHash: body.view?.hash,
+				},
+				action.value,
 				view.id,
 				view.hash,
 			);
-			// If Feedr reports a change, the card behind the dialog should agree.
-			if (body.view?.hash)
-				await publishCheckedPlan(
-					connection.target.member,
-					result,
-					body.view.hash,
-				);
 		},
 	);
 

@@ -5,6 +5,7 @@ import type {
 	SlackMember,
 } from "#src/accounts/account-access.ts";
 import type { Database } from "#src/database/postgres.ts";
+import { isPlannedDay, scheduleForDate } from "./office-days.ts";
 import {
 	type DraftLunch,
 	draftSnapshot,
@@ -140,6 +141,7 @@ async function claimPurchase(
 		.where("id", "=", review.account_id)
 		.select((select) => [
 			"plan_revision",
+			"office_days",
 			select("encrypted_feedr_session", "is", null).as("sessionExpired"),
 		])
 		.forUpdate()
@@ -152,7 +154,7 @@ async function claimPurchase(
 
 	const currentLunch = await transaction
 		.selectFrom("lunch")
-		.select("draft_order")
+		.select(["draft_order", "plan_lunch_on_date"])
 		.where((where) => where.and(lunch))
 		.executeTakeFirst();
 	const reviewSnapshot = reviewedLunchSchema.safeParse(review.review_snapshot);
@@ -160,6 +162,13 @@ async function claimPurchase(
 	if (
 		!reviewSnapshot.success ||
 		!currentDraft.success ||
+		!isPlannedDay(
+			scheduleForDate(
+				Temporal.PlainDate.from(review.date),
+				account.office_days,
+				currentLunch?.plan_lunch_on_date,
+			),
+		) ||
 		!isDeepStrictEqual(
 			orderSelection(reviewSnapshot.data.draft),
 			orderSelection(currentDraft.data),
@@ -211,11 +220,29 @@ export function createOrderReviews(
 		} satisfies ReviewedLunch);
 		return database.transaction().execute(async (transaction) => {
 			const account = await linkedAccount(transaction, owner)
-				.select("id")
+				.select(["id", "office_days"])
 				.where("encrypted_feedr_session", "is not", null)
 				.forUpdate()
 				.executeTakeFirst();
 			if (!account) return;
+			// Home may have finished loading just before the user skipped this lunch.
+			const lunch = await transaction
+				.selectFrom("lunch")
+				.select("plan_lunch_on_date")
+				.where("account_id", "=", account.id)
+				.where("feedr_office_id", "=", officeId)
+				.where("delivery_date", "=", sql<Date>`${draft.date.toString()}::date`)
+				.executeTakeFirst();
+			if (
+				!isPlannedDay(
+					scheduleForDate(
+						draft.date,
+						account.office_days,
+						lunch?.plan_lunch_on_date,
+					),
+				)
+			)
+				return;
 			const review = await transaction
 				.insertInto("review_part")
 				.values({

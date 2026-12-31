@@ -44,7 +44,7 @@ function itemWithQuantity({
 	return quantity === 1 ? name : `${quantity} × ${name}`;
 }
 
-function describeOrderedItem(item: OrderedItem, showPrice = false) {
+export function describeOrderedItem(item: OrderedItem, showPrice = false) {
 	const name = itemWithQuantity(item);
 	return formatItemDescription(
 		showPrice ? `${name} · ${priceLabel(item.costPence)}` : name,
@@ -89,9 +89,15 @@ function orderChange(day: OrderedLunchDay) {
 		return `Previously ${optionList.format(before).replaceAll("\n", " ")}`;
 }
 
-function cancellationMessage(date: Temporal.PlainDate) {
+function cancellationMessage({
+	date,
+	schedule,
+}: Extract<LunchDay, { status: "cancelled" }>) {
 	const weekday = date.toLocaleString("en-GB", { weekday: "long" });
-	return `Feedr no longer lists your order for ${weekday}. fuelr won’t prepare a replacement automatically.`;
+	const cancelled = `Feedr no longer lists your order for ${weekday}.`;
+	return schedule === "cancelled"
+		? `${cancelled} Choose *Plan this day* to get a new draft order.`
+		: cancelled;
 }
 
 const unlabelledFoodList = new Intl.ListFormat("en", { type: "disjunction" });
@@ -226,7 +232,10 @@ function orderedItemBlocks(order: OrderedLunchDay, office: string) {
 	return blocks;
 }
 
-export function lunchOrderView(day: LunchOrderDay, office: string): ModalView {
+export function lunchOrderView(
+	day: Extract<LunchDay, LunchOrderDay>,
+	office: string,
+): ModalView {
 	const view: ModalView = {
 		type: "modal",
 		title: {
@@ -272,7 +281,10 @@ export function lunchOrderView(day: LunchOrderDay, office: string): ModalView {
 			),
 		);
 	} else if (day.status === "cancelled") {
-		view.blocks.push(foodSection(cancellationMessage(day.date)));
+		view.blocks.push({
+			type: "section",
+			text: { type: "mrkdwn", text: cancellationMessage(day) },
+		});
 		if (day.creditPence !== undefined)
 			view.blocks.push(planContext(creditSummary(day)));
 	} else {
