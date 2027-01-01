@@ -5,11 +5,12 @@ import { sql } from "kysely";
 import {
 	type ConnectedAccount,
 	createAccountAccess,
+	type FeedrSignIn,
 	type SlackMember,
-	type VerifiedFeedrAccount,
 } from "#src/accounts/account-access.ts";
 import { importFeedrSessionKey } from "#src/accounts/feedr-session-encryption.ts";
 import { openDatabase } from "#src/database/postgres.ts";
+import { prepareDueDraftOrders } from "#src/lunch/draft-order-schedule.ts";
 import { createSampleLunchPlan } from "../sample-lunch-plan.ts";
 import { createTestDatabase } from "./database.ts";
 
@@ -18,11 +19,23 @@ const colleague = { ...member, userId: "U2" } satisfies SlackMember;
 const verifiedFeedrAccount = {
 	companyId: "C1",
 	userId: "F1",
+	timeZone: "Europe/London",
 	feedrSession: "private-session-for-first-sign-in",
-} satisfies VerifiedFeedrAccount;
+} satisfies FeedrSignIn;
 
 function newFeedrSessionKey() {
 	return importFeedrSessionKey(randomBytes(32).toString("hex"));
+}
+
+function assertConnectedFeedrAccount(
+	actual: ConnectedAccount | undefined,
+	expected: FeedrSignIn,
+) {
+	assert.partialDeepStrictEqual(actual, {
+		companyId: expected.companyId,
+		userId: expected.userId,
+		feedrSession: expected.feedrSession,
+	});
 }
 
 test("if two Slack members try to connect the same Feedr account at once, only one can see its lunch plan", async (testContext) => {
@@ -52,7 +65,7 @@ test("if two Slack members try to connect the same Feedr account at once, only o
 	assert.equal((await accounts.getMemberPlan(loser)).status, "signed-out");
 	assert.equal((await accounts.getMemberPlan(winner)).status, "ready");
 	assert.equal(loadPlan.mock.callCount(), 1);
-	assert.partialDeepStrictEqual(
+	assertConnectedFeedrAccount(
 		loadPlan.mock.calls[0]?.arguments[0],
 		firstWon ? verifiedFeedrAccount : competingSignIn,
 	);
@@ -187,7 +200,11 @@ test("fuelr cannot decrypt a Feedr session with the wrong key or use it for anot
 	assert.equal(loadPlan.mock.callCount(), 0);
 });
 
-test("when the user disconnects Feedr, fuelr deletes the saved session and another Slack member can link the account", async (testContext) => {
+test("disconnecting removes Feedr access and pauses scheduled checks until a Slack member reconnects the account", async (testContext) => {
+	testContext.mock.timers.enable({
+		apis: ["Date"],
+		now: new Date("2027-03-16T08:59Z"),
+	});
 	await using database = await openDatabase(
 		await createTestDatabase(testContext),
 	);
@@ -217,7 +234,10 @@ test("when the user disconnects Feedr, fuelr deletes the saved session and anoth
 		slack_link_id: null,
 		slack_linked_at: null,
 		encrypted_feedr_session: null,
+		draft_order_schedule_time: "09:00:00",
+		next_draft_order_check_at: null,
 	});
+	testContext.mock.timers.tick(2 * 60_000);
 	assert.equal(
 		await accounts.connect(member, verifiedFeedrAccount, {
 			linkId,
@@ -235,10 +255,15 @@ test("when the user disconnects Feedr, fuelr deletes the saved session and anoth
 		.executeTakeFirstOrThrow();
 	assert.equal(reconnectedAccount.id, connectedAccount.id);
 	assert.notEqual(reconnectedAccount.slack_link_id, linkId);
+	assert.equal(reconnectedAccount.draft_order_schedule_time, "09:00:00");
+	assert.deepEqual(
+		reconnectedAccount.next_draft_order_check_at,
+		new Date("2027-03-17T09:00Z"),
+	);
 	assert.equal((await accounts.getMemberPlan(colleague)).status, "ready");
 });
 
-test("PostgreSQL rejects incomplete Slack connections and Feedr sessions with no linked Slack account", async (testContext) => {
+test("PostgreSQL rejects incomplete Slack links and requires a next draft order check only when both the Feedr session and schedule are active", async (testContext) => {
 	await using database = await openDatabase(
 		await createTestDatabase(testContext),
 	);
@@ -252,18 +277,25 @@ test("PostgreSQL rejects incomplete Slack connections and Feedr sessions with no
 		database.updateTable("account").set({ slack_linked_at: null }).execute(),
 		{ constraint: "complete_slack_link" },
 	);
-	await assert.rejects(
-		database
-			.updateTable("account")
-			.set({
-				slack_workspace_id: null,
-				slack_user_id: null,
-				slack_link_id: null,
-				slack_linked_at: null,
-			})
-			.execute(),
-		{ constraint: "feedr_session_requires_link" },
-	);
+	const removeLink = database.updateTable("account").set({
+		slack_workspace_id: null,
+		slack_user_id: null,
+		slack_link_id: null,
+		slack_linked_at: null,
+	});
+	await assert.rejects(removeLink.execute(), {
+		constraint: "feedr_session_requires_link",
+	});
+	for (const invalidChange of [
+		{ encrypted_feedr_session: null },
+		{ draft_order_schedule_time: null },
+		{ next_draft_order_check_at: null },
+	]) {
+		await assert.rejects(
+			database.updateTable("account").set(invalidChange).execute(),
+			{ constraint: "draft_order_check_matches_schedule_and_session" },
+		);
+	}
 });
 
 test("if PostgreSQL rejects a switch to another Feedr account, the original account stays connected to Slack", async (testContext) => {
@@ -285,7 +317,7 @@ test("if PostgreSQL rejects a switch to another Feedr account, the original acco
 		...verifiedFeedrAccount,
 		userId: "F2",
 		feedrSession: "new-account-session",
-	} satisfies VerifiedFeedrAccount;
+	} satisfies FeedrSignIn;
 	// Delay the failure until fuelr has disconnected the original Feedr account
 	// and connected the new one. PostgreSQL must roll back both changes.
 	await sql`alter table account add constraint reject_feedr_account_switch
@@ -302,7 +334,7 @@ test("if PostgreSQL rejects a switch to another Feedr account, the original acco
 		(await accounts.getMemberPlan(member, originalLinkId)).status,
 		"ready",
 	);
-	assert.partialDeepStrictEqual(
+	assertConnectedFeedrAccount(
 		loadLunchPlan.mock.calls[0]?.arguments[0],
 		verifiedFeedrAccount,
 	);
@@ -354,7 +386,7 @@ test("if two Slack members try to switch to the same Feedr account at once, only
 			.status,
 		"ready",
 	);
-	assert.partialDeepStrictEqual(
+	assertConnectedFeedrAccount(
 		loadPlan.mock.calls[0]?.arguments[0],
 		memberConnectedFirst ? colleagueAccount : verifiedFeedrAccount,
 	);
@@ -371,6 +403,173 @@ test("if two Slack members try to switch to the same Feedr account at once, only
 			: colleagueAccount.userId,
 	);
 	assert.equal(disconnectedAccounts[0]?.encrypted_feedr_session, null);
+	assert.equal(disconnectedAccounts[0]?.draft_order_schedule_time, "09:00:00");
+	assert.equal(disconnectedAccounts[0]?.next_draft_order_check_at, null);
+});
+
+test("A Feedr outage produces one summary per scheduled batch, even when a Slack Home update also fails", async (testContext) => {
+	testContext.mock.timers.enable({
+		apis: ["Date"],
+		now: new Date("2026-12-18T08:59Z"),
+	});
+	const errorLog = testContext.mock.method(console, "error", () => {});
+	await using database = await openDatabase(
+		await createTestDatabase(testContext),
+	);
+	let feedrAvailable = false;
+	const accounts = createAccountAccess(
+		database,
+		await newFeedrSessionKey(),
+		async () => {
+			if (!feedrAvailable) throw new Error("Private Feedr details");
+			return createSampleLunchPlan();
+		},
+	);
+	await accounts.connect(member, verifiedFeedrAccount);
+	await accounts.connect(colleague, { ...verifiedFeedrAccount, userId: "F2" });
+	const homeUpdates: string[] = [];
+	const checkDraftOrders = () =>
+		prepareDueDraftOrders(
+			database,
+			accounts,
+			member.workspaceId,
+			async (recipient, plan) => {
+				homeUpdates.push(plan.status);
+				if (recipient.userId === member.userId && plan.status === "unavailable")
+					throw new Error("Private Slack details");
+			},
+		);
+	testContext.mock.timers.tick(60_000);
+	await checkDraftOrders();
+	assert.deepEqual(homeUpdates, ["unavailable", "unavailable"]);
+	assert.equal(errorLog.mock.callCount(), 1);
+	assert.deepEqual(errorLog.mock.calls[0]?.arguments, [
+		"Scheduled draft order checks failed.",
+		{ accounts: 2, failedLunchChecks: 2, failedHomeUpdates: 1 },
+	]);
+	feedrAvailable = true;
+	testContext.mock.timers.tick(5 * 60_000);
+	await checkDraftOrders();
+	assert.deepEqual(homeUpdates, [
+		"unavailable",
+		"unavailable",
+		"ready",
+		"ready",
+	]);
+	assert.equal(errorLog.mock.callCount(), 1);
+});
+
+test("Two servers check a due lunch only once in their Slack workspace and can retry after an interruption", async (testContext) => {
+	const errorLog = testContext.mock.method(console, "error", () => {});
+	testContext.mock.timers.enable({
+		apis: ["Date"],
+		now: new Date("2026-12-18T08:59Z"),
+	});
+	await using database = await openDatabase(
+		await createTestDatabase(testContext),
+	);
+	const accounts = createAccountAccess(
+		database,
+		await newFeedrSessionKey(),
+		async () => createSampleLunchPlan(),
+	);
+	const otherWorkspaceMember = {
+		...member,
+		workspaceId: "T2",
+	} satisfies SlackMember;
+	await accounts.connect(member, verifiedFeedrAccount);
+	await accounts.connect(otherWorkspaceMember, {
+		...verifiedFeedrAccount,
+		userId: "F2",
+	});
+	const attemptedChecks: SlackMember[] = [];
+	const checkDueLunches = (workspaceId: string) =>
+		prepareDueDraftOrders(
+			database,
+			{
+				async prepareScheduledDraftOrders(slackMember) {
+					attemptedChecks.push(slackMember);
+					throw new Error("Server stopped before saving the lunch plan");
+				},
+			},
+			workspaceId,
+			async () => assert.fail("An interrupted check has no plan to publish"),
+		);
+	testContext.mock.timers.tick(60_000);
+	await Promise.all([
+		checkDueLunches(member.workspaceId),
+		checkDueLunches(member.workspaceId),
+	]);
+	assert.deepEqual(attemptedChecks, [member]);
+	await checkDueLunches(otherWorkspaceMember.workspaceId);
+	assert.deepEqual(attemptedChecks, [member, otherWorkspaceMember]);
+	testContext.mock.timers.tick(5 * 60_000);
+	await checkDueLunches(member.workspaceId);
+	assert.deepEqual(attemptedChecks, [member, otherWorkspaceMember, member]);
+	assert.equal(errorLog.mock.callCount(), 3);
+});
+
+test("a new Feedr account starts at 09:00 and switching back restores the original account’s 08:30 draft order schedule", async (testContext) => {
+	testContext.mock.timers.enable({
+		apis: ["Date"],
+		now: new Date("2027-03-16T10:00Z"),
+	});
+	await using database = await openDatabase(
+		await createTestDatabase(testContext),
+	);
+	const accounts = createAccountAccess(
+		database,
+		await newFeedrSessionKey(),
+		async () => createSampleLunchPlan(),
+	);
+	await accounts.connect(member, verifiedFeedrAccount);
+	const original = await accounts.currentLink(member);
+	assert(original);
+	await accounts.saveDraftOrderSchedule(
+		member,
+		original.linkId,
+		{ time: "09:00", timeZone: "Europe/London" },
+		"08:30",
+	);
+	const newAccount = {
+		...verifiedFeedrAccount,
+		userId: "F2",
+		timeZone: "America/New_York",
+	} satisfies FeedrSignIn;
+	assert.equal(
+		await accounts.connect(member, newAccount, original),
+		"connected",
+	);
+	const otherLink = await accounts.currentLink(member);
+	assert(otherLink);
+	const otherSchedule = await database
+		.selectFrom("account")
+		.select(["draft_order_schedule_time", "next_draft_order_check_at"])
+		.where("slack_link_id", "=", otherLink.linkId)
+		.executeTakeFirstOrThrow();
+	assert.deepEqual(otherSchedule, {
+		draft_order_schedule_time: "09:00:00",
+		next_draft_order_check_at: new Date("2027-03-16T13:00Z"),
+	});
+	assert.equal(
+		await accounts.connect(member, verifiedFeedrAccount, otherLink),
+		"connected",
+	);
+	const restored = await accounts.currentLink(member);
+	assert(restored);
+	assert.deepEqual(
+		await accounts.getDraftOrderSchedule(member, restored.linkId),
+		{ time: "08:30", timeZone: "Europe/London" },
+	);
+	assert.equal(
+		await accounts.saveDraftOrderSchedule(
+			member,
+			original.linkId,
+			{ time: "08:30", timeZone: "Europe/London" },
+			"10:00",
+		),
+		undefined,
+	);
 });
 
 test("if a Slack member tries to switch to two different Feedr accounts at once, only one switch succeeds", async (testContext) => {

@@ -14,6 +14,9 @@ export async function up(database: Kysely<unknown>) {
 		.addColumn("slack_linked_at", "timestamptz")
 		.addColumn("encrypted_feedr_session", "bytea")
 		.addColumn("feedr_profile_fingerprint", "bytea")
+		.addColumn("office_time_zone", "text", (column) => column.notNull())
+		.addColumn("draft_order_schedule_time", "time")
+		.addColumn("next_draft_order_check_at", "timestamptz")
 		// ISO weekdays run from Monday (1) to Sunday (7).
 		.addColumn("office_days", sql`smallint[]`, (column) =>
 			column.notNull().defaultTo(sql`'{1,2,3,4,5}'::smallint[]`),
@@ -32,6 +35,11 @@ export async function up(database: Kysely<unknown>) {
 			"feedr_session_requires_link",
 			sql`encrypted_feedr_session is null or slack_link_id is not null`,
 		)
+		.addCheckConstraint(
+			"draft_order_check_matches_schedule_and_session",
+			sql`(next_draft_order_check_at is not null) =
+				(draft_order_schedule_time is not null and encrypted_feedr_session is not null)`,
+		)
 		.addUniqueConstraint("one_link_per_feedr_account", [
 			"feedr_company_id",
 			"feedr_user_id",
@@ -40,5 +48,12 @@ export async function up(database: Kysely<unknown>) {
 			"slack_workspace_id",
 			"slack_user_id",
 		])
+		.execute();
+
+	await database.schema
+		.createIndex("due_draft_order_checks")
+		.on("account")
+		.columns(["slack_workspace_id", "next_draft_order_check_at"])
+		.where("next_draft_order_check_at", "is not", null)
 		.execute();
 }

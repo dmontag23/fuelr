@@ -3,6 +3,10 @@ import {
 	type FeedrProfile,
 	missingProfileSettings,
 } from "#src/lunch/restrictions.ts";
+import {
+	draftOrderScheduleAction,
+	draftOrderScheduleLabel,
+} from "./draft-order-schedule.ts";
 import { foodLabelName, profileSettingNames } from "./food-labels.ts";
 import { boldText, optionList, planContext, richTextBlock } from "./format.ts";
 import { refreshPlanAction } from "./home.ts";
@@ -31,7 +35,7 @@ export function privacyView(estimatesEnabled: boolean): ModalView {
 				boldText("Your lunch plan"),
 				{
 					type: "text",
-					text: "\nfuelr saves your office days, nutrition goals, draft orders, and order details. It reads your allergies and dietary preferences from Feedr.",
+					text: "\nfuelr saves your office days, draft order schedule, nutrition goals, and details of draft and placed orders. It reads your allergies and dietary preferences from Feedr.",
 				},
 			]),
 			richTextBlock([
@@ -87,7 +91,7 @@ export const disconnectFeedrButton = {
 		title: { type: "plain_text", text: "Disconnect Feedr?" },
 		text: {
 			type: "plain_text",
-			text: "This disconnects Feedr from fuelr on Slack. Once you confirm, daily meal drafts and notifications will stop for your current Feedr account. Your preferences, upcoming drafts, and skipped days are saved. Orders already on Feedr stay as they are.",
+			text: "Disconnecting pauses your draft order schedule. When you reconnect, fuelr restores your schedule, preferences, drafts, and skipped days. Orders already on Feedr stay as they are.",
 		},
 		confirm: { type: "plain_text", text: "Disconnect Feedr" },
 		deny: { type: "plain_text", text: "Cancel" },
@@ -106,6 +110,11 @@ export const settingsView = {
 					type: "button",
 					action_id: officeDaysAction,
 					text: { type: "plain_text", text: officeDaysLabel },
+				},
+				{
+					type: "button",
+					action_id: draftOrderScheduleAction,
+					text: { type: "plain_text", text: draftOrderScheduleLabel },
 				},
 				{
 					type: "button",

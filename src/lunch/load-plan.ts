@@ -1,17 +1,23 @@
 import { createHmac } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { type Insertable, type Kysely, sql } from "kysely";
+import { type Insertable, type Kysely, sql, type Updateable } from "kysely";
 import type { LoadLunchPlan } from "#src/accounts/account-access.ts";
 import type { Database } from "#src/database/postgres.ts";
 import { readConnectedFeedrUser } from "#src/feedr/account.ts";
 import type { LunchAvailability } from "./availability.ts";
+import { nextDraftOrderCheck } from "./draft-order-schedule.ts";
 import {
 	type EstimateNutrition,
 	type MenuServing,
 	selectedServings,
 	vendorServings,
 } from "./nutrition-estimates.ts";
-import { isPausedDay, isPlannedDay, planOfficeDays } from "./office-days.ts";
+import {
+	isPausedDay,
+	isPlannedDay,
+	planOfficeDays,
+	scheduleForDate,
+} from "./office-days.ts";
 import {
 	type LunchOrder,
 	type OrderedItem,
@@ -57,6 +63,33 @@ function draftCheckIncomplete(day: LunchDay) {
 	);
 }
 
+function canStillPrepareLunch(
+	day: LunchDay,
+	officeDays: readonly number[],
+	exceptions: ReadonlyMap<string, boolean>,
+) {
+	if (day.status === "order-unknown") return true;
+	if (day.status === "draft") return true;
+	if (day.status !== "unknown" && day.status !== "scheduled") return false;
+	if (
+		day.status === "scheduled" &&
+		!day.deliveries.some(
+			(delivery) => delivery.status === "open" || delivery.status === "unknown",
+		)
+	)
+		return false;
+	// If Feedr omitted the menu, the day has no buttons or schedule yet.
+	// A skipped date still needs to stay out of the retry.
+	return isPlannedDay(
+		day.schedule ??
+			scheduleForDate(
+				day.date,
+				officeDays,
+				exceptions.get(day.date.toString()),
+			),
+	);
+}
+
 // A new protein target can change the figures shown on Home without changing the food.
 function draftContents(draft: SavedDraft | undefined) {
 	if (draft)
@@ -82,10 +115,23 @@ export function createLunchPlanLoader(
 	profileCheckKey: ArrayBuffer,
 	estimateNutrition?: EstimateNutrition,
 ): LoadLunchPlan {
-	return async (account, saveFeedrSession, verifiedUser, changes) => {
-		const goalChanges = changes && "byDate" in changes ? changes : undefined;
+	return async (account, saveFeedrSession, verifiedUser, request) => {
+		const scheduled = request && "retryAt" in request ? request : undefined;
+		const goalChanges = request && "byDate" in request ? request : undefined;
 		const officeDaysChange =
-			changes && !("byDate" in changes) ? changes : undefined;
+			request && ("officeDays" in request || "previousSchedule" in request)
+				? request
+				: undefined;
+		// Turning off or rescheduling a check while Feedr responds also
+		// invalidates that run. It must not save drafts or start another retry.
+		const planOwner = {
+			id: account.accountId,
+			slack_link_id: account.linkId,
+			...(scheduled && {
+				draft_order_schedule_time: scheduled.scheduleTime,
+				next_draft_order_check_at: scheduled.retryAt,
+			}),
+		};
 		// A second server can start a refresh while Feedr is responding.
 		// Check the revision before saving so a late reply can’t replace the newer plan.
 		const planCheck = await database
@@ -93,8 +139,7 @@ export function createLunchPlanLoader(
 			.set((expression) => ({
 				plan_revision: expression("plan_revision", "+", 1),
 			}))
-			.where("id", "=", account.accountId)
-			.where("slack_link_id", "=", account.linkId)
+			.where((where) => where.and(planOwner))
 			.where("encrypted_feedr_session", "is not", null)
 			.returning([
 				"plan_revision",
@@ -107,9 +152,8 @@ export function createLunchPlanLoader(
 		const currentAccount = (connection: Kysely<Database>) =>
 			connection
 				.selectFrom("account")
-				.select("id")
-				.where("id", "=", account.accountId)
-				.where("slack_link_id", "=", account.linkId)
+				.select(["office_time_zone", "draft_order_schedule_time"])
+				.where((where) => where.and(planOwner))
 				.where("plan_revision", "=", planCheck.plan_revision);
 
 		const user = await readConnectedFeedrUser(
@@ -141,7 +185,7 @@ export function createLunchPlanLoader(
 			account_id: account.accountId,
 			feedr_office_id: officeId,
 		};
-		if (changes && "officeId" in changes && changes.officeId !== officeId)
+		if (request && "officeId" in request && request.officeId !== officeId)
 			return "stale";
 
 		const savedLunches = await database
@@ -377,24 +421,18 @@ export function createLunchPlanLoader(
 				!!estimateNutrition,
 			);
 
+			const accountChanges: Updateable<Database["account"]> = {};
 			if (goalChanges) {
 				for (const date of goalChanges.byDate.keys()) {
 					if (!checkedDays.some((day) => day.date.toString() === date))
 						return "stale";
 				}
 				if (goalChanges.defaults)
-					await transaction
-						.updateTable("account")
-						.set({ nutrition_goals: JSON.stringify(defaultNutritionGoals) })
-						.where("id", "=", account.accountId)
-						.execute();
+					accountChanges.nutrition_goals = JSON.stringify(
+						defaultNutritionGoals,
+					);
 			}
-			if (weeklyChange)
-				await transaction
-					.updateTable("account")
-					.set({ office_days: officeDays })
-					.where("id", "=", account.accountId)
-					.execute();
+			if (weeklyChange) accountChanges.office_days = officeDays;
 
 			// Restoring the same food must not reactivate a review on another device.
 			if (reviewIdsToClose.length)
@@ -425,12 +463,34 @@ export function createLunchPlanLoader(
 					),
 				};
 			});
+			const incompleteDays = days.filter(
+				(day) => day.partialMenu || draftCheckIncomplete(day),
+			);
 			const hasFailedChecks =
 				!lunchCalendar ||
 				!lunchOrders ||
 				!currentProfileFingerprint ||
 				user.hasLunchReadErrors ||
-				days.some((day) => day.partialMenu || draftCheckIncomplete(day));
+				incompleteDays.length > 0;
+
+			if (scheduled || connection.office_time_zone !== timeZone) {
+				const nextRun = nextDraftOrderCheck(
+					connection.draft_order_schedule_time,
+					timeZone,
+				);
+				const retryNeeded =
+					!lunchCalendar ||
+					!lunchOrders ||
+					(hasFailedChecks && !incompleteDays.length) ||
+					incompleteDays.some((day) =>
+						canStillPrepareLunch(day, officeDays, exceptions),
+					);
+				accountChanges.office_time_zone = timeZone;
+				accountChanges.next_draft_order_check_at =
+					scheduled && retryNeeded && nextRun && scheduled.retryAt < nextRun
+						? scheduled.retryAt
+						: nextRun;
+			}
 
 			const updatedLunches: Insertable<Database["lunch"]>[] = [];
 			const obsoleteDraftDates: string[] = [];
@@ -490,16 +550,16 @@ export function createLunchPlanLoader(
 			if (profileChanged) {
 				// A failed menu read leaves the previous draft in place. Reconsider
 				// it against the new restrictions the next time Feedr responds.
+				accountChanges.feedr_profile_fingerprint = draftsToRecheck.size
+					? null
+					: currentProfileFingerprint;
+			}
+			if (Object.keys(accountChanges).length)
 				await transaction
 					.updateTable("account")
-					.set({
-						feedr_profile_fingerprint: draftsToRecheck.size
-							? null
-							: currentProfileFingerprint,
-					})
+					.set(accountChanges)
 					.where("id", "=", account.accountId)
 					.execute();
-			}
 			if (obsoleteDraftDates.length) {
 				await transaction
 					.deleteFrom("lunch")

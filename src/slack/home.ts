@@ -15,6 +15,7 @@ import {
 	type LunchPlan,
 	priceLunch,
 } from "#src/lunch/plan.ts";
+import { draftOrderScheduleLabel } from "./draft-order-schedule.ts";
 import {
 	formatDeliveryDate,
 	formatItemDescription,
@@ -103,7 +104,7 @@ export const homeHelp = {
 			type: "section",
 			text: {
 				type: "plain_text",
-				text: "fuelr helps you plan office lunches on Feedr. Delivery times and ordering deadlines use your office’s time zone.",
+				text: "fuelr helps you plan office lunches on Feedr. Your draft order schedule, delivery times, and ordering deadlines use your office’s time zone.",
 			},
 		},
 		{
@@ -113,6 +114,7 @@ export const homeHelp = {
 				text: [
 					"*Refresh plan* checks Feedr for changes and prepares any new draft orders. It never places an order.",
 					`In *Settings → ${officeDaysLabel}*, choose which days of the week you want lunch at the office.`,
+					`In *Settings → ${draftOrderScheduleLabel}*, choose when fuelr prepares drafts each day or turn off the daily schedule.`,
 					"On Home, choose *Plan this day* to request a draft lunch order or *Skip this day* if you don’t need lunch. Your choice applies only to the date on that card.",
 					`Set your default goals in *Settings → ${nutritionGoalsLabel}*. To change them for one lunch, choose *${editGoalsLabel}* on its card.`,
 					`*${statusLabels.draft}*\nfuelr checks your credit, allergies, and dietary preferences before suggesting a main. You haven’t ordered it yet.`,

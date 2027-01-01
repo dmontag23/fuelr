@@ -178,10 +178,10 @@ export class SignIns {
 				if (hasExpired(signIn)) return this.#finish(signIn, "expired");
 				if (typeof account === "string") return this.#finish(signIn, account);
 				const { verifiedUser, feedrSession } = account;
-				const { userId, companyId } = verifiedUser;
+				const { userId, companyId, timeZone } = verifiedUser;
 				const status = await this.#connect(
 					member,
-					{ userId, companyId, feedrSession },
+					{ userId, companyId, feedrSession, timeZone },
 					signIn.expectedLink,
 				);
 				return this.#finish(signIn, status, verifiedUser);

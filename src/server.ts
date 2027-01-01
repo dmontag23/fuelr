@@ -13,6 +13,7 @@ import { SignIns } from "#src/accounts/sign-in.ts";
 import { feedrSignInRouter } from "#src/browser/feedr-sign-in.ts";
 import { openDatabase } from "#src/database/postgres.ts";
 import { checkDuePurchases } from "#src/lunch/check-purchases.ts";
+import { prepareDueDraftOrders } from "#src/lunch/draft-order-schedule.ts";
 import { createLunchPlanLoader } from "#src/lunch/load-plan.ts";
 import { createOrderReviews } from "#src/lunch/order-reviews.ts";
 import { createNutritionEstimator } from "#src/openai/nutrition.ts";
@@ -88,11 +89,12 @@ export async function createService(
 		"/connect",
 		feedrSignInRouter(signIns, publicUrl.origin, slack.updateSignInHome),
 	);
-	let purchaseTimer: NodeJS.Timeout | undefined;
-	let activeChecks: Promise<void> | undefined;
-	function checkPurchases() {
-		if (activeChecks) return;
-		activeChecks = checkDuePurchases(
+	let workTimer: NodeJS.Timeout | undefined;
+	let purchaseChecks: Promise<void> | undefined;
+	let scheduledDraftOrderChecks: Promise<void> | undefined;
+	function checkDueWork() {
+		// Slow menu reads must not delay a check for an order Feedr may have accepted.
+		purchaseChecks ??= checkDuePurchases(
 			database,
 			accounts,
 			slack.workspaceId,
@@ -100,21 +102,39 @@ export async function createService(
 		)
 			.catch(() => console.error("Could not finish checking Feedr orders."))
 			.finally(() => {
-				activeChecks = undefined;
+				purchaseChecks = undefined;
+			});
+		scheduledDraftOrderChecks ??= prepareDueDraftOrders(
+			database,
+			accounts,
+			slack.workspaceId,
+			slack.publishScheduledLunchPlan,
+		)
+			.catch(() =>
+				console.error(
+					"Could not load the draft order schedules due for a check.",
+				),
+			)
+			.finally(() => {
+				scheduledDraftOrderChecks = undefined;
 			});
 	}
 
 	return {
 		async start(...args: Parameters<typeof slack.start>) {
 			const server = await slack.start(...args);
-			checkPurchases();
-			purchaseTimer = setInterval(checkPurchases, 2000).unref();
+			checkDueWork();
+			workTimer = setInterval(checkDueWork, 2000).unref();
 			return server;
 		},
 		async stop() {
-			clearInterval(purchaseTimer);
+			clearInterval(workTimer);
 			try {
-				await Promise.all([slack.stop(), activeChecks]);
+				await Promise.all([
+					slack.stop(),
+					purchaseChecks,
+					scheduledDraftOrderChecks,
+				]);
 			} finally {
 				await database.destroy();
 			}

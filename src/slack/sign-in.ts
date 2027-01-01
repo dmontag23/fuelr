@@ -1,11 +1,38 @@
 import type { Button, HomeView, RichTextBlock } from "@slack/types";
 import type { FeedrLink } from "#src/accounts/account-access.ts";
 import { type SignInPrompt, signInPurpose } from "#src/accounts/sign-in.ts";
+import { defaultDraftOrderScheduleTime } from "#src/lunch/draft-order-schedule.ts";
 import { formatSlackTime } from "./format.ts";
 import { disconnectFeedrButton } from "./settings.ts";
 
 export const connectFeedrAction = "connect_feedr";
 export const cancelSignInAction = "cancel_sign_in";
+
+// Wait until the user returns before issuing a short-lived sign-in code.
+export const draftOrderSchedulePausedView = {
+	type: "home",
+	blocks: [
+		{
+			type: "section",
+			text: {
+				type: "plain_text",
+				text: "Your Feedr sign-in expired. Reconnect the same account to resume daily draft orders.",
+			},
+		},
+		{
+			type: "actions",
+			elements: [
+				{
+					type: "button",
+					action_id: connectFeedrAction,
+					text: { type: "plain_text", text: "Reconnect Feedr" },
+					style: "primary",
+				},
+				disconnectFeedrButton,
+			],
+		},
+	],
+} satisfies HomeView;
 
 const retryMessages = {
 	"invalid-credentials": "Feedr didn’t accept that email and password.",
@@ -45,14 +72,14 @@ export function signInView(
 		if (purpose === "reconnect") {
 			const reason = retryReason
 				? retryMessages[retryReason]
-				: "Your Feedr sign-in expired. Daily meal drafts are paused.";
+				: "Your Feedr sign-in expired. Lunch planning is paused.";
 			instructions =
 				reason +
 				"\n\nEnter this code in your browser, then sign in to the same Feedr account.";
 		} else if (purpose === "switch") {
 			instructions = [
 				retryReason && retryMessages[retryReason],
-				"When you complete the switch, fuelr will disconnect the Feedr account you’re leaving and turn off its daily meal drafts and notifications.",
+				"Switching disconnects your current Feedr account. If you switch back, fuelr restores its draft order schedule.",
 				"Enter this code in your browser, then enter the email and password for another Feedr account.",
 			]
 				.filter(Boolean)
@@ -61,8 +88,7 @@ export function signInView(
 			instructions = `${retryMessages[retryReason]}\n\nWhen you try again, your browser will ask for this new code to confirm your Slack account.`;
 		} else {
 			heading = "🍱 Welcome to fuelr";
-			instructions =
-				"Plan office lunches on Feedr. You’ll review each order before it’s placed.\n\nWhen you connect Feedr, your browser will ask for a code to confirm this Slack account is yours.";
+			instructions = `Plan office lunches on Feedr. For new accounts, fuelr prepares draft orders every day at ${defaultDraftOrderScheduleTime} in your office’s time zone. You’ll review each order before it’s placed on Feedr.\n\nWhen you connect Feedr, your browser will ask for a code to confirm this Slack account is yours.`;
 		}
 		deadline = `Code expires at ${formatSlackTime(new Date(prompt.expiresAt))}`;
 		const buttonLabel = {

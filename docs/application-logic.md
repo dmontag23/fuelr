@@ -197,6 +197,8 @@ Only the confirmation on the review gives permission. Closing it or typing “ye
 
 ## When does fuelr send a private update?
 
+**Remember each choice.** A new Feedr account starts with daily draft orders at 09:00 and private updates on. Disconnecting pauses checks and discards unsent messages. When the user reconnects, restore the saved schedule and update preference. Only future checks can trigger a new summary.
+
 **Prepare and save.** The timer uses [office time](user-stories.md#case-08). It retries unfinished scheduled checks while the dates are still relevant and daily preparation is enabled. Save changed lunches and any [pending updates](data-model.md#updates) together. When the user signs in, opens **Home**, or chooses **Refresh plan**, show the updated plan in Home without sending a separate message.
 
 **Send one summary.** With **Private lunch updates** on, combine new drafts, replacements, changes to placed orders, and eligible offers from one check. Keep multiple changes to one lunch together. A price drop alone stays quiet. For a notification covering just Monday, initialise the thread to Monday. A [two-day summary](user-stories.md#case-09) starts without a default date.
@@ -285,11 +287,11 @@ Open a group to find the operation responsible for a decision. Each number links
 | [02 · Save a draft](user-stories.md#case-02)    | Plan          | Preview Greens on a laptop. Home on a phone shows Rice until the save. Feedr still has no order.                                                                                 |
 | [03 · Date and intent](user-stories.md#case-03) | Check → Plan  | Ask which Monday or orange item when unclear. A comparison clears the date. Answering “Tuesday” sets it for later replies. Undo targets the original edit. Editors only preview. |
 | [04 · Office time](user-stories.md#case-04)     | Check → Plan  | “Today” follows London time. Compare both vendors and use only one vendor and delivery window per lunch.                                                                         |
-| [05 · Change account](user-stories.md#case-05)  | Check         | Reject a second Slack member. Switching disables old buttons. Expiry preserves settings. After disconnect, recheck future drafts on reconnect and leave automatic work off.      |
+| [05 · Change account](user-stories.md#case-05)  | Check         | Reject a second Slack member. Switching disables old buttons. On reconnect, recheck lunches and restore the saved schedule and update preference.                                |
 | [06 · Privacy](user-stories.md#case-06)         | Check → Plan  | Use a private conversation. Explain what may be shared. If language help fails, allow manual edits, explain missing estimates, and omit slaw if its dressing can’t be checked.   |
-| [07 · Office days](user-stories.md#case-07)     | Plan → Review | Start with all service days. Allow one extra Thursday. Removing Tuesdays excludes drafts. Each ordered Tuesday requires its own decision before cancellation.                    |
+| [07 · Office days](user-stories.md#case-07)     | Plan → Review | Start with Monday to Friday. Allow one extra Thursday. Removing Tuesdays excludes drafts. Each ordered Tuesday requires its own decision before cancellation.                    |
 | [08 · Daily check](user-stories.md#case-08)     | Check → Plan  | Use 09:00 at the office even while traveling. If 08:30 fails to save, show 09:00. With daily preparation off, **Home** and **Refresh plan** still prepare drafts.                |
-| [09 · Updates](user-stories.md#case-09)         | Plan          | Group dates into one private summary. Retry only current, unseen changes. No repeat after quiet hours or a manual refresh. Reading a message never orders food.                  |
+| [09 · Updates](user-stories.md#case-09)         | Plan          | Start with updates on. Group dates in one summary. Retry only current, unseen changes. No repeat after quiet hours or a manual refresh. Reading never orders food.               |
 | [10 · Missing draft](user-stories.md#case-10)   | Check         | Distinguish no service, unpublished menu, missing time, no dishes, closed ordering, and a passed deadline. Show a deadline only if supplied.                                     |
 | [11 · Incomplete data](user-stories.md#case-11) | Check         | Hide unverified food. Keep other dates usable. Let the user retry from Home. A failed visit schedules no work.                                                                   |
 

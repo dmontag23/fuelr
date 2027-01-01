@@ -23,6 +23,7 @@ import type {
 	SignInUpdate,
 	SlackHomeTarget,
 } from "#src/accounts/sign-in.ts";
+import type { ScheduledDraftOrderResult } from "#src/lunch/draft-order-schedule.ts";
 import type { EstimateNutrition } from "#src/lunch/nutrition-estimates.ts";
 import type {
 	SingleDayChange,
@@ -35,6 +36,14 @@ import type {
 	NutritionGoalChanges,
 } from "#src/lunch/plan.ts";
 import { updateDialog } from "./dialog.ts";
+import {
+	draftOrderScheduleAction,
+	draftOrderScheduleChange,
+	draftOrderScheduleLabel,
+	draftOrderScheduleResultView,
+	draftOrderScheduleView,
+	turnOffDraftOrderScheduleAction,
+} from "./draft-order-schedule.ts";
 import { planContext } from "./format.ts";
 import { submittedGoals } from "./goal-editor.ts";
 import {
@@ -84,6 +93,7 @@ import {
 import {
 	cancelSignInAction,
 	connectFeedrAction,
+	draftOrderSchedulePausedView,
 	signInView,
 } from "./sign-in.ts";
 
@@ -94,6 +104,8 @@ interface SlackOptions {
 		AccountAccess,
 		| "getMemberPlan"
 		| "getOfficeDays"
+		| "getDraftOrderSchedule"
+		| "saveDraftOrderSchedule"
 		| "saveLunchSettings"
 		| "getMemberMenu"
 		| "getMemberProfile"
@@ -345,6 +357,27 @@ export async function createSlackApp({
 			await publishCheckedPlan(member, { linkId, plan: result.data });
 	}
 
+	async function publishScheduledLunchPlan(
+		member: SlackMember,
+		result: ScheduledDraftOrderResult,
+	) {
+		if (signIns.pendingFeedrLink(member.userId)) return;
+		if (result.status === "ready")
+			return publishCheckedPlan(member, {
+				linkId: result.linkId,
+				plan: result.data,
+			});
+		if (result.status === "session-expired" || result.status === "unavailable")
+			await publishHomeView(member.userId, {
+				...(result.status === "session-expired"
+					? draftOrderSchedulePausedView
+					: planUnavailableView(
+							"fuelr couldn’t check Feedr for your daily draft orders. It will try again in a few minutes.",
+						)),
+				private_metadata: result.linkId,
+			});
+	}
+
 	async function updateSignInHome({
 		target,
 		status,
@@ -431,6 +464,92 @@ export async function createSlackApp({
 	});
 
 	app.action<BlockButtonAction>(
+		draftOrderScheduleAction,
+		async ({ ack, body }) => {
+			await ack();
+			const connection = await getConnectionForButton(body);
+			if (!connection) return;
+			const { linkId } = connection.feedrLink;
+			const schedule = await accounts.getDraftOrderSchedule(
+				connection.target.member,
+				linkId,
+			);
+			if (!schedule) return;
+			await client.views.open({
+				trigger_id: body.trigger_id,
+				view: draftOrderScheduleView(linkId, schedule),
+			});
+		},
+	);
+
+	async function saveDraftOrderSchedule(
+		userId: string,
+		viewId: string,
+		change: ReturnType<typeof draftOrderScheduleChange>,
+		hash?: string,
+	) {
+		if (!change) {
+			await updateDialog(
+				client,
+				viewId,
+				hash,
+				lunchDialogMessage(
+					`Close this dialog and reopen Settings → ${draftOrderScheduleLabel} to try again.`,
+					"Changes not saved",
+				),
+			);
+			return;
+		}
+		const { linkId, previous, time } = change;
+		const current = await accounts
+			.saveDraftOrderSchedule({ workspaceId, userId }, linkId, previous, time)
+			.catch(() => undefined);
+		await updateDialog(
+			client,
+			viewId,
+			hash,
+			draftOrderScheduleResultView(
+				{ timeZone: previous.timeZone, time },
+				current,
+			),
+		);
+	}
+
+	app.view<ViewSubmitAction>(
+		{ callback_id: draftOrderScheduleAction, type: "view_submission" },
+		async ({ ack, body, view }) => {
+			await ack({
+				response_action: "update",
+				view: lunchDialogMessage(
+					"Saving your schedule…",
+					draftOrderScheduleLabel,
+				),
+			});
+			await saveDraftOrderSchedule(
+				body.user.id,
+				view.id,
+				draftOrderScheduleChange(view.private_metadata, {
+					values: view.state.values,
+				}),
+			);
+		},
+	);
+
+	app.action<BlockButtonAction>(
+		turnOffDraftOrderScheduleAction,
+		async ({ ack, body }) => {
+			await ack();
+			if (body.view?.type !== "modal") return;
+			await saveDraftOrderSchedule(
+				body.user.id,
+				body.view.id,
+				draftOrderScheduleChange(body.view.private_metadata, "turn-off"),
+				body.view.hash,
+			);
+		},
+	);
+
+	app.action<BlockButtonAction>(
 		changeDayPlanAction,
 		async ({ ack, body, action }) => {
 			await ack();
@@ -451,7 +570,9 @@ export async function createSlackApp({
 				);
 				return;
 			}
-			await publishHome({ ...request, homeHash: body.view?.hash });
+			// A scheduled check can refresh Home while a skip is being saved.
+			// Publish the new plan even when that replaced the original card.
+			await publishHome(request);
 		},
 	);
 
@@ -993,6 +1114,7 @@ export async function createSlackApp({
 		updateSignInHome,
 		workspaceId,
 		refreshPurchaseHome,
+		publishScheduledLunchPlan,
 		start: app.start.bind(app),
 		async stop() {
 			await app.stop();

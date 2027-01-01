@@ -28,6 +28,9 @@ export interface Database {
 		slack_linked_at: Date | null;
 		encrypted_feedr_session: Buffer | null;
 		feedr_profile_fingerprint: Buffer | null;
+		office_time_zone: string;
+		draft_order_schedule_time: string | null;
+		next_draft_order_check_at: Date | null;
 		office_days: Generated<readonly number[]>;
 		plan_revision: Generated<number>;
 		nutrition_goals: JSONColumnType<

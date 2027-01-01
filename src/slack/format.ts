@@ -1,6 +1,7 @@
 import type {
 	ContextBlock,
 	RichTextBlock,
+	RichTextElement,
 	RichTextText,
 	SectionBlock,
 } from "@slack/types";
@@ -32,7 +33,7 @@ export function boldText(text: string): RichTextText {
 	return { type: "text", text, style: { bold: true } };
 }
 
-export function richTextBlock(elements: RichTextText[]): RichTextBlock {
+export function richTextBlock(elements: RichTextElement[]): RichTextBlock {
 	return {
 		type: "rich_text",
 		elements: [{ type: "rich_text_section", elements }],

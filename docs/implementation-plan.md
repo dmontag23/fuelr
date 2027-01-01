@@ -56,7 +56,7 @@ Choose **Connect Feedr** once. Type or paste the code from Home and sign in. Res
 
 ### B3 · Disconnect or switch accounts
 
-Both actions retire the current link on every device. A switch verifies the target before replacing the link in one transaction. Disconnect removes the session. Keep saved choices with the Feedr account. When adding schedules and messages, verify that disconnecting stops both and reconnecting leaves them off.
+Both actions retire the current link on every device. A switch verifies the target before replacing the link in one transaction. Disconnect removes the session and stops scheduled checks and private updates. Keep the user’s choices with the Feedr account, including the draft order schedule and private update setting.
 
 - Cancel a switch and keep A. Switch A → B → A. A button issued before the first switch can no longer open the plan. Disconnect on a phone and check that the laptop loses access too. [05](user-stories.md#case-05)
 
@@ -191,12 +191,19 @@ Start with Monday to Friday selected. Allow any combination of office days, incl
 - Check the default week, add Saturday, and remove Tuesday. Tuesday’s draft disappears. An ordered Tuesday stays visible. [07](user-stories.md#case-07)
 - Restore a skipped Monday. After cancelling a lunch on Feedr, request a new draft from the cancellation dialog. Check that neither action places an order. [33](user-stories.md#case-33) · [44](user-stories.md#case-44)
 
-### F2 · Prepare lunches on office time
+### F2 · Schedule draft orders in the delivery office’s time zone
 
-Let the user set a daily time at the [delivery office](technology-stack.md#office-time). Reuse the timer from D3. Save the next run with the result. A manual refresh leaves the schedule alone. If Feedr is unavailable, retry unfinished preparation while it is still useful. Keep successful dates available. Expiry pauses preparation. A failed settings save keeps the previous time.
+Start daily preparation at 09:00 in the [delivery office](technology-stack.md#office-time) when the user first connects Feedr. Let the user change the time or turn it off. Reuse the timer from D3. Save the next run with the result. A manual refresh leaves the schedule alone. If Feedr is unavailable, retry unfinished preparation while it is still useful. Keep successful dates available. An expired sign-in, a disconnect, or a switch to another account pauses scheduled checks. Reconnecting restores the saved time or leaves the schedule off if the user turned it off. A failed settings save keeps the previous time.
 
 - Check 09:00 London time across a clock change and restart while the user is in New York. Skip Monday during the run. Check that Monday stays skipped. Turn preparation off and verify that opening Home still checks lunches. [04](user-stories.md#case-04) · [05](user-stories.md#case-05) · [08](user-stories.md#case-08) · [28](user-stories.md#case-28)
 - Fail Tuesday’s menu at 09:00 and restart. Monday stays ready. Tuesday recovers without a Home visit. Repeat with daily preparation turned off before recovery and verify that the retry stops.
+- Save 08:30, disconnect, and let 08:30 pass. Reconnect and check that Home loads immediately and the next scheduled check runs at 08:30 tomorrow. Switch accounts and back. Check that each account keeps its own time. Repeat with the schedule off. [05](user-stories.md#case-05) · [08](user-stories.md#case-08)
+
+### F2a · Show lunch times in Slack’s preferred clock format
+
+Use Slack’s 12-hour or 24-hour clock for ordering deadlines and delivery windows on Home, in menus, and when reviewing drafts or placed orders. Keep the delivery office’s time zone, even when the user travels. Use 24-hour time in the vendor dropdown because Slack requires plain text there.
+
+- Compare both clock formats on a Mac and an iPhone. For a London lunch, check that **Order by 10:00 AM** and **12:00 PM–12:30 PM** become **Order by 10:00** and **12:00–12:30**. Repeat from another time zone. Check a deadline on the previous day and two deliveries from the same vendor. [04](user-stories.md#case-04) · [10](user-stories.md#case-10) · [34](user-stories.md#case-34)
 
 ### F3 · Confirm several new orders together
 
@@ -212,9 +219,12 @@ For an account with updates enabled, group changes from a scheduled check. Inclu
 
 ### F5 · Deliver the summary and recover interrupted sends
 
-Enable **Private lunch updates** and the [read-only Messages tab](https://docs.slack.dev/reference/app-manifest/). Use `chat:write` to post one summary with Home’s review buttons. Add `im:history` for [checking the app’s DM](https://docs.slack.dev/reference/methods/conversations.history/) after a lost reply. Save the message reference with the included dates. Retire obsolete buttons and filter again before [retrying delivery](data-model.md#updates). If Slack’s reply is lost, check for the original message before resending. Switching off updates or disconnecting discards pending deliveries.
+Turn on **Private lunch updates** the first time a user connects a Feedr account. Explain this on Home before sign-in. Offer **Turn off updates** in each summary. Let the user turn updates on or off in **Settings**. Remember the choice for each Feedr account. Disconnecting or switching accounts discards pending updates. Reconnecting restores the saved choice for future updates only.
+
+Enable the [read-only Messages tab](https://docs.slack.dev/reference/app-manifest/). Use `chat:write` to post one summary with Home’s review buttons. Add `im:history` for [checking the app’s DM](https://docs.slack.dev/reference/methods/conversations.history/) after a lost reply. Save the message reference with the included dates. Retire obsolete buttons and filter again before [retrying delivery](data-model.md#updates). If Slack’s reply is lost, check for the original message before resending. Turning off updates discards pending deliveries.
 
 - Follow [the first journey](user-stories.md#story-1) from Friday’s message to Monday’s confirmed £18 salad lunch. Interrupt delivery after Slack accepts a two-date summary. Find the original, open both lunches from it, and confirm in the simulator. Test a refusal, a failed lookup, and turning updates off. Quiet hours never trigger another send. [05](user-stories.md#case-05) · [09](user-stories.md#case-09) · [35](user-stories.md#case-35)
+- Connect a new account. Check that sign-in sends no message. Have the next scheduled check prepare two new drafts and verify that one summary arrives. Disconnect with a summary pending, then reconnect. Only a new change should trigger a message, and only in the current Slack account. Turn updates off, switch accounts and back, and check that drafts still appear without a message. Turn updates back on and check the next change. [05](user-stories.md#case-05) · [09](user-stories.md#case-09)
 
 <a id="edit"></a>
 

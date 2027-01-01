@@ -21,6 +21,12 @@ import {
 import { readConnectedMenu } from "#src/feedr/lunch-menu.ts";
 import { readConnectedProfile } from "#src/feedr/profile.ts";
 import type { LunchAvailability } from "#src/lunch/availability.ts";
+import {
+	type DraftOrderSchedule,
+	defaultDraftOrderScheduleTime,
+	nextDraftOrderCheck,
+	type ScheduledDraftOrderCheck,
+} from "#src/lunch/draft-order-schedule.ts";
 import type { MenuRequest } from "#src/lunch/menu.ts";
 import type { OfficeDaysChange } from "#src/lunch/office-days.ts";
 import type { LunchOrderHistory } from "#src/lunch/orders.ts";
@@ -42,6 +48,8 @@ export interface VerifiedFeedrAccount {
 	userId: string;
 	feedrSession: string;
 }
+
+export type FeedrSignIn = VerifiedFeedrAccount & { timeZone: string };
 
 export interface FeedrLink {
 	linkId: string;
@@ -73,7 +81,7 @@ export type LoadLunchPlan = (
 	account: ConnectedAccount,
 	saveFeedrSession: (session: string) => Promise<void>,
 	verifiedUser?: VerifiedFeedrUser,
-	changes?: NutritionGoalChanges | OfficeDaysChange,
+	request?: NutritionGoalChanges | OfficeDaysChange | ScheduledDraftOrderCheck,
 ) => Promise<LunchPlan | "session-expired" | "stale" | undefined>;
 export type SignInResult =
 	"connected" | "already-linked" | "different-account" | "superseded";
@@ -85,6 +93,7 @@ const disconnectedAccountFields = {
 	slack_link_id: null,
 	slack_linked_at: null,
 	encrypted_feedr_session: null,
+	next_draft_order_check_at: null,
 } satisfies Updateable<Database["account"]>;
 
 function discardOpenReviews(
@@ -148,7 +157,7 @@ export function createAccountAccess(
 
 	async function connect(
 		member: SlackMember,
-		verified: VerifiedFeedrAccount,
+		verified: FeedrSignIn,
 		expectedLink?: FeedrLink,
 	): Promise<SignInResult> {
 		const feedrIdentity = {
@@ -167,6 +176,7 @@ export function createAccountAccess(
 		};
 		const connection = {
 			...link,
+			office_time_zone: verified.timeZone,
 			slack_linked_at: sql<Date>`current_timestamp`,
 			encrypted_feedr_session: await encryptFeedrSession(
 				feedrSessionKey,
@@ -183,6 +193,7 @@ export function createAccountAccess(
 					.select((select) => [
 						"id",
 						"slack_link_id",
+						"draft_order_schedule_time",
 						select("encrypted_feedr_session", "is", null).as("sessionExpired"),
 						select.and(slackIdentity).as("isCurrent"),
 						select.and(feedrIdentity).as("isTarget"),
@@ -218,13 +229,17 @@ export function createAccountAccess(
 				if (requestedAccount) {
 					await transaction
 						.updateTable("account")
-						.set(
-							currentAccount?.sessionExpired
-								? {
-										encrypted_feedr_session: connection.encrypted_feedr_session,
-									}
-								: connection,
-						)
+						.set({
+							...connection,
+							// Reconnecting after expiry keeps the original link and its start time.
+							slack_linked_at: currentAccount?.sessionExpired
+								? undefined
+								: connection.slack_linked_at,
+							next_draft_order_check_at: nextDraftOrderCheck(
+								requestedAccount.draft_order_schedule_time,
+								verified.timeZone,
+							),
+						})
 						.where("id", "=", requestedAccount.id)
 						.execute();
 					await transaction
@@ -238,7 +253,15 @@ export function createAccountAccess(
 				} else {
 					await transaction
 						.insertInto("account")
-						.values({ ...feedrIdentity, ...connection })
+						.values({
+							...feedrIdentity,
+							...connection,
+							draft_order_schedule_time: defaultDraftOrderScheduleTime,
+							next_draft_order_check_at: nextDraftOrderCheck(
+								defaultDraftOrderScheduleTime,
+								verified.timeZone,
+							),
+						})
 						.execute();
 				}
 				return "connected";
@@ -283,6 +306,7 @@ export function createAccountAccess(
 				.updateTable("account")
 				.set({
 					encrypted_feedr_session: replacement,
+					next_draft_order_check_at: replacement === null ? null : undefined,
 					// Reconnecting after expiry keeps the link. Discard any plan
 					// still loading with the expired session.
 					plan_revision:
@@ -322,12 +346,8 @@ export function createAccountAccess(
 			return { status: "stale" } as const;
 		if (link.sessionExpired)
 			return { status: "session-expired", linkId } as const;
-		if (!data || data === "session-expired") {
-			console.error(
-				"Could not load lunch data from the connected Feedr account.",
-			);
+		if (!data || data === "session-expired")
 			return { status: "unavailable", linkId } as const;
-		}
 		return { status: "ready", linkId, data } as const;
 	}
 
@@ -341,8 +361,15 @@ export function createAccountAccess(
 		member: SlackMember,
 		expectedLinkId: string | undefined,
 		readLunchData: ReadConnectedAccount<T>,
-		verifiedUser?: VerifiedFeedrUser,
-		sharedReads?: Map<string, LunchRead<T>>,
+		{
+			verifiedUser,
+			sharedReads,
+			logFailuresTogether,
+		}: {
+			verifiedUser?: VerifiedFeedrUser;
+			sharedReads?: Map<string, LunchRead<T>>;
+			logFailuresTogether?: boolean;
+		} = {},
 	) {
 		while (true) {
 			const account = await memberAccount(member)
@@ -377,7 +404,12 @@ export function createAccountAccess(
 			pendingLunchReads.set(linkId, loadingLunchData);
 			sharedReads?.set(linkId, loadingLunchData);
 			try {
-				return await loadingLunchData;
+				const result = await loadingLunchData;
+				if (result.status === "unavailable" && !logFailuresTogether)
+					console.error(
+						"Could not load lunch data from the connected Feedr account.",
+					);
+				return result;
 			} finally {
 				pendingLunchReads.delete(linkId);
 				sharedReads?.delete(linkId);
@@ -395,9 +427,74 @@ export function createAccountAccess(
 			expectedLinkId,
 			(account, saveSession) =>
 				loadLunchPlan(account, saveSession, verifiedUser),
-			verifiedUser,
-			pendingPlans,
+			{ verifiedUser, sharedReads: pendingPlans },
 		);
+	}
+
+	function prepareScheduledDraftOrders(
+		member: SlackMember,
+		linkId: string,
+		scheduled: ScheduledDraftOrderCheck,
+	) {
+		return readMemberLunchData(
+			member,
+			linkId,
+			(account, saveSession) =>
+				loadLunchPlan(account, saveSession, undefined, scheduled),
+			{ logFailuresTogether: true },
+		);
+	}
+
+	async function getDraftOrderSchedule(
+		member: SlackMember,
+		linkId: string,
+	): Promise<DraftOrderSchedule | undefined> {
+		const account = await memberAccount(member)
+			.select(["office_time_zone", "draft_order_schedule_time"])
+			.where("slack_link_id", "=", linkId)
+			.where("encrypted_feedr_session", "is not", null)
+			.executeTakeFirst();
+		if (account)
+			return {
+				timeZone: account.office_time_zone,
+				time: account.draft_order_schedule_time?.slice(0, 5) ?? null,
+			};
+	}
+
+	async function saveDraftOrderSchedule(
+		member: SlackMember,
+		linkId: string,
+		previous: DraftOrderSchedule,
+		time: string | null,
+	) {
+		if (time !== previous.time) {
+			const result = await database
+				.updateTable("account")
+				.set({
+					draft_order_schedule_time: time,
+					next_draft_order_check_at: nextDraftOrderCheck(
+						time,
+						previous.timeZone,
+					),
+				})
+				.where("slack_workspace_id", "=", member.workspaceId)
+				.where("slack_user_id", "=", member.userId)
+				.where("slack_link_id", "=", linkId)
+				.where("encrypted_feedr_session", "is not", null)
+				.where("office_time_zone", "=", previous.timeZone)
+				.where(
+					"draft_order_schedule_time",
+					previous.time === null ? "is" : "=",
+					previous.time,
+				)
+				.executeTakeFirst()
+				.catch(() => undefined);
+			if (result?.numUpdatedRows === 1n)
+				return { timeZone: previous.timeZone, time };
+		}
+		// Another device may have changed the schedule, or the write may have
+		// succeeded before the connection failed. Report what is actually saved.
+		return getDraftOrderSchedule(member, linkId);
 	}
 
 	async function getOfficeDays(member: SlackMember, expectedLinkId: string) {
@@ -482,6 +579,9 @@ export function createAccountAccess(
 		disconnect,
 		currentLink,
 		getMemberPlan,
+		prepareScheduledDraftOrders,
+		getDraftOrderSchedule,
+		saveDraftOrderSchedule,
 		getOfficeDays,
 		saveLunchSettings,
 		getMemberMenu,

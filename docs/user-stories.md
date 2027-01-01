@@ -151,7 +151,7 @@ While Example Kitchen is taking orders for Tuesday’s delivery, **Home** shows 
 
 Suppose you keep just the salad. Choose **Refresh plan** after ordering closes and the card shows **£11 total**. **View order** now highlights **£11 total**, with £7 unused credit underneath. Both screens also highlight the total if fuelr can’t confirm the balance or whether the vendor is still taking orders for that delivery.
 
-In **Home → Settings**, change office days, nutrition goals, and [private lunch updates](#case-09).
+The first time you connect a Feedr account, fuelr sets the [draft order schedule](#case-08) to 09:00 in your office’s time zone and turns on [private lunch updates](#case-09). You can change either setting, your office days, or your nutrition goals in **Home → Settings**.
 
 <a id="case-02"></a>
 
@@ -234,9 +234,9 @@ With a 50 g protein goal, the user sees [Example Kitchen’s £18 salad lunch](#
 
 ### 05 · Reconnect, switch accounts, or disconnect
 
-**Your sign-in expires.** fuelr pauses preparation and asks you to **Reconnect Feedr**. Sign back into the same account. fuelr checks Feedr and opens **Lunch plan**. Your preferences, daily preparation time, and notification settings stay as you left them.
+**Your sign-in expires.** fuelr pauses preparation and asks you to **Reconnect Feedr**. Sign back into the same account. fuelr checks Feedr and opens **Lunch plan**. Your preferences, draft order schedule, and notification settings stay as you left them.
 
-**You switch Feedr accounts.** Leave Monday’s £15 review open on a laptop. On a phone, choose **Home → Settings → Switch account**. fuelr explains that completing the switch will disconnect the Feedr account you’re leaving and turn off its daily meal drafts and notifications. If sign-in fails or you cancel, the current account stays connected. After a successful switch, your browser [takes you back to Slack](#case-01). Home shows the new account’s details and lunches. Settings now apply to the new account.
+**You switch Feedr accounts.** Leave Monday’s £15 review open on a laptop. On a phone, choose **Home → Settings → Switch account**. fuelr explains that switching disconnects your current Feedr account. Scheduled checks and private updates for that account stop until you switch back. If sign-in fails or you cancel, the current account stays connected. After a successful switch, your browser [takes you back to Slack](#case-01). Home shows the new account’s details and lunches. Each account keeps its own schedule and private update setting.
 
 An old **Place order** button can’t place an order or fetch the first account’s details, even if you later switch back. Reply “Add Water” in the old thread. fuelr asks which date you mean. Neither lunch changes. Messages already delivered may still be visible in Slack.
 
@@ -244,9 +244,11 @@ An old **Place order** button can’t place an order or fetch the first account�
 
 **You choose Disconnect Feedr.** Suppose you picked Water for Monday and skipped Wednesday. Before you disconnect, fuelr explains what will happen.
 
-> This disconnects Feedr from fuelr on Slack. Once you confirm, daily meal drafts and notifications will stop for your current Feedr account. Your preferences, upcoming drafts, and skipped days are saved. Orders already on Feedr stay as they are.
+> Disconnecting pauses your draft order schedule and private lunch updates. When you reconnect, fuelr restores your settings, drafts, and skipped days. Orders already on Feedr stay as they are.
 
-When you disconnect, fuelr removes its access to Feedr, disables old actions, and discards unsent alerts. Reconnect the same account before Monday. fuelr checks Feedr again, keeps Water if it still fits, and leaves Wednesday skipped. You can review Monday’s lunch right away. Daily meal drafts and notifications stay off until you turn them back on.
+When you disconnect, fuelr removes its access to Feedr, disables old actions, and discards unsent updates. Reconnect the same account before Monday. fuelr checks Feedr again, keeps Water if it still fits, and leaves Wednesday skipped. You can review Monday’s lunch right away.
+
+Suppose you chose **08:30** and turned off **Private lunch updates**. After you reconnect, fuelr prepares drafts at 08:30 without sending a message. If you left updates on, fuelr sends the next [summary](#case-09) to the Slack account you just connected. It never forwards old updates.
 
 If you disconnected while an [order was uncertain](#case-46), fuelr checks what happened before letting you order again for that date.
 
@@ -290,23 +292,25 @@ The same message offers **Keep order** and **Confirm cancellation**. Only **Conf
 
 ### 08 · Set the time fuelr prepares draft orders
 
-Turn on **Prepare draft orders daily** and choose **09:00 · London office time**. The time follows the office where lunch will arrive, even when you travel or the clocks change.
+The first time you connect a Feedr account, fuelr starts preparing draft orders daily at **09:00**. If your lunch goes to the London office, fuelr prepares it at 09:00 in London, even when you travel or the clocks change. To change it, open **Home → Settings → Draft order schedule**, choose a time, and select **Save**.
 
 At 09:00, fuelr checks upcoming menus and orders on Feedr. It prepares a draft for each office day when ordering is open and you haven’t already ordered or skipped lunch. It keeps the food you chose if it’s still available and looks for a better match to your goals for the rest. It never orders automatically.
 
-**What if Feedr is down at 09:00?** fuelr retries the scheduled check even if Slack is closed. If only Tuesday’s menu fails, Monday’s draft is ready to review while fuelr tries again for Tuesday. Turning off daily preparation stops those retries.
+**What if Feedr is down at 09:00?** fuelr retries the scheduled check even if Slack is closed. If only Tuesday’s menu fails, Monday’s draft is ready to review while fuelr tries again for Tuesday. Turning off the schedule stops those retries.
 
-If the user tries to change the start time to 08:30 and the change fails, fuelr reports the actual schedule. For example, “The change to 08:30 didn’t save. fuelr will still prepare drafts at 09:00.”
+If the user tries to change the start time to 08:30 and the change fails, fuelr reports the actual schedule. For example, “Couldn’t save the change to 08:30 London time. fuelr will prepare draft orders every day at 09:00 London time.” The confirmation uses Slack’s 12-hour or 24-hour clock.
 
-Turning off **Prepare draft orders daily** stops the scheduled check. fuelr still prepares drafts from the latest Feedr menus when you sign in, open **Home**, or choose **Refresh plan**.
+Choose **Turn off schedule** to stop the scheduled check. fuelr still prepares drafts from the latest Feedr menus when you sign in, open **Home**, or choose **Refresh plan**. These checks leave your schedule alone.
+
+Suppose you set **08:30**, then [disconnect Feedr](#case-05). fuelr stops checking menus while you’re disconnected. Reconnect the same account at 09:15. Home shows your latest lunch plan right away, and the next scheduled check runs tomorrow at 08:30. If you chose **Turn off schedule** before disconnecting, the schedule stays off.
 
 <a id="case-09"></a>
 
 ### 09 · Choose whether to get private lunch updates
 
-In **Home → Settings**, turn on **Private lunch updates**. fuelr sends a direct message when it prepares new drafts, replaces food, spots a change to an order, or has a new offer for you. Slack controls which devices alert you.
+Before you choose **Connect Feedr**, Home explains that private lunch updates are on by default. When a scheduled check finds new drafts, replacements, changes to orders, or new offers, fuelr sends one direct message. If nothing has changed, there’s no message. Slack controls which devices alert you.
 
-Set [daily preparation to 09:00 London time](#case-08). Ordering opens for Monday and Tuesday overnight. At 09:02, fuelr finishes preparing lunch. Home shows both drafts, and one message arrives in **Messages**.
+Set the [draft order schedule](#case-08) to 09:00 London time. Ordering opens for Monday and Tuesday overnight. At 09:02, fuelr finishes preparing lunch. Home shows both drafts, and one message arrives in **Messages**.
 
 > **Two draft orders ready**
 >
@@ -327,9 +331,9 @@ Try replying “What other mains are available?” in each [thread](#case-03).
 
 **What if the message fails?** Suppose Slack couldn’t accept the 09:02 message. If you opened Home and saw both drafts before the retry, there’s nothing left to send. If you reviewed only Monday, the retry covers Tuesday alone. fuelr leaves out any draft you skipped or ordered, any draft it replaced, and any date whose ordering deadline passed.
 
-**What if you turn updates off?** fuelr stops sending summaries and discards any that are still waiting. Daily preparation continues. Home still shows the latest lunches and any [warnings about ordered food](#case-63). Requests still get replies and order results. Turn updates back on to hear about the next change.
+**What if you turn updates off?** Choose **Turn off updates** in a summary or turn off **Private lunch updates** in **Home → Settings**. fuelr discards pending summaries and remembers your choice, even if you disconnect and reconnect. Draft orders still appear on schedule, Home still shows [warnings about ordered food](#case-63), and you still get replies and order results. Turn updates back on in Settings to hear about the next change.
 
-When you choose **Refresh plan**, the results appear in **Home** without a separate alert. Reading or missing a message never places an order.
+Signing in, opening **Home**, or choosing **Refresh plan** shows the latest lunches without sending a separate message. Reading or missing a message never places an order.
 
 **What if you’re in New York?** You [skip lunch on Monday 21 December](#case-33) and plan to return to London next week. Leave lunch updates on and [pause Slack notifications until 09:00 local time](technology-stack.md#office-time).
 
@@ -374,7 +378,7 @@ At 09:00, fuelr prepared Monday’s £18 salad lunch. At 10:00, you open **Home*
 
 Choose **Try again** or reopen **Home**. If the salad is still available and fits your requirements, it reappears. If Feedr confirms it sold out, fuelr can [suggest a replacement](#case-29). A failed visit to Home never starts a background check.
 
-**When does fuelr try again on its own?** If [daily preparation](#case-08) was due, fuelr finishes that work. If it already sent [an order](#case-46), a cancellation, or [a profile change](#case-60), it checks what happened without repeating the request.
+**When does fuelr try again on its own?** If a [scheduled check](#case-08) was due, fuelr finishes it. If it already sent [an order](#case-46), a cancellation, or [a profile change](#case-60), it checks what happened without repeating the request.
 
 [Scenario index](#review-index) · [Example menu](#review-example) · [User stories](#review-stories)
 
@@ -638,10 +642,10 @@ Both chicken dishes sell out. The salad rises to £19. fuelr removes Monday’s 
 
 Choose [**Wait for a main**](#case-16). **Lunch plan** shows **Mon 21 Dec · Waiting for a main**. Monday leaves the count of days to review and stays out of **Review all new orders**.
 
-The confirmation depends on the user’s [daily preparation settings](#case-08).
+The confirmation depends on the user’s [draft order schedule](#case-08).
 
-- **Daily preparation set to 09:00.** “fuelr will check again when you next open your lunch plan or at 09:00 London time, whichever comes first.”
-- **Daily preparation off.** “fuelr will check again when you next open your lunch plan.”
+- **Scheduled for 09:00.** “fuelr will check again when you next open your lunch plan or at 09:00 London time, whichever comes first.”
+- **Schedule turned off.** “fuelr will check again when you next open your lunch plan.”
 
 At the next check, the salad is back to £11 and ordering is still open. The next step depends on the user’s earlier choice.
 
