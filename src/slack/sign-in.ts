@@ -2,7 +2,7 @@ import type { Button, HomeView, RichTextBlock } from "@slack/types";
 import type { FeedrLink } from "#src/accounts/account-access.ts";
 import { type SignInPrompt, signInPurpose } from "#src/accounts/sign-in.ts";
 import { defaultDraftOrderScheduleTime } from "#src/lunch/draft-order-schedule.ts";
-import { formatSlackTime } from "./format.ts";
+import { formatViewerTime } from "./format.ts";
 import { disconnectFeedrButton } from "./settings.ts";
 
 export const connectFeedrAction = "connect_feedr";
@@ -90,7 +90,7 @@ export function signInView(
 			heading = "🍱 Welcome to fuelr";
 			instructions = `Plan office lunches on Feedr. For new accounts, fuelr prepares draft orders every day at ${defaultDraftOrderScheduleTime} in your office’s time zone. You’ll review each order before it’s placed on Feedr.\n\nWhen you connect Feedr, your browser will ask for a code to confirm this Slack account is yours.`;
 		}
-		deadline = `Code expires at ${formatSlackTime(new Date(prompt.expiresAt))}`;
+		deadline = `Code expires at ${formatViewerTime(new Date(prompt.expiresAt))}`;
 		const buttonLabel = {
 			connect: "Connect Feedr",
 			switch: "Switch in browser",
@@ -114,7 +114,7 @@ export function signInView(
 				? "Enter the other Feedr account’s email and password in your browser."
 				: "Finish signing in to Feedr in your browser.";
 		instructions += " If you closed the tab, cancel and try again.";
-		deadline = `Finish by ${formatSlackTime(new Date(prompt.expiresAt))}`;
+		deadline = `Finish by ${formatViewerTime(new Date(prompt.expiresAt))}`;
 	}
 	if (
 		prompt.status !== "saving-feedr-connection" &&

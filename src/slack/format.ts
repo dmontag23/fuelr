@@ -56,13 +56,9 @@ export function creditSummary({ creditPence }: { creditPence?: number }) {
 		: `${formatPrice(creditPence)} credit left`;
 }
 
-export function formatSlackTime(
-	date: Date,
-	format: "time" | "date-and-time" = "time",
-) {
+export function formatViewerTime(date: Date) {
 	const seconds = Math.floor(date.getTime() / 1000);
-	const tokens = format === "time" ? "{time}" : "{date_short_pretty} at {time}";
-	return `<!date^${seconds}^${tokens}|${date.toUTCString()}>`;
+	return `<!date^${seconds}^{time}|${date.toUTCString()}>`;
 }
 
 export function formatDeliveryDate(date: Temporal.PlainDate) {
@@ -73,12 +69,16 @@ export function formatDeliveryDate(date: Temporal.PlainDate) {
 	});
 }
 
+// Slack on iPhone can ignore the time zone on a date element and show the
+// phone’s local time. Send office times as text so they stay the same abroad.
+export function formatOfficeTime(time: Temporal.PlainTime) {
+	return time.toString({ smallestUnit: "minute" });
+}
+
 export function formatDeliveryWindow(
 	start: Temporal.PlainTime,
 	end?: Temporal.PlainTime,
 ) {
-	const startTime = start.toString({ smallestUnit: "minute" });
-	return end
-		? `${startTime}–${end.toString({ smallestUnit: "minute" })}`
-		: startTime;
+	const startTime = formatOfficeTime(start);
+	return end ? `${startTime}–${formatOfficeTime(end)}` : startTime;
 }

@@ -20,7 +20,7 @@ import {
 	formatDeliveryDate,
 	formatItemDescription,
 	formatPrice,
-	formatSlackTime,
+	formatViewerTime,
 	planContext,
 } from "./format.ts";
 import {
@@ -339,7 +339,7 @@ export function homeView(plan: LunchPlan, refreshedAt: Date) {
 				type: "mrkdwn",
 				text: plan.hasFailedChecks
 					? "Some lunch details didn’t load from Feedr."
-					: `Refreshed at ${formatSlackTime(refreshedAt)}`,
+					: `Refreshed at ${formatViewerTime(refreshedAt)}`,
 			},
 		],
 	});

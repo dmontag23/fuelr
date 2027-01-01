@@ -4,6 +4,7 @@ import { type FeedrAccountData, signInToFeedr } from "#src/feedr/account.ts";
 import {
 	type LunchOrder,
 	type LunchOrderHistory,
+	type OrderedItem,
 	orderTotalPence,
 	reconcileLunchOrders,
 } from "#src/lunch/orders.ts";
@@ -582,6 +583,37 @@ test("fuelr uses the office’s date for lunch and leaves out breakfast, past or
 	assert(items && typeof items !== "string");
 	assert.equal(items.length, 1);
 	assert.deepEqual(items[0]?.delivery, { start: "12:30:00", end: "13:00:00" });
+});
+
+test("View order shows one time window per delivery when the same vendor delivers twice", () => {
+	const { account, days } = createSampleLunchPlan();
+	const order = days.find((day) => day.status === "ordered");
+	assert(order);
+	const [salad] = order.items;
+	assert(salad);
+	const water = {
+		...salad,
+		feedrOrderItemId: 18,
+		name: "Water",
+		costPence: 100,
+	} satisfies OrderedItem;
+	const laterWater = {
+		...water,
+		feedrOrderItemId: 19,
+		delivery: { start: "13:30:00", end: "14:00:00" },
+	} satisfies OrderedItem;
+	const view = lunchOrderView(
+		{ ...order, items: [salad, water, laterWater] },
+		account.office,
+	);
+	const deliveryHeaders = view.blocks.filter(
+		(block) => block.type === "context",
+	);
+	assert.equal(deliveryHeaders.length, 2);
+	assert.partialDeepStrictEqual(deliveryHeaders, [
+		{ elements: [{ text: "Example Kitchen → London office · 12:30–13:00" }] },
+		{ elements: [{ text: "Example Kitchen → London office · 13:30–14:00" }] },
+	]);
 });
 
 test("Home and View order distinguish £0 credit left from an unknown balance while ordering is open", () => {

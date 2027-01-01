@@ -337,6 +337,34 @@ test("when Feedr can’t confirm a dietary preference, Full menu still flags all
 	]);
 });
 
+test("Full menu and Item details use the office’s local start time when Feedr gives no end time", async (testContext) => {
+	const parisMenu = feedrMenuData({
+		...menuDelivery,
+		startTime: "2026-12-23T11:30:00Z",
+		endTime: null,
+		vendorMenus: [exampleKitchen],
+	});
+	parisMenu.accountLocation.timezone = "Europe/Paris";
+	const { result } = loadMenu(
+		testContext,
+		Response.json({ data: { me: parisMenu } }),
+	);
+	const menu = await result;
+	assert(menu !== "session-expired");
+	const bowl = menuItemView(menu, {
+		vendorIndex: 0,
+		category: "main",
+		page: 0,
+		itemIndex: 0,
+	});
+	assert.partialDeepStrictEqual(fullMenuView(menu).blocks, [
+		{ text: { text: "Example Kitchen · 12:30" } },
+	]);
+	assert.partialDeepStrictEqual(bowl.blocks, [
+		{ text: { text: "Wed 23 Dec · Example Kitchen · 12:30" } },
+	]);
+});
+
 test("Full menu keeps the vendor, category, and item order from Feedr, including sold-out food and the same Water in two deliveries", async (testContext) => {
 	const { requests, result } = loadMenu(
 		testContext,
@@ -380,8 +408,33 @@ test("Full menu keeps the vendor, category, and item order from Feedr, including
 			["Chilli dip", 50],
 		],
 	);
+	const fullMenu = fullMenuView(menu);
+	const controls = fullMenu.blocks[0];
+	assert(controls?.type === "actions" && "elements" in controls);
+	const picker = controls.elements.find(
+		(element) => element.type === "static_select",
+	);
+	assert.deepEqual(
+		picker?.options?.map((option) => option.text.text),
+		[
+			"Example Kitchen · 12:30–13:00",
+			"Park Deli · 12:30–13:00",
+			"Park Deli · 13:30–14:00",
+		],
+	);
+	const laterWater = menuItemView(menu, {
+		vendorIndex: 2,
+		category: "drink",
+		page: 0,
+		itemIndex: 0,
+	});
+	assert.partialDeepStrictEqual(laterWater.blocks, [
+		{ text: { text: "Wed 23 Dec · Park Deli · 13:30–14:00" } },
+	]);
+	assert.match(JSON.stringify(laterWater), /Water · £1/);
+	assert.doesNotMatch(JSON.stringify(laterWater), /12:30/);
 	assert.match(
-		JSON.stringify(fullMenuView(menu)),
+		JSON.stringify(fullMenu),
 		/Chicken bowl · £13.*Lentil salad · £11 · Sold out/,
 	);
 	const salad = menuItemView(menu, {

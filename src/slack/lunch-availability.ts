@@ -15,6 +15,7 @@ import {
 	creditSummary,
 	formatDeliveryDate,
 	formatDeliveryWindow,
+	formatOfficeTime,
 	plainTextSections,
 	planContext,
 	richTextBlock,
@@ -57,7 +58,7 @@ export function formatOrderDeadline(
 	if (!deadline) return;
 	const label = status === "open" ? "Order by" : "Deadline";
 	const date = deadline.toPlainDate();
-	const time = deadline.toPlainTime().toString({ smallestUnit: "minute" });
+	const time = formatOfficeTime(deadline.toPlainTime());
 	return date.equals(deliveryDate)
 		? `${label} ${time}`
 		: `${label} ${formatDeliveryDate(date)} at ${time}`;
@@ -78,7 +79,7 @@ function missingDeliveryReason(day: LunchAvailability) {
 }
 
 function orderingExplanation(delivery: LunchDelivery, weekday: string) {
-	const start = delivery.start.toString({ smallestUnit: "minute" });
+	const start = formatOfficeTime(delivery.start);
 	switch (delivery.status) {
 		case "open":
 			return "Open for orders";

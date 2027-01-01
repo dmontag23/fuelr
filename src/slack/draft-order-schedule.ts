@@ -1,4 +1,4 @@
-import type { ModalView, RichTextDate } from "@slack/types";
+import type { ModalView } from "@slack/types";
 import { z } from "zod";
 import { officeTimeZone } from "#src/feedr/lunch-calendar.ts";
 import {
@@ -22,29 +22,9 @@ function officeTimeZoneLabel(timeZone: string) {
 }
 
 function scheduleTimeMessage(message: string, time: string, timeZone: string) {
-	// Slack needs a timestamp to use the member’s clock format. If the clocks
-	// skip the saved minute today, use tomorrow to display the chosen time.
-	const today = Temporal.Instant.fromEpochMilliseconds(Date.now())
-		.toZonedDateTimeISO(timeZone)
-		.toPlainDate();
-	const officeTime = { timeZone, plainTime: time };
-	let displayTime = today.toZonedDateTime(officeTime);
-	if (!displayTime.toPlainTime().equals(time))
-		displayTime = today.add({ days: 1 }).toZonedDateTime(officeTime);
-	// Slack supports timezone on a date element. The SDK omits it from RichTextDate.
-	// https://docs.slack.dev/reference/block-kit/block-elements/date-element/
-	const slackTime = {
-		type: "date",
-		timestamp: displayTime.epochMilliseconds / 1000,
-		format: "{time}",
-		timezone: timeZone,
-		fallback: time,
-		style: { bold: true },
-	} satisfies RichTextDate & { timezone: string };
 	return richTextBlock([
 		{ type: "text", text: `${message} ` },
-		slackTime,
-		boldText(` ${officeTimeZoneLabel(timeZone)}.`),
+		boldText(`${time} ${officeTimeZoneLabel(timeZone)}.`),
 	]);
 }
 

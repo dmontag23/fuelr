@@ -45,12 +45,12 @@ test("Slack confirms the saved 01:30 schedule even on the day London skips 01:30
 	const section = message.elements.find(
 		(element) => element.type === "rich_text_section",
 	);
-	const clock = section?.elements.find((element) => element.type === "date");
-	assert(clock);
-	const displayedTime = Temporal.Instant.fromEpochMilliseconds(
-		clock.timestamp * 1000,
-	)
-		.toZonedDateTimeISO(schedule.timeZone)
-		.toPlainTime();
-	assert(displayedTime.equals(schedule.time));
+	const text = section?.elements
+		.filter((element) => element.type === "text")
+		.map((element) => element.text)
+		.join("");
+	assert.equal(
+		text,
+		"fuelr will prepare draft orders every day at 01:30 London time.",
+	);
 });

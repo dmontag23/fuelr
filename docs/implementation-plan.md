@@ -199,11 +199,12 @@ Start daily preparation at 09:00 in the [delivery office](technology-stack.md#of
 - Fail Tuesday’s menu at 09:00 and restart. Monday stays ready. Tuesday recovers without a Home visit. Repeat with daily preparation turned off before recovery and verify that the retry stops.
 - Save 08:30, disconnect, and let 08:30 pass. Reconnect and check that Home loads immediately and the next scheduled check runs at 08:30 tomorrow. Switch accounts and back. Check that each account keeps its own time. Repeat with the schedule off. [05](user-stories.md#case-05) · [08](user-stories.md#case-08)
 
-### F2a · Show lunch times in Slack’s preferred clock format
+### F2a · Show the same office times on every device
 
-Use Slack’s 12-hour or 24-hour clock for ordering deadlines and delivery windows on Home, in menus, and when reviewing drafts or placed orders. Keep the delivery office’s time zone, even when the user travels. Use 24-hour time in the vendor dropdown because Slack requires plain text there.
+Use a 24-hour clock in the delivery office’s time zone for ordering deadlines, delivery windows, and saved schedules. Send those times to Slack as text to prevent the phone from converting them to local time. Keep Slack’s native time picker. Show sign-in expiry and the last plan refresh in the device’s local time.
 
-- Compare both clock formats on a Mac and an iPhone. For a London lunch, check that **Order by 10:00 AM** and **12:00 PM–12:30 PM** become **Order by 10:00** and **12:00–12:30**. Repeat from another time zone. Check a deadline on the previous day and two deliveries from the same vendor. [04](user-stories.md#case-04) · [10](user-stories.md#case-10) · [34](user-stories.md#case-34)
+- From Denver, check the same London lunch on a Mac and an iPhone. Both show **Order by 10:00** on Home and **12:00–12:30** in the review and menu. Check a placed order, a deadline on the previous day, and two deliveries from the same vendor. [04](user-stories.md#case-04) · [10](user-stories.md#case-10) · [34](user-stories.md#case-34)
+- Open the schedule on both devices. Save **5:21 PM** on the Mac. Try to save **11:00** from the form already open on the iPhone. Both should show **17:21 London time** as the saved schedule. [08](user-stories.md#case-08)
 
 ### F3 · Confirm several new orders together
 

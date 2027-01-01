@@ -2795,6 +2795,16 @@ test("sign-in saves the £13 bowl with Rice, and a menu reorder after a restart 
 		/Wed 23 Dec.*Draft order.*Chicken bowl.*with Rice.*Example Kitchen · £13.*Order by 10:00.*Review order/,
 	);
 	assert.doesNotMatch(JSON.stringify(home), /Extra chicken|Peas|Water|Greens/);
+	const deadline = {
+		elements: [{ type: "plain_text", text: "Order by 10:00" }],
+	};
+	assert.partialDeepStrictEqual(home.blocks, [
+		{
+			type: "layout",
+			rows: [{ items: [{ block: { child_blocks: [deadline] } }] }],
+			fallback: [deadline],
+		},
+	]);
 	await using database = await openDatabase(server.databaseUrl);
 	const saved = await database
 		.selectFrom("lunch")
@@ -3908,30 +3918,20 @@ test("The draft order schedule starts at 09:00 in the delivery office’s time z
 		database,
 	);
 	const failed = await saveTime(phone, "08:30");
-	assert.match(JSON.stringify(failed), /Couldn’t save.*08:30.*09:00/);
+	assert.match(
+		JSON.stringify(failed),
+		/Couldn’t save.*08:30 London time.*09:00 London time/,
+	);
 	const updated = await saveTime(mac, "17:21");
-	assert.partialDeepStrictEqual(updated.blocks, [
-		{
-			type: "rich_text",
-			elements: [
-				{
-					type: "rich_text_section",
-					elements: [
-						{
-							type: "date",
-							format: "{time}",
-							timezone: "Europe/London",
-							timestamp: Date.parse("2026-12-18T17:21Z") / 1000,
-							fallback: "17:21",
-						},
-					],
-				},
-			],
-		},
-	]);
-	assert.match(JSON.stringify(updated.blocks), /every day at .*London time/);
+	assert.match(
+		JSON.stringify(updated.blocks),
+		/every day at .*17:21 London time/,
+	);
 	const stale = await saveTime(phone, "11:00");
-	assert.match(JSON.stringify(stale), /Couldn’t save.*11:00.*17:21/);
+	assert.match(
+		JSON.stringify(stale),
+		/Couldn’t save.*11:00 London time.*17:21 London time/,
+	);
 	const invalid = await saveTime(mac, "25:00");
 	assert.match(JSON.stringify(invalid), /Changes not saved/);
 	const schedule = await database

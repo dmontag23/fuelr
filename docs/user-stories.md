@@ -226,6 +226,8 @@ Even when the date is clear, “Add orange” prompts “Orange juice or Orange 
 
 “Today” and “tomorrow” use the office’s local date. If it’s Sunday for the user but Monday at the London office, asking about today’s lunch opens **Mon 21 Dec · London office**.
 
+Ordering deadlines and delivery windows use a 24-hour clock in the delivery office’s time zone. For a London lunch, the user sees **Order by 10:00** on Home and **12:30–13:00** in the review. Both times stay the same when the user opens Slack in Denver.
+
 **Any vendor** is the default. fuelr compares whole lunches from every vendor still taking orders for Monday. Everything for Monday, including later additions, comes from one vendor in one delivery window. The user sees the vendor and delivery time on the draft.
 
 With a 50 g protein goal, the user sees [Example Kitchen’s £18 salad lunch](#case-12). If only Park Deli is open, the draft shows its £14 Chicken wrap. Both menus are in **Full menu**. The user can choose a different vendor for Monday without changing Tuesday. See [scenario 22](#case-22).
@@ -298,7 +300,7 @@ At 09:00, fuelr checks upcoming menus and orders on Feedr. It prepares a draft f
 
 **What if Feedr is down at 09:00?** fuelr retries the scheduled check even if Slack is closed. If only Tuesday’s menu fails, Monday’s draft is ready to review while fuelr tries again for Tuesday. Turning off the schedule stops those retries.
 
-If the user tries to change the start time to 08:30 and the change fails, fuelr reports the actual schedule. For example, “Couldn’t save the change to 08:30 London time. fuelr will prepare draft orders every day at 09:00 London time.” The confirmation uses Slack’s 12-hour or 24-hour clock.
+Slack’s time picker may show **9:00 AM**. fuelr confirms the saved schedule as **09:00 London time**. If the user tries to change the start time to 08:30 and the change fails, fuelr reports the actual schedule. For example, “Couldn’t save the change to 08:30 London time. fuelr will prepare draft orders every day at 09:00 London time.”
 
 Choose **Turn off schedule** to stop the scheduled check. fuelr still prepares drafts from the latest Feedr menus when you sign in, open **Home**, or choose **Refresh plan**. These checks leave your schedule alone.
 
