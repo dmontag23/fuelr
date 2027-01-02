@@ -380,7 +380,7 @@ export function createLunchPlanLoader(
 				)
 				.orderBy("confirmed_at")
 				.execute();
-			const reviewIdsToClose: string[] = [];
+			const reviewPartsToClose: typeof reviews = [];
 			const latestPurchases = new Map<string, (typeof reviews)[number]>();
 			for (const review of reviews) {
 				const status = review.feedr_purchase_status;
@@ -395,7 +395,7 @@ export function createLunchPlanLoader(
 						status === "refused" ||
 						(status === "ordered" && review.date === resumeCancelledDate)
 					) {
-						reviewIdsToClose.push(review.review_id);
+						reviewPartsToClose.push(review);
 						continue;
 					}
 					if (oneDay) return "stale";
@@ -435,10 +435,19 @@ export function createLunchPlanLoader(
 			if (weeklyChange) accountChanges.office_days = officeDays;
 
 			// Restoring the same food must not reactivate a review on another device.
-			if (reviewIdsToClose.length)
+			if (reviewPartsToClose.length)
 				await transaction
 					.deleteFrom("review_part")
-					.where("review_id", "in", reviewIdsToClose)
+					.where((where) =>
+						where.or(
+							reviewPartsToClose.map((part) =>
+								where.and({
+									review_id: part.review_id,
+									delivery_date: sql<Date>`${part.date}::date`,
+								}),
+							),
+						),
+					)
 					.execute();
 			const days = checkedDays.map((day): LunchDay => {
 				const date = day.date.toString();

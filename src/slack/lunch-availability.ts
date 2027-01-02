@@ -9,7 +9,11 @@ import type {
 	LunchDelivery,
 } from "#src/lunch/availability.ts";
 import { isPausedDay, isPlannedDay } from "#src/lunch/office-days.ts";
-import type { LunchDay, LunchPlan } from "#src/lunch/plan.ts";
+import {
+	type LunchDay,
+	type LunchPlan,
+	orderingEnded,
+} from "#src/lunch/plan.ts";
 import {
 	boldText,
 	creditSummary,
@@ -33,7 +37,7 @@ import { orderReviewView } from "./order-review.ts";
 import {
 	checkoutUnavailable,
 	purchaseView,
-	unsentOrderMessage,
+	unsentOrderSummary,
 } from "./purchase.ts";
 
 export const availabilityLabels = {
@@ -146,11 +150,14 @@ export function availabilitySummary(day: LunchAvailability) {
 export function lunchDetailsView(
 	account: LunchPlan["account"],
 	day: LunchDay | undefined,
+	grouped = false,
 ): ModalView {
-	const view = lunchDialog(account, day);
+	const view = lunchDialog(account, day, grouped);
 	if (!day) return view;
-	if (day.previousAttempt)
-		view.blocks.unshift(planContext(unsentOrderMessage(day.previousAttempt)));
+	if (day.previousAttempt && !orderingEnded(day))
+		view.blocks.unshift(
+			planContext(unsentOrderSummary(day.previousAttempt).message),
+		);
 	const notice = partialMenuNotice(day);
 	if (notice) view.blocks.unshift(planContext(notice));
 
@@ -176,8 +183,10 @@ export function lunchDetailsView(
 function lunchDialog(
 	account: LunchPlan["account"],
 	day: LunchDay | undefined,
+	grouped: boolean,
 ): ModalView {
-	if (day?.status === "draft") return orderReviewView(day, account.office);
+	if (day?.status === "draft")
+		return orderReviewView(day, account.office, grouped);
 	if (day?.status === "purchase") return purchaseView(day);
 	if (day && showsOrderStatus(day)) return lunchOrderView(day, account.office);
 	const view: ModalView = {
@@ -241,7 +250,7 @@ function lunchDialog(
 		if (deadline && delivery.status !== "open")
 			view.blocks.push(planContext(deadline));
 	}
-	if (day.deliveries.every((delivery) => delivery.status === "ended"))
+	if (orderingEnded(day))
 		view.blocks.push(planContext("You have no order on Feedr."));
 	return view;
 }

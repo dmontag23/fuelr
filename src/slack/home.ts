@@ -10,9 +10,11 @@ import type {
 } from "@slack/types";
 import { isPausedDay } from "#src/lunch/office-days.ts";
 import {
+	isReadyToOrder,
 	type LunchDay,
 	type LunchItem,
 	type LunchPlan,
+	orderingEnded,
 	priceLunch,
 } from "#src/lunch/plan.ts";
 import { draftOrderScheduleLabel } from "./draft-order-schedule.ts";
@@ -44,13 +46,16 @@ import {
 } from "./office-days.ts";
 import {
 	purchaseSummary,
-	unsentOrderMessage,
+	unsentOrderSummary,
 	waitingForFeedr,
 } from "./purchase.ts";
 
 export const homeHelpAction = "home_help";
 export const refreshPlanAction = "refresh_plan";
 export const lunchDetailsAction = "lunch_details";
+export const reviewAllOrdersAction = "review_all_orders";
+export const chooseOrderDatesAction = "choose_order_dates";
+const chooseOrderDatesLabel = "Choose dates to review";
 export const settingsAction = "settings";
 const editGoalsLabel = "Edit nutrition goals";
 
@@ -113,6 +118,7 @@ export const homeHelp = {
 				type: "mrkdwn",
 				text: [
 					"*Refresh plan* checks Feedr for changes and prepares any new draft orders. It never places an order.",
+					`When two or more draft orders are ready, use *Review all new orders* to check them together. Use *${chooseOrderDatesLabel}* to review just the lunches you select.`,
 					`In *Settings → ${officeDaysLabel}*, choose which days of the week you want lunch at the office.`,
 					`In *Settings → ${draftOrderScheduleLabel}*, choose when fuelr prepares drafts each day or turn off the daily schedule.`,
 					"On Home, choose *Plan this day* to request a draft lunch order or *Skip this day* if you don’t need lunch. Your choice applies only to the date on that card.",
@@ -167,7 +173,7 @@ function describeDraftItem({ name, quantity, options }: LunchItem) {
 	);
 }
 
-function lunchSummary(day: LunchDay) {
+export function lunchSummary(day: LunchDay) {
 	if (day.status === "purchase") return purchaseSummary(day);
 	if (showsOrderStatus(day)) return orderSummary(day);
 	if (day.status !== "draft") {
@@ -204,8 +210,12 @@ function lunchRow(officeId: string, days: readonly LunchDay[]): LayoutBlock {
 	for (const day of days) {
 		const date = formatDeliveryDate(day.date);
 		const { status, details } = lunchSummary(day);
-		if (day.previousAttempt)
-			details.unshift(planContext(unsentOrderMessage(day.previousAttempt)));
+		if (orderingEnded(day) && !isPausedDay(day.schedule))
+			details.unshift(planContext("No order placed."));
+		else if (day.previousAttempt)
+			details.unshift(
+				planContext(unsentOrderSummary(day.previousAttempt).message),
+			);
 		const notice = partialMenuNotice(day);
 		if (notice) details.push(planContext(notice));
 		const card: ContainerBlock = {
@@ -296,6 +306,26 @@ export function homeView(plan: LunchPlan, refreshedAt: Date) {
 	];
 	if (plan.estimatesUnavailable)
 		blocks.push(planContext(estimatesUnavailableMessage));
+
+	const drafts = plan.days.filter(isReadyToOrder);
+	if (drafts.length > 1)
+		blocks.push({
+			type: "actions",
+			elements: [
+				{
+					type: "button",
+					action_id: reviewAllOrdersAction,
+					text: { type: "plain_text", text: "Review all new orders" },
+					style: "primary",
+				},
+				{
+					type: "button",
+					action_id: chooseOrderDatesAction,
+					text: { type: "plain_text", text: chooseOrderDatesLabel },
+					value: JSON.stringify(drafts.map((draft) => draft.date.toString())),
+				},
+			],
+		});
 
 	if (!plan.days.length) {
 		blocks.push({

@@ -137,13 +137,13 @@ For [two Waters](user-stories.md#case-41), store the total you want. If one is o
 <details>
 <summary>See how two reviews fit in three rows</summary>
 
-| Review ID | Part | What you reviewed                | What happened                  |
-| --------- | ---- | -------------------------------- | ------------------------------ |
-| 42        | 1    | Mon 21 Dec · Order the £15 bowl  | Feedr accepted the bowl.       |
-| 42        | 2    | Tue 22 Dec · Order the £11 salad | No reply. Check Tuesday again. |
-| 43        | 1    | Add Sesame and remove Halal      | You haven’t confirmed.         |
+| Review ID | Delivery date | What you reviewed           | What happened                  |
+| --------- | ------------- | --------------------------- | ------------------------------ |
+| 42        | Mon 21 Dec    | Order the £15 bowl          | Feedr accepted the bowl.       |
+| 42        | Tue 22 Dec    | Order the £11 salad         | No reply. Check Tuesday again. |
+| 43        | None          | Add Sesame and remove Halal | You haven’t confirmed.         |
 
-**Place orders for Mon 21 and Tue 22 Dec** refers to review 42. Pressing it again shows both results. It can’t order the bowl again. Review 43 has its own confirmation.
+**Place 2 orders** refers to review 42. Pressing it again shows both results. It can’t order the bowl again. Review 43 has its own confirmation.
 
 </details>
 
@@ -221,7 +221,7 @@ Each [installation](technology-stack.md#ownership) serves one workspace. Validat
 | `account`      | Account ID. Unique Feedr company and user pair. Unique Slack workspace and member pair while linked. | Slack link ID and start time, private conversation ID when required, encrypted Feedr session, preferences, plan revision, profile check, office time zone, draft order schedule, next check, and private update preference. |
 | `lunch`        | Account and lunch IDs. Unique office and local delivery date within that account.                    | Revision, day rule, exceptions, proposal, previous edit, last observed Feedr order and cancellation groups, and whether a returning main has been offered.                                                                  |
 | `slack_thread` | Private conversation ID and root message timestamp.                                                  | Account, current link ID, optional lunch ID, revision for the last edit, pending clarification and expiry, and last processed message reference.                                                                            |
-| `review_part`  | Account ID, review ID, and part number.                                                              | Link ID at opening, kind, lunch ID for food, fixed terms, confirmation time, state, progress by step and item, and next check time.                                                                                         |
+| `review_part`  | Review ID and delivery date for food. A profile review has only a review ID.                         | Account ID, link ID at opening, kind, office for food, fixed terms, confirmation time, state, progress by step and item, and next check time.                                                                               |
 | `lunch_update` | Account and update IDs. One row per lunch in a summary group.                                        | Lunch ID, group ID, change and lunch revision, delivery state, attempt and retry times, and Slack message reference once sent.                                                                                              |
 
 **Overlapping plan checks.** The laptop starts refresh 12. Before Feedr replies, the phone starts refresh 13. The account’s `plan_revision` is now 13. Only refresh 13 can save its result. Take a [short lock](https://www.postgresql.org/docs/current/explicit-locking.html#LOCKING-ROWS) when checking the revision and saving, so a slow Feedr request can’t hold up a disconnect. Use [Slack’s view hash](https://docs.slack.dev/reference/methods/views.publish/) from the request to avoid overwriting a newer Home screen.
@@ -253,9 +253,9 @@ Each [installation](technology-stack.md#ownership) serves one workspace. Validat
 <details>
 <summary>How to prevent two confirmations from ordering twice</summary>
 
-1. **Check before taking a lock.** Verify the account and review. If it’s closed, stop. If already confirmed, show the outcome so far. Otherwise read Feedr, keeping track of the account and lunch revisions used.
-2. **Make one short decision in PostgreSQL.** [Lock the account row](https://www.postgresql.org/docs/current/explicit-locking.html#LOCKING-ROWS) first. Recheck the link, revisions, and outstanding work. Load every part for this account and review ID. Only an entirely open group can start. Record one confirmation time across the group. Mark eligible parts active and the others unsent with reasons. A second press sees the results.
-3. **Record each request before sending it.** Check the link and mark the step as possibly sent in the same transaction. Commit before contacting Feedr. Only the caller that marked it can send the request. Keep Feedr’s progress, transaction, and cancellation references as they arrive.
+1. **Claim the review once.** [Lock the account row](https://www.postgresql.org/docs/current/explicit-locking.html#LOCKING-ROWS) and check the Slack link. Load the review’s remaining dates. If the review has closed, stop. If already confirmed, show the results so far. Otherwise set one confirmation time for all eligible dates and commit. A purchase in progress on another device blocks only its own date.
+2. **Check Feedr.** Read the calendar and orders together for all the dates. Leave the database unlocked while waiting for Feedr.
+3. **Record each request before sending it.** For each date, recheck the link, plan revision, deadline, and reviewed lunch. Mark the request as possibly sent in the same transaction. Commit before contacting Feedr. Only the caller that marked it can send the request. Keep Feedr’s progress, transaction, and cancellation references as they arrive.
 4. **Record the outcome.** Track accepted, refused, uncertain, and unsent quantities per step. Keep actual amounts separate, including personal credits used and any amount due. If interrupted, recheck anything that might have been sent. Mark steps that never started as unsent.
 
 Use [partial unique indexes](https://www.postgresql.org/docs/current/indexes-partial.html) to allow at most one active or uncertain change per lunch and one active or uncertain profile change per account. Check conflicts across those two scopes under the account lock. A profile save and an order mustn’t start together. An unverified profile blocks new orders. An uncertain lunch blocks that date. Another date in the same review can proceed.

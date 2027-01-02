@@ -75,10 +75,11 @@ async function startOrderService(database: Kysely<Database>) {
 	return {
 		accounts,
 		...reviews,
+		confirmOrders: reviews.confirmOrderReview,
 		async confirmOrderReview(
 			...args: Parameters<OrderReviews["confirmOrderReview"]>
 		) {
-			return (await reviews.confirmOrderReview(...args)).status;
+			return (await reviews.confirmOrderReview(...args))[0]?.status ?? "closed";
 		},
 	};
 }
@@ -1174,11 +1175,8 @@ test("after Feedr fails to respond, repeating the old confirmation cannot order 
 	);
 	const { owner, reviewId, account, bowl } = service;
 	testContext.mock.method(console, "error", () => {});
-	assert.equal(
-		await service.confirmOrderReview(owner, reviewId),
-		"unavailable",
-	);
-	assert.equal(await service.confirmOrderReview(owner, reviewId), "closed");
+	assert.equal(await service.confirmOrderReview(owner, reviewId), "not-sent");
+	assert.equal(await service.confirmOrderReview(owner, reviewId), "not-sent");
 	assert.equal(service.requests.length, 1);
 	const newReviewId = await service.openOrderReview(owner, account, bowl);
 	assert(newReviewId);
@@ -1252,7 +1250,7 @@ function mondayAtConfirmation() {
 
 type ConfirmationResult = Awaited<
 	ReturnType<OrderReviews["confirmOrderReview"]>
->["status"];
+>[number]["status"];
 
 function testRejectedOrder(
 	change: string,
@@ -2472,4 +2470,289 @@ test("Restoring Monday’s defaults requires the user to see a new protein targe
 	assert.equal(current.status, "ready");
 	assert.deepEqual(current.data.defaultNutritionGoals, target45);
 	assert.deepEqual(current.data.days[0]?.nutritionGoals, target40);
+});
+
+async function reviewMondayAndTuesday(
+	testContext: TestContext,
+	database: Kysely<Database>,
+	...responses: (Response | Promise<Response>)[]
+) {
+	const service = await openMondayReview(testContext, database, ...responses);
+	const { owner, account, bowl, wrap } = service;
+	const groupId = await service.openOrderReview(owner, account, bowl, wrap);
+	assert(groupId);
+	return { ...service, groupId };
+}
+
+test("One confirmation orders both lunches once and keeps each receipt with the right date", async (testContext) => {
+	await using database = await openDatabase(
+		await createTestDatabase(testContext),
+	);
+	const finalCheck = Promise.withResolvers<Response>();
+	const service = await reviewMondayAndTuesday(
+		testContext,
+		database,
+		finalCheck.promise,
+		...receiptResponses(),
+		...receiptResponses(tuesdayReceipt),
+	);
+	const { owner, groupId, requests, account, bowl, wrap } = service;
+	assert.equal(
+		await service.openOrderReview(owner, account, bowl, bowl),
+		undefined,
+	);
+	assert.equal(
+		await service.openOrderReview(owner, account, bowl, {
+			...wrap,
+			checkoutProblem: "multiple-menus",
+		}),
+		undefined,
+	);
+	const confirmation = service.confirmOrders(owner, groupId);
+	await testContext.waitFor(() => assert.equal(requests.length, 1));
+	const phone = await startOrderService(database);
+	assert.deepEqual(await phone.confirmOrders(owner, groupId), [
+		{ date: "2026-12-21", status: "pending" },
+		{ date: "2026-12-22", status: "pending" },
+	]);
+	assert.equal(
+		await phone.confirmOrderReview(owner, service.reviewId),
+		"pending",
+	);
+	finalCheck.resolve(feedrAccountResponse(accountWithLunches));
+	const results = [
+		{ date: "2026-12-21", status: "ordered" },
+		{ date: "2026-12-22", status: "ordered" },
+	];
+	assert.deepEqual(await confirmation, results);
+	assert.deepEqual(await phone.confirmOrders(owner, groupId), results);
+	const parts = await database
+		.selectFrom("review_part")
+		.select(["confirmed_at", "feedr_purchase_evidence"])
+		.orderBy("delivery_date")
+		.execute();
+	assert.equal(parts.length, 2);
+	assert(parts[0]?.confirmed_at);
+	assert.deepEqual(parts[0].confirmed_at, parts[1]?.confirmed_at);
+	assert.deepEqual(
+		parts.map((part) => part.feedr_purchase_evidence?.transactionId),
+		["TEST123", "TEST456"],
+	);
+	assert.equal(requests.length, 7);
+	assert.partialDeepStrictEqual(
+		await Promise.all(requests.map((request) => request.json())),
+		[
+			{ operationName: "FuelrLunchPlan" },
+			{
+				operationName: "FuelrPlaceOrder",
+				variables: { input: { date: monday.date } },
+			},
+			{ operationName: "FuelrFindOrder" },
+			{ operationName: "FuelrOrderReceipt" },
+			{
+				operationName: "FuelrPlaceOrder",
+				variables: { input: { date: tuesday.date } },
+			},
+			{ operationName: "FuelrFindOrder" },
+			{ operationName: "FuelrOrderReceipt" },
+		],
+	);
+});
+
+test("When another device is already ordering Monday, confirming both dates buys only Tuesday", async (testContext) => {
+	await using database = await openDatabase(
+		await createTestDatabase(testContext),
+	);
+	const delayedPurchase = Promise.withResolvers<Response>();
+	const service = await reviewMondayAndTuesday(
+		testContext,
+		database,
+		feedrAccountResponse(accountWithLunches),
+		delayedPurchase.promise,
+		feedrAccountResponse(accountWithLunches),
+		...receiptResponses(tuesdayReceipt),
+	);
+	const { owner, groupId, requests } = service;
+	const phone = await startOrderService(database);
+	const mondayConfirmation = phone.confirmOrderReview(owner, service.reviewId);
+	await testContext.waitFor(() => assert.equal(requests.length, 2));
+	try {
+		assert.deepEqual(await service.confirmOrders(owner, groupId), [
+			{ date: "2026-12-21", status: "pending" },
+			{ date: "2026-12-22", status: "ordered" },
+		]);
+	} finally {
+		delayedPurchase.reject(new Error("Feedr did not reply"));
+	}
+	assert.equal(await mondayConfirmation, "pending");
+	assert.equal(requests.length, 6);
+	assert.partialDeepStrictEqual(await requests[3]?.json(), {
+		variables: { input: { date: tuesday.date } },
+	});
+});
+
+test("Skipping Monday and adding it back invalidates only Monday in a review that also includes Tuesday", async (testContext) => {
+	await using database = await openDatabase(
+		await createTestDatabase(testContext),
+	);
+	const service = await reviewMondayAndTuesday(
+		testContext,
+		database,
+		feedrAccountResponse(accountWithLunches),
+		feedrAccountResponse(accountWithLunches),
+		feedrAccountResponse(accountWithLunches),
+		...receiptResponses(tuesdayReceipt),
+	);
+	const { owner, groupId, account, requests } = service;
+	for (const previousSchedule of ["regular", "skipped"] as const) {
+		const plan = await service.accounts.saveLunchSettings(
+			member,
+			owner.linkId,
+			{
+				previousSchedule,
+				date: "2026-12-21",
+				officeId: account.officeId,
+			},
+		);
+		assert.equal(plan.status, "ready");
+	}
+	assert.deepEqual(await service.confirmOrders(owner, groupId), [
+		{ date: "2026-12-22", status: "ordered" },
+	]);
+	assert.equal(requests.length, 6);
+	assert.partialDeepStrictEqual(await requests[3]?.json(), {
+		variables: { input: { date: tuesday.date } },
+	});
+});
+
+test("If Feedr refuses Tuesday, Monday stays ordered and only a new Tuesday review can try again", async (testContext) => {
+	await using database = await openDatabase(
+		await createTestDatabase(testContext),
+	);
+	const service = await reviewMondayAndTuesday(
+		testContext,
+		database,
+		feedrAccountResponse(accountWithLunches),
+		...receiptResponses(),
+		Response.json({
+			errors: [{ extensions: { code: "GRAPHQL_VALIDATION_FAILED" } }],
+		}),
+		feedrAccountResponse(accountWithLunches),
+		...receiptResponses(tuesdayReceipt),
+	);
+	const { owner, groupId, account, wrap, requests } = service;
+	const results = [
+		{ date: "2026-12-21", status: "ordered" },
+		{ date: "2026-12-22", status: "refused" },
+	];
+	assert.deepEqual(await service.confirmOrders(owner, groupId), results);
+	assert.deepEqual(await service.confirmOrders(owner, groupId), results);
+	assert.equal(requests.length, 5);
+	const newReview = await service.openOrderReview(owner, account, wrap);
+	assert(newReview);
+	assert.equal(await service.confirmOrderReview(owner, newReview), "ordered");
+	assert.equal(requests.length, 9);
+	assert.partialDeepStrictEqual(await requests[6]?.json(), {
+		variables: { input: { date: tuesday.date } },
+	});
+});
+
+test("After a restart, fuelr checks the missing receipt for Monday and never resends Tuesday’s confirmed order", async (testContext) => {
+	await using database = await openDatabase(
+		await createTestDatabase(testContext),
+	);
+	const service = await reviewMondayAndTuesday(
+		testContext,
+		database,
+		feedrAccountResponse(accountWithLunches),
+		purchaseStarted(),
+		orderProgress("pending"),
+		...receiptResponses(tuesdayReceipt),
+		orderProgress("success", "/order/confirmation/cc?transactionId=TEST123"),
+		receiptResponse(mondayReceipt),
+	);
+	const { owner, groupId, requests } = service;
+	assert.deepEqual(await service.confirmOrders(owner, groupId), [
+		{ date: "2026-12-21", status: "pending" },
+		{ date: "2026-12-22", status: "ordered" },
+	]);
+	await makePurchaseCheckDue(database, groupId);
+	assert.deepEqual(await checkAfterRestart(database), [owner]);
+	assert.deepEqual(await service.confirmOrders(owner, groupId), [
+		{ date: "2026-12-21", status: "ordered" },
+		{ date: "2026-12-22", status: "ordered" },
+	]);
+	assert.equal(requests.length, 8);
+	assert.partialDeepStrictEqual(await requests[6]?.json(), {
+		operationName: "FuelrFindOrder",
+	});
+	assert.partialDeepStrictEqual(await requests[7]?.json(), {
+		operationName: "FuelrOrderReceipt",
+	});
+});
+
+test("If Tuesday’s deadline passes while Monday’s receipt is loading, fuelr sends only Monday’s order", async (testContext) => {
+	await using database = await openDatabase(
+		await createTestDatabase(testContext),
+	);
+	const account = structuredClone(accountWithLunches);
+	const delivery = account.upcomingCcMenus[1]?.lunch.timeslots[0];
+	assert(delivery);
+	delivery.ordersCloseTime = "2026-12-18T09:00:01Z";
+	const delayedReceipt = Promise.withResolvers<Response>();
+	const service = await reviewMondayAndTuesday(
+		testContext,
+		database,
+		feedrAccountResponse(account),
+		...receiptResponses().slice(0, 2),
+		delayedReceipt.promise,
+	);
+	const confirmation = service.confirmOrders(service.owner, service.groupId);
+	await testContext.waitFor(() => assert.equal(service.requests.length, 4));
+	testContext.mock.timers.tick(1_000);
+	delayedReceipt.resolve(receiptResponse(mondayReceipt));
+	assert.deepEqual(await confirmation, [
+		{ date: "2026-12-21", status: "ordered" },
+		{ date: "2026-12-22", status: "ordering-closed" },
+	]);
+	assert.equal(service.requests.length, 4);
+});
+
+test("If fuelr stops after buying Monday’s lunch and before sending Tuesday’s order, only Tuesday needs a new review", async (testContext) => {
+	await using database = await openDatabase(
+		await createTestDatabase(testContext),
+	);
+	const delayedReceipt = Promise.withResolvers<Response>();
+	const service = await reviewMondayAndTuesday(
+		testContext,
+		database,
+		feedrAccountResponse(accountWithLunches),
+		...receiptResponses().slice(0, 2),
+		delayedReceipt.promise,
+		feedrAccountResponse(accountWithLunches),
+	);
+	const { groupId, owner, requests } = service;
+	const confirmation = service.confirmOrders(owner, groupId);
+	await testContext.waitFor(() => assert.equal(requests.length, 4));
+	// Tuesday is still waiting for its turn. Only Monday has a receipt.
+	await database
+		.updateTable("review_part")
+		.set({ next_feedr_purchase_status_check_at: sql<Date>`current_timestamp` })
+		.where("review_id", "=", groupId)
+		.where("feedr_purchase_status", "=", "checking")
+		.execute();
+	assert.deepEqual(await checkAfterRestart(database), [owner]);
+	delayedReceipt.resolve(receiptResponse(mondayReceipt));
+	await confirmation;
+	const restarted = await startOrderService(database);
+	assert.deepEqual(await restarted.confirmOrders(owner, groupId), [
+		{ date: "2026-12-21", status: "ordered" },
+		{ date: "2026-12-22", status: "not-sent" },
+	]);
+	assert.equal(requests.length, 4);
+	const plan = await restarted.accounts.getMemberPlan(member);
+	assert.equal(plan.status, "ready");
+	const [monday, tuesday] = plan.data.days;
+	assert(monday?.status === "purchase" && monday.purchaseStatus === "ordered");
+	assert(tuesday?.status === "draft" && tuesday.previousAttempt === "not-sent");
 });

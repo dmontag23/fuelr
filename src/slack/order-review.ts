@@ -5,6 +5,7 @@ import type {
 	ModalView,
 	SectionBlock,
 } from "@slack/types";
+import { z } from "zod";
 import {
 	hasInconsistentCalories,
 	lunchNutrition,
@@ -16,12 +17,14 @@ import {
 	type PricedLunchItem,
 	priceLunch,
 } from "#src/lunch/plan.ts";
+import { parseSlackJson } from "./dialog.ts";
 import {
 	formatDeliveryDate,
 	formatDeliveryWindow,
 	formatItemDescription,
 	formatPrice,
 	optionList,
+	plainTextSections,
 	planContext,
 } from "./format.ts";
 import {
@@ -29,6 +32,24 @@ import {
 	formatNutritionFigure,
 	missingGoalExplanation,
 } from "./nutrition.ts";
+
+export const orderDates = z
+	.array(z.iso.date())
+	.min(1)
+	.refine((dates) => new Set(dates).size === dates.length);
+
+export const groupReviewMetadata = z.object({
+	linkId: z.uuid(),
+	dates: orderDates,
+});
+
+// A date can drop out while a review is open. Keep the original list for
+// the results screen. Only the saved review can authorise a purchase.
+export function readReviewContext(metadata: string | undefined) {
+	const linkId = z.uuid().safeParse(metadata);
+	if (linkId.success) return { linkId: linkId.data, dates: undefined };
+	return groupReviewMetadata.safeParse(parseSlackJson(metadata)).data;
+}
 
 // Slack stacks these columns on phones. Keep each pair together in one frame.
 function reviewRow(
@@ -48,47 +69,52 @@ function reviewRow(
 function nutritionSummary(
 	{ nutritionGoals }: DraftLunch,
 	nutritionTotals: NutritionFigures,
+	grouped: boolean,
 ) {
 	if (!nutritionGoals.length) return;
+	function goalLine(figure: string, comparison: string) {
+		return `*${figure}*${grouped ? " · " : "\n"}${comparison}`;
+	}
 	return nutritionGoals
 		.map(({ nutrient, target }) => {
 			const total = nutritionTotals[nutrient];
 			if (!total) {
 				const nutrientName =
 					nutrient.charAt(0).toUpperCase() + nutrient.slice(1);
-				return `*${nutrientName}*\nUnavailable`;
+				return goalLine(nutrientName, "Unavailable");
 			}
 
 			const unit = nutrient === "calories" ? "kcal" : "g";
 			const heading = formatNutritionFigure(nutrient, total);
 			if (typeof target === "string") {
 				const direction = target === "maximise" ? "Maximise" : "Minimise";
-				return `*${heading}*\n${direction} ${nutrient}`;
+				return goalLine(heading, `${direction} ${nutrient}`);
 			}
 			if (sameNutritionAmount(total.amount, target))
-				return `*${heading}*\n🎯 On target`;
+				return goalLine(heading, "🎯 On target");
 			const difference = Math.abs(total.amount - target);
 			const tolerance = target * 0.1;
 			if (difference < tolerance || sameNutritionAmount(difference, tolerance))
-				return `*${heading}*\n🎯 On target (${target} ${unit})`;
+				return goalLine(heading, `🎯 On target (${target} ${unit})`);
 			const comparison = total.amount > target ? "↑ Above" : "↓ Below";
-			return `*${heading}*\n${comparison} your ${target} ${unit} goal`;
+			return goalLine(heading, `${comparison} your ${target} ${unit} goal`);
 		})
-		.join("\n\n");
+		.join(grouped ? "\n" : "\n\n");
+}
+
+function remainingCredit(draft: DraftLunch, totalPence: number) {
+	const remainingCreditPence = draft.creditPence - totalPence;
+	const lunchCredit = formatPrice(draft.creditPence);
+	return remainingCreditPence < 0
+		? `${formatPrice(-remainingCreditPence)} over your ${lunchCredit} lunch credit`
+		: `${formatPrice(remainingCreditPence)} of ${lunchCredit} credit left`;
 }
 
 function reviewSummary(
-	draft: DraftLunch,
 	totalPence: number,
-	nutritionTotals: NutritionFigures,
+	creditSummary: string,
+	nutrition: string | undefined,
 ) {
-	const remainingCreditPence = draft.creditPence - totalPence;
-	const lunchCredit = formatPrice(draft.creditPence);
-	const creditSummary =
-		remainingCreditPence < 0
-			? `${formatPrice(-remainingCreditPence)} over your ${lunchCredit} lunch credit`
-			: `${formatPrice(remainingCreditPence)} of ${lunchCredit} credit left`;
-	const nutrition = nutritionSummary(draft, nutritionTotals);
 	const totalPrice = formatPrice(totalPence);
 	const totalLabel = nutrition ? `${totalPrice} total` : totalPrice;
 	return reviewRow(
@@ -104,6 +130,12 @@ function reviewSummary(
 	);
 }
 
+function optionDescription(option: PricedLunchItem["options"][number]) {
+	const quantity = option.quantity > 1 ? `${option.quantity} × ` : "";
+	const group = option.optionGroup ? ` ${option.optionGroup}` : "";
+	return `${quantity}${option.name}${group}`;
+}
+
 function reviewItem({ quantity, name, costPence, options }: PricedLunchItem) {
 	const description = formatItemDescription(`*${quantity} × ${name}*`, options)
 		.replaceAll("&", "&amp;")
@@ -113,9 +145,7 @@ function reviewItem({ quantity, name, costPence, options }: PricedLunchItem) {
 	const includedOptionLabels: string[] = [];
 	const optionCharges: string[] = [];
 	for (const option of options) {
-		const quantityPrefix = option.quantity > 1 ? `${option.quantity} × ` : "";
-		const groupSuffix = option.optionGroup ? ` ${option.optionGroup}` : "";
-		const optionLabel = `${quantityPrefix}${option.name}${groupSuffix}`;
+		const optionLabel = optionDescription(option);
 		if (option.costPence === 0) {
 			includedOptionLabels.push(optionLabel);
 		} else {
@@ -143,7 +173,22 @@ function reviewItem({ quantity, name, costPence, options }: PricedLunchItem) {
 	);
 }
 
-function reviewBlocks(draft: DraftLunch, office: string): KnownBlock[] {
+function itemAndOptionPrices(item: PricedLunchItem) {
+	const food = [
+		`${item.quantity} × ${item.name} · ${formatPrice(item.costPence)}`,
+	];
+	for (const option of item.options) {
+		const price = option.costPence ? formatPrice(option.costPence) : "Included";
+		food.push(`• ${optionDescription(option)} · ${price}`);
+	}
+	return food.join("\n");
+}
+
+function reviewBlocks(
+	draft: DraftLunch,
+	office: string,
+	grouped: boolean,
+): KnownBlock[] {
 	const { lines, totalPence } = priceLunch(draft.items);
 	const { totals, portions } = draft.nutritionGoals.length
 		? lunchNutrition(lines)
@@ -157,14 +202,30 @@ function reviewBlocks(draft: DraftLunch, office: string): KnownBlock[] {
 	);
 	const date = `${formatDeliveryDate(draft.date)} ${draft.date.year}`;
 	const delivery = formatDeliveryWindow(draft.deliveryStart, draft.deliveryEnd);
+	const credit = remainingCredit(draft, totalPence);
+	const nutrition = nutritionSummary(draft, totals, grouped);
+	// Keep each lunch together on phones when several dates share a review.
+	const details: KnownBlock[] = grouped
+		? [
+				...plainTextSections(lines.map(itemAndOptionPrices).join("\n")),
+				{
+					type: "section",
+					text: {
+						type: "mrkdwn",
+						text: [`*${formatPrice(totalPence)} total* · ${credit}`, nutrition]
+							.filter(Boolean)
+							.join("\n"),
+					},
+				},
+			]
+		: [...lines.map(reviewItem), reviewSummary(totalPence, credit, nutrition)];
 	return [
 		{
 			type: "section",
 			text: { type: "mrkdwn", text: `*${date}* · ${delivery}` },
 		},
 		planContext(`${draft.vendor} → ${office}`),
-		...lines.map(reviewItem),
-		reviewSummary(draft, totalPence, totals),
+		...details,
 		...(suspectLabels.length
 			? [
 					planContext(
@@ -177,11 +238,15 @@ function reviewBlocks(draft: DraftLunch, office: string): KnownBlock[] {
 	];
 }
 
-export function orderReviewView(draft: DraftLunch, office: string): ModalView {
+export function orderReviewView(
+	draft: DraftLunch,
+	office: string,
+	grouped = false,
+): ModalView {
 	return {
 		type: "modal",
 		title: { type: "plain_text", text: "Review order" },
 		close: { type: "plain_text", text: "Close" },
-		blocks: reviewBlocks(draft, office),
+		blocks: reviewBlocks(draft, office, grouped),
 	};
 }

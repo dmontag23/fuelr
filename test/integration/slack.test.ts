@@ -63,6 +63,7 @@ import {
 	purchaseStarted,
 	receiptResponse,
 	receiptResponses,
+	tuesdayReceipt,
 } from "../simulated-feedr-checkout.ts";
 import {
 	categoryPage,
@@ -279,7 +280,7 @@ function dialogButtonClick(view: ModalView, label: string) {
 }
 
 function placeOrderPayload(dialog: ModalView, userId = "U1") {
-	assert.equal(dialog.submit?.text, "Place order");
+	assert.match(dialog.submit?.text ?? "", /^Place (order|\d+ orders)$/);
 	assert(dialog.callback_id && dialog.external_id && dialog.private_metadata);
 	return {
 		type: "view_submission",
@@ -301,11 +302,15 @@ function saveGoalsPayload(
 	values: ViewSubmitAction["view"]["state"]["values"] = {},
 ) {
 	assert.equal(editor.submit?.text, "Save");
-	return settingsSubmission(editor, values);
+	return modalSubmission(editor, values);
 }
 
 function saveOfficeDaysPayload(editor: ModalView, weekdays: string[]) {
 	assert.equal(editor.submit?.text, "Save");
+	return checkboxSubmission(editor, weekdays);
+}
+
+function checkboxSubmission(editor: ModalView, labels: string[]) {
 	const input = editor.blocks[0];
 	assert(
 		input?.type === "input" &&
@@ -313,14 +318,14 @@ function saveOfficeDaysPayload(editor: ModalView, weekdays: string[]) {
 			input.element.type === "checkboxes",
 	);
 	const selected = input.element.options
-		.filter((option) => weekdays.includes(option.text.text))
+		.filter((option) => labels.includes(option.text.text))
 		.map(({ text, value }) => {
 			assert(text.type === "plain_text" && value);
 			return { text, value };
 		});
-	assert.equal(selected.length, weekdays.length);
+	assert.equal(selected.length, labels.length);
 	assert(input.block_id && input.element.action_id);
-	return settingsSubmission(editor, {
+	return modalSubmission(editor, {
 		[input.block_id]: {
 			[input.element.action_id]: {
 				type: "checkboxes",
@@ -334,14 +339,14 @@ function saveDraftOrderSchedulePayload(editor: ModalView, time: string) {
 	const input = editor.blocks.find((block) => block.type === "input");
 	assert(input?.type === "input" && input.block_id && "element" in input);
 	assert(input.element.type === "timepicker" && input.element.action_id);
-	return settingsSubmission(editor, {
+	return modalSubmission(editor, {
 		[input.block_id]: {
 			[input.element.action_id]: { type: "timepicker", selected_time: time },
 		},
 	});
 }
 
-function settingsSubmission(
+function modalSubmission(
 	editor: ModalView,
 	values: ViewSubmitAction["view"]["state"]["values"],
 ) {
@@ -349,7 +354,7 @@ function settingsSubmission(
 	return {
 		type: "view_submission",
 		api_app_id: "A1",
-		trigger_id: "save-settings",
+		trigger_id: "submit-form",
 		team: { id: "T1", domain: "test-workspace" },
 		user: { id: "U1", name: "Alex" },
 		view: {
@@ -645,7 +650,11 @@ async function startTestServer(
 
 	async function openLunchDialog(
 		home: HomeView,
-		label: "View details" | "View order" | "Review order",
+		label:
+			| "View details"
+			| "View order"
+			| "Review order"
+			| "Review all new orders",
 	) {
 		const nextCall = slackApiCalls.length;
 		const response = await postSignedRequest(homeButtonClick(home, label));
@@ -2257,6 +2266,448 @@ const accountAfterPurchase = {
 		options: { items: orderedChickenBowl.options.items.slice(0, 1) },
 	}),
 } satisfies FeedrAccountData;
+
+const mondayAndTuesdayLunches = {
+	...alexFeedrUser,
+	upcomingCcMenus: [
+		lunchOnDate("2026-12-21", exampleKitchen),
+		lunchOnDate("2026-12-22", parkDeli),
+		{ date: wednesdayMenu.date, lunch: { menuIsPublished: false } },
+	],
+} satisfies FeedrAccountData;
+
+async function openGroupReview(
+	testContext: TestContext,
+	...responses: (Response | Promise<Response>)[]
+) {
+	testContext.mock.timers.enable({ apis: ["Date"], now: planLoadedAt });
+	const server = await startTestServer(testContext, {
+		feedrResponses: [
+			...feedrSignInResponses(mondayAndTuesdayLunches),
+			feedrAccountResponse(mondayAndTuesdayLunches),
+			...responses,
+		],
+	});
+	const home = await server.connectMember("U1");
+	const { dialog } = await server.openLunchDialog(
+		home,
+		"Review all new orders",
+	);
+	assert.equal(dialog.submit?.text, "Place 2 orders");
+	server.slackApiCalls.length = 0;
+	server.feedrRequests.length = 0;
+	return { ...server, review: dialog, home };
+}
+
+test("Review all new orders shows each lunch, explains Wednesday’s missing menu, and places only the two reviewed orders", async (testContext) => {
+	const server = await openGroupReview(
+		testContext,
+		feedrAccountResponse(mondayAndTuesdayLunches),
+		...receiptResponses(),
+		...receiptResponses(tuesdayReceipt),
+		feedrAccountResponse(mondayAndTuesdayLunches),
+	);
+	const review = JSON.stringify(server.review.blocks).replaceAll("*", "");
+	assert.match(
+		review,
+		/Mon 21 Dec 2026 · 12:30–13:00.*Example Kitchen → London office.*1 × Chicken bowl · £13.*Rice.*Included.*£13 total.*£5 of £18 credit left/,
+	);
+	assert.match(
+		review,
+		/Tue 22 Dec 2026 · 12:30–13:00.*Park Deli → London office.*1 × Chicken wrap · £14.*£14 total.*£4 of £18 credit left/,
+	);
+	assert.match(
+		review,
+		/Not included.*Wed 23 Dec.*Waiting for menu.*Ordering for Mon 21 Dec and Tue 22 Dec/,
+	);
+	const actions = server.review.blocks.flatMap(buttonsInBlock);
+	assert.deepEqual(
+		actions.map((button) => button.text.text),
+		[
+			"Nutrition for this lunch",
+			"Full menu",
+			"Nutrition for this lunch",
+			"Full menu",
+		],
+	);
+	const nutrition = await server.openLunchNutrition(server.review);
+	assert.match(JSON.stringify(nutrition), /Chicken bowl.*410 kcal.*Rice/);
+	await server.postSignedRequest(
+		lunchDialogClosedPayload(nutrition, "nutrition", "back"),
+	);
+	assert.equal(server.feedrRequests.length, 0);
+	server.slackApiCalls.length = 0;
+	const response = await server.postSignedRequest(
+		placeOrderPayload(server.review),
+	);
+	assert.match(await response.text(), /Checking each order/);
+	await server.stopServer();
+	const [home, results] = server.slackApiCalls.map((call) => call.args.view);
+	assert(home?.type === "home" && results?.type === "modal");
+	assert.doesNotMatch(
+		JSON.stringify(home),
+		/Review all new orders|Choose dates|Review order/,
+	);
+	assert.match(
+		JSON.stringify(home),
+		/Mon 21 Dec.*Ordered on Feedr.*Tue 22 Dec.*Ordered on Feedr.*Wed 23 Dec.*Waiting for menu/,
+	);
+	assert.equal(results.submit, undefined);
+	assert.match(
+		JSON.stringify(results),
+		/Mon 21 Dec.*Ordered on Feedr.*Chicken bowl.*£13 total.*Tue 22 Dec.*Ordered on Feedr.*Chicken wrap.*£14 total/,
+	);
+	assert.doesNotMatch(JSON.stringify(results), /Wed 23 Dec|Review order/);
+});
+
+test("When the user selects Tuesday to review, fuelr orders only Tuesday and leaves Wednesday’s order and Thursday’s new draft alone", async (testContext) => {
+	testContext.mock.timers.enable({ apis: ["Date"], now: planLoadedAt });
+	const account = {
+		...alexFeedrUser,
+		upcomingCcMenus: [
+			lunchOnDate("2026-12-21", exampleKitchen),
+			lunchOnDate("2026-12-22", parkDeli),
+			wednesdayMenu,
+		],
+		ccOrders: wednesdayOrders(orderedWater),
+	} satisfies FeedrAccountData;
+	const newDraft = {
+		...account,
+		upcomingCcMenus: [
+			...account.upcomingCcMenus,
+			lunchOnDate("2026-12-24", exampleKitchen),
+		],
+	};
+	const server = await startTestServer(testContext, {
+		feedrResponses: [
+			...feedrSignInResponses(account),
+			feedrAccountResponse(newDraft),
+			feedrAccountResponse(newDraft),
+			...receiptResponses(tuesdayReceipt),
+			feedrAccountResponse(newDraft),
+		],
+	});
+	const home = await server.connectMember("U1");
+	const start = server.slackApiCalls.length;
+	await server.postSignedRequest(
+		homeButtonClick(home, "Choose dates to review"),
+	);
+	await testContext.waitFor(() => assert(server.slackApiCalls[start]));
+	const picker = server.slackApiCalls[start]?.args.view;
+	assert(picker?.type === "modal" && picker.submit?.text === "Review orders");
+	assert.match(JSON.stringify(picker), /Mon 21 Dec.*Tue 22 Dec/);
+	assert.doesNotMatch(JSON.stringify(picker), /Wed 23 Dec|Thu 24 Dec/);
+	const empty = await server.postSignedRequest(checkboxSubmission(picker, []));
+	assert.match(await empty.text(), /Choose at least one date/);
+	const review = await server.nextDialog(
+		checkboxSubmission(picker, ["Tue 22 Dec"]),
+		"views.update",
+	);
+	assert.equal(review.submit?.text, "Place order");
+	assert.match(JSON.stringify(review), /Tue 22 Dec.*Chicken wrap/);
+	assert.doesNotMatch(
+		JSON.stringify(review),
+		/Mon 21 Dec|Wed 23 Dec|Thu 24 Dec/,
+	);
+	await server.postSignedRequest(placeOrderPayload(review));
+	await server.stopServer();
+	const afterOrder = server.slackApiCalls.at(-2)?.args.view;
+	assert(afterOrder?.type === "home");
+	assert.match(
+		JSON.stringify(afterOrder),
+		/Mon 21 Dec.*Draft order.*Tue 22 Dec.*Ordered on Feedr.*Chicken wrap.*Wed 23 Dec.*Ordered on Feedr.*Water.*Thu 24 Dec.*Draft order/,
+	);
+	const purchases = (
+		await Promise.all(server.feedrRequests.map((request) => request.text()))
+	).filter((request) => request.includes("mutation FuelrPlaceOrder"));
+	assert.equal(purchases.length, 1);
+	assert.match(purchases[0] ?? "", /"date":"2026-12-22T00:00:00Z"/);
+});
+
+test("If a new nutrition goal changes Monday’s lunch and the user skips Tuesday then adds it back, the old review orders only Thursday", async (testContext) => {
+	testContext.mock.timers.enable({ apis: ["Date"], now: planLoadedAt });
+	const { kitchen, deli } = menusWithNutrition();
+	const thursday = lunchOnDate("2026-12-24", kitchen);
+	const user = {
+		...alexFeedrUser,
+		upcomingCcMenus: [
+			lunchOnDate("2026-12-21", kitchen),
+			lunchOnDate("2026-12-22", deli),
+			thursday,
+		],
+	} satisfies FeedrAccountData;
+	const server = await startTestServer(testContext, {
+		feedrResponses: [
+			...feedrSignInResponses(user),
+			...Array.from({ length: 6 }, () => feedrAccountResponse(user)),
+			...receiptResponses({ ...mondayReceipt, date: thursday.date }),
+			feedrAccountResponse(user),
+		],
+	});
+	const home = await server.connectMember("U1");
+	const { dialog, home: latestHome } = await server.openLunchDialog(
+		home,
+		"Review all new orders",
+	);
+	assert.equal(dialog.submit?.text, "Place 3 orders");
+	assert.match(
+		JSON.stringify(dialog),
+		/Mon 21 Dec.*Chicken bowl.*Tue 22 Dec.*Chicken wrap/,
+	);
+
+	server.slackApiCalls.length = 0;
+	await server.postSignedRequest(
+		homeButtonClick(latestHome, "Edit nutrition goals"),
+	);
+	await testContext.waitFor(() => assert(server.slackApiCalls[1]));
+	const editor = server.slackApiCalls[1]?.args.view;
+	assert(editor?.type === "modal");
+	const mondayProtein = await server.nextDialog(
+		dialogButtonClick(editor, "Protein"),
+		"views.update",
+	);
+	const savedIndex = server.slackApiCalls.length;
+	await server.postSignedRequest(
+		saveGoalsPayload(mondayProtein, {
+			"2026-12-21_protein": {
+				goal_amount: { type: "number_input", value: "40" },
+			},
+		}),
+	);
+	await testContext.waitFor(() => assert(server.slackApiCalls[savedIndex + 1]));
+	const changed = server.slackApiCalls[savedIndex + 1]?.args.view;
+	assert(changed?.type === "home");
+	assert.match(JSON.stringify(changed), /Mon 21 Dec.*Lentil salad/);
+	const skipped = await server.nextHome(
+		"U1",
+		homeButtonClick(changed, "Skip this day · Tue 22 Dec"),
+	);
+	const restored = await server.nextHome(
+		"U1",
+		homeButtonClick(skipped, "Plan this day · Tue 22 Dec"),
+	);
+	assert.match(JSON.stringify(restored), /Tue 22 Dec.*Chicken wrap/);
+
+	server.slackApiCalls.length = 0;
+	await server.postSignedRequest(placeOrderPayload(dialog));
+	await server.stopServer();
+	const results = server.slackApiCalls[1]?.args.view;
+	assert(results?.type === "modal" && !results.submit);
+	assert.match(
+		JSON.stringify(results),
+		/Mon 21 Dec · ⚠️ Not ordered.*Your lunch changed.*Review Mon 21 Dec.*Tue 22 Dec · ⚠️ Order not sent.*Review Tue 22 Dec.*Thu 24 Dec · ✅ Ordered on Feedr/,
+	);
+	assert.doesNotMatch(JSON.stringify(results), /Review Thu/);
+	const requests = await Promise.all(
+		server.feedrRequests.map((request) => request.text()),
+	);
+	const purchases = requests.filter((request) =>
+		request.includes("mutation FuelrPlaceOrder"),
+	);
+	assert.equal(purchases.length, 1);
+	assert.match(purchases[0] ?? "", /"date":"2026-12-24T00:00:00Z"/);
+});
+
+test("When Tuesday’s price changes, Slack keeps Monday’s receipt and offers a fresh review for Tuesday alone", async (testContext) => {
+	const changed = structuredClone(mondayAndTuesdayLunches);
+	const tuesday = changed.upcomingCcMenus[1]?.lunch;
+	assert(tuesday?.menuIsPublished);
+	const wrap = tuesday.timeslots[0]?.vendorMenus?.[0]?.main?.items[0];
+	assert(wrap);
+	wrap.liveVariation.priceCustomerFacing = 1500;
+	const server = await openGroupReview(
+		testContext,
+		feedrAccountResponse(changed),
+		...receiptResponses(),
+		feedrAccountResponse(changed),
+		feedrAccountResponse(changed),
+	);
+	await server.postSignedRequest(placeOrderPayload(server.review));
+	await testContext.waitFor(() => assert(server.slackApiCalls[1]));
+	const results = server.slackApiCalls[1]?.args.view;
+	assert(results?.type === "modal" && !results.submit);
+	assert.match(
+		JSON.stringify(results),
+		/Mon 21 Dec · ✅ Ordered on Feedr.*Tue 22 Dec · ⚠️ Not ordered.*Tuesday now costs £15.*Review Tue 22 Dec/,
+	);
+	assert.doesNotMatch(JSON.stringify(results), /Review Mon/);
+	const freshReview = await server.nextDialog(
+		dialogButtonClick(results, "Review Tue 22 Dec"),
+		"views.update",
+	);
+	assert.notEqual(freshReview.external_id, server.review.external_id);
+	assert.equal(freshReview.submit?.text, "Place order");
+	assert.match(JSON.stringify(freshReview), /Tue 22 Dec.*Chicken wrap.*£15/);
+	assert.doesNotMatch(JSON.stringify(freshReview), /Mon 21 Dec|Chicken bowl/);
+	await server.stopServer();
+	assert.equal(server.feedrRequests.length, 6);
+});
+
+test("When Tuesday’s only main sells out, Slack explains why Monday was ordered alone and offers no retry", async (testContext) => {
+	const soldOutDeli = structuredClone(parkDeli);
+	const wrap = soldOutDeli.main.items[0];
+	assert(wrap);
+	wrap.quantityRemaining = 0;
+	const updatedMenu = {
+		...alexFeedrUser,
+		upcomingCcMenus: [
+			lunchOnDate("2026-12-21", exampleKitchen),
+			lunchOnDate("2026-12-22", soldOutDeli),
+		],
+	} satisfies FeedrAccountData;
+	const server = await openGroupReview(
+		testContext,
+		feedrAccountResponse(updatedMenu),
+		...receiptResponses(),
+		feedrAccountResponse(updatedMenu),
+	);
+	await server.postSignedRequest(placeOrderPayload(server.review));
+	await server.stopServer();
+	const results = server.slackApiCalls[1]?.args.view;
+	assert(results?.type === "modal" && !results.submit);
+	assert.match(
+		JSON.stringify(results),
+		/Mon 21 Dec · ✅ Ordered on Feedr.*Tue 22 Dec · ⚠️ Not ordered.*All mains are sold out/,
+	);
+	assert.deepEqual(results.blocks.flatMap(buttonsInBlock), []);
+	assert.equal(server.feedrRequests.length, 5);
+});
+
+test("When Feedr accepts Monday and refuses Tuesday after the deadline, Home and the results show that Tuesday has no order", async (testContext) => {
+	const afterDeadline = structuredClone(mondayAndTuesdayLunches);
+	const tuesday = afterDeadline.upcomingCcMenus[1]?.lunch;
+	assert(tuesday?.menuIsPublished);
+	const delivery = tuesday.timeslots[0];
+	assert(delivery);
+	delivery.ordersCloseTime = planLoadedAt.toISOString();
+	const server = await openGroupReview(
+		testContext,
+		feedrAccountResponse(mondayAndTuesdayLunches),
+		...receiptResponses(),
+		Response.json({
+			errors: [{ extensions: { code: "GRAPHQL_VALIDATION_FAILED" } }],
+		}),
+		feedrAccountResponse(afterDeadline),
+	);
+	await server.postSignedRequest(placeOrderPayload(server.review));
+	await server.stopServer();
+	const [home, results] = server.slackApiCalls.map((call) => call.args.view);
+	assert(home?.type === "home" && results?.type === "modal");
+	for (const view of [home, results]) {
+		assert.match(
+			JSON.stringify(view),
+			/Mon 21 Dec.*Ordered on Feedr.*Tue 22 Dec.*Ordering ended.*No order placed/,
+		);
+		assert.doesNotMatch(
+			JSON.stringify(view),
+			/Review Tue|Review order|Place order/,
+		);
+	}
+});
+
+test("If Feedr is down before checkout, Home and Order results say neither order was sent and offer a fresh review for each date", async (testContext) => {
+	const server = await openGroupReview(
+		testContext,
+		new Response(null, { status: 503 }),
+		feedrAccountResponse(mondayAndTuesdayLunches),
+	);
+	captureErrorLog(testContext);
+	await server.postSignedRequest(placeOrderPayload(server.review));
+	await server.stopServer();
+	const [home, results] = server.slackApiCalls.map((call) => call.args.view);
+	assert(home?.type === "home" && results?.type === "modal");
+	for (const view of [home, results]) {
+		assert.match(
+			JSON.stringify(view),
+			/Mon 21 Dec.*Order not sent.*Tue 22 Dec.*Order not sent/,
+		);
+	}
+	assert.deepEqual(
+		results.blocks.flatMap(buttonsInBlock).map((button) => button.text.text),
+		["Review Mon 21 Dec", "Review Tue 22 Dec"],
+	);
+	assert.equal(server.feedrRequests.length, 2);
+	for (const request of server.feedrRequests)
+		assert.doesNotMatch(await request.text(), /\bmutation\b/);
+});
+
+test("If Feedr can’t reload the plan after checkout, Slack keeps Monday’s receipt and warns against repeating Tuesday’s purchase", async (testContext) => {
+	const server = await openGroupReview(
+		testContext,
+		feedrAccountResponse(mondayAndTuesdayLunches),
+		...receiptResponses(),
+		new Response(null, { status: 503 }),
+		new Response(null, { status: 503 }),
+	);
+	captureErrorLog(testContext);
+	await server.postSignedRequest(placeOrderPayload(server.review));
+	await server.stopServer();
+	const results = server.slackApiCalls.at(-1)?.args.view;
+	assert(results?.type === "modal" && !results.submit);
+	assert.match(
+		JSON.stringify(results),
+		/Mon 21 Dec · ✅ Ordered on Feedr.*Chicken bowl.*£13 total.*Tue 22 Dec · ⏳ Waiting for Feedr.*Don’t order again/,
+	);
+	assert.deepEqual(results.blocks.flatMap(buttonsInBlock), []);
+	assert.equal(server.feedrRequests.length, 6);
+});
+
+test("Closing the full menu from a group review discards both dates and leaves a separate review open", async (testContext) => {
+	const server = await openGroupReview(
+		testContext,
+		feedrAccountResponse(mondayAndTuesdayLunches),
+		feedrMenuResponse({
+			...menuDelivery,
+			startTime: "2026-12-21T12:30:00Z",
+			endTime: "2026-12-21T13:00:00Z",
+			vendorMenus: [exampleKitchen],
+		}),
+	);
+	const phone = await server.openLunchDialog(server.home, "Review order");
+	const menu = await server.openMenu(server.review);
+	assert.match(JSON.stringify(menu), /Mon 21 Dec.*Chicken bowl/);
+	await server.postSignedRequest(
+		lunchDialogClosedPayload(menu, "menu", "close"),
+	);
+	await server.stopServer();
+	await using database = await openDatabase(server.databaseUrl);
+	assert.deepEqual(
+		await database.selectFrom("review_part").select("review_id").execute(),
+		[{ review_id: phone.dialog.external_id }],
+	);
+});
+
+test("If Feedr no longer allows checkout for any date, the old Review all new orders button explains why and cannot place orders", async (testContext) => {
+	testContext.mock.timers.enable({ apis: ["Date"], now: planLoadedAt });
+	const server = await startTestServer(testContext, {
+		feedrResponses: [
+			...feedrSignInResponses(mondayAndTuesdayLunches),
+			feedrAccountResponse({
+				...mondayAndTuesdayLunches,
+				wallet: { balance: 1 },
+			}),
+		],
+	});
+	const { home, dialog } = await server.openLunchDialog(
+		await server.connectMember("U1"),
+		"Review all new orders",
+	);
+	assert.equal(dialog.submit, undefined);
+	assert.equal(dialog.external_id, undefined);
+	assert.match(
+		JSON.stringify(dialog),
+		/No new orders are ready.*Mon 21 Dec.*personal Feedr wallet.*Tue 22 Dec.*personal Feedr wallet/,
+	);
+	assert.doesNotMatch(
+		JSON.stringify(home),
+		/Review all new orders|Choose dates/,
+	);
+	await using database = await openDatabase(server.databaseUrl);
+	assert.deepEqual(
+		await database.selectFrom("review_part").select("review_id").execute(),
+		[],
+	);
+});
 
 async function openCheckout(
 	testContext: TestContext,
@@ -4657,7 +5108,7 @@ test("A missing weekday selection in Slack’s request or a failed Feedr check l
 	const home = await server.connectMember("U1");
 	const editor = await server.openOfficeDays(home);
 	const incomplete = await server.postSignedRequest(
-		settingsSubmission(editor, {}),
+		modalSubmission(editor, {}),
 	);
 	assert.match(
 		await incomplete.text(),

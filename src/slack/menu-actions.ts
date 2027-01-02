@@ -31,6 +31,7 @@ import {
 	lunchNutritionTitle,
 	lunchNutritionView,
 } from "./nutrition.ts";
+import { readReviewContext } from "./order-review.ts";
 
 const menuRequest = z.object({
 	officeId: z.string().min(1),
@@ -110,7 +111,7 @@ export function registerMenuActions(
 		lunchNutritionAction,
 		async ({ ack, action, body, client }) => {
 			await ack();
-			const linkId = body.view?.private_metadata;
+			const linkId = readReviewContext(body.view?.private_metadata)?.linkId;
 			if (!linkId) return;
 			const nutrition = nutritionViews.get(action.value ?? "");
 			const link = await accounts.currentLink({
@@ -143,7 +144,7 @@ export function registerMenuActions(
 		fullMenuAction,
 		async ({ ack, action, body, client }) => {
 			await ack();
-			const linkId = body.view?.private_metadata;
+			const linkId = readReviewContext(body.view?.private_metadata)?.linkId;
 			const request = menuRequest.safeParse(parseSlackJson(action.value));
 			if (!linkId || !request.success) return;
 			const parentReview = reviewMetadata(linkId, body.view?.external_id);

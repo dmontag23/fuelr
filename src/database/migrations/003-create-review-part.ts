@@ -3,15 +3,14 @@ import { type Kysely, sql } from "kysely";
 export async function up(database: Kysely<unknown>) {
 	await database.schema
 		.createTable("review_part")
-		.addColumn("review_id", "uuid", (column) =>
-			column.primaryKey().defaultTo(sql`gen_random_uuid()`),
-		)
+		.addColumn("review_id", "uuid", (column) => column.notNull())
 		.addColumn("account_id", "uuid", (column) =>
 			column.notNull().references("account.id"),
 		)
 		.addColumn("slack_link_id", "uuid", (column) => column.notNull())
 		.addColumn("feedr_office_id", "text", (column) => column.notNull())
 		.addColumn("delivery_date", "date", (column) => column.notNull())
+		.addPrimaryKeyConstraint("review_part_pkey", ["review_id", "delivery_date"])
 		.addColumn("review_snapshot", "jsonb", (column) => column.notNull())
 		.addColumn("confirmed_at", "timestamptz")
 		.addColumn("feedr_purchase_status", "text")

@@ -732,9 +732,11 @@ If Feedr reports a personal charge or an amount due after accepting the order, f
 
 ### 35 · Order Monday and Tuesday together
 
-Select dates in **Lunch plan** or choose **Review all new orders**. In [Friday’s message](#case-09), **Review both orders** opens Monday and Tuesday together. Each date has its own [order details](#case-34), including the cost, credit, and how the lunch fits your goals.
+When at least two new orders are ready, open **Lunch plan → Review all new orders**. To review just Monday and Tuesday, use **Choose dates to review**, tick both dates, and choose **Review orders**. If Thursday’s draft becomes available while you’re choosing, it stays out of this review. Each draft also has its own **Review order** button.
 
-Wednesday has no menu yet. fuelr explains why it’s missing. **Place orders for Mon 21 and Tue 22 Dec** confirms only those two lunches. This action can’t change or cancel existing orders. If no draft orders are ready, there’s no **Place order** button.
+On Friday, **Review all new orders** and **Review both orders** in [Friday’s message](#case-09) open the same review. Monday and Tuesday each have their own [order details](#case-34), including the cost, credit, and how the lunch fits your goals. **Not included** explains that Wednesday’s menu isn’t available yet.
+
+The review lists **Mon 21 Dec and Tue 22 Dec** above **Place 2 orders**. Pressing it orders only those two lunches. It can’t change or cancel an existing order. If none of the selected lunches are still available, the review explains why and has no button to place an order.
 
 <a id="case-36"></a>
 
@@ -901,9 +903,9 @@ For a switch, fuelr waits for Feedr to confirm both cancellations and enough cre
 
 ### 49 · Confirm two dates and get different results
 
-The user chose **Place orders for Mon 21 and Tue 22 Dec**. Feedr accepted Monday’s lunch but refused Tuesday’s because the deadline passed. In **Lunch plan**, the user sees **Monday · Ordered on Feedr** and **Tuesday · Ordering ended · No order placed**.
+The user chose **Place 2 orders** for Monday and Tuesday. Feedr accepted Monday’s lunch but refused Tuesday’s because the deadline passed. In **Order results** and **Lunch plan**, the user sees **Monday · Ordered on Feedr** and **Tuesday · Ordering ended · No order placed**.
 
-If the connection failed before fuelr sent Tuesday’s request, the user sees **Tuesday · Order not sent** instead. After reconnecting, the user can review Tuesday alone. Monday’s order stays on Feedr.
+If Tuesday’s price changed, **Review Tue 22 Dec** opens just Tuesday’s new review. If the connection failed before fuelr sent Tuesday’s request, the user sees **Tuesday · Order not sent**. After reconnecting, the user can review Tuesday alone. Monday’s order stays on Feedr in both cases.
 
 [Scenario index](#review-index) · [Example menu](#review-example) · [User stories](#review-stories)
 

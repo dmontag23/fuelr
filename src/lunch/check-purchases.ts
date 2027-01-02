@@ -5,7 +5,11 @@ import type {
 } from "#src/accounts/account-access.ts";
 import type { Database } from "#src/database/postgres.ts";
 import { reviewedLunchSchema } from "./reviewed-lunch.ts";
-import { checkSubmittedPurchase } from "./submit-purchase.ts";
+import {
+	checkSubmittedPurchase,
+	markOrderNotSent,
+	updateReviewPart,
+} from "./submit-purchase.ts";
 
 async function claimDuePurchases(
 	database: Kysely<Database>,
@@ -17,6 +21,7 @@ async function claimDuePurchases(
 			.innerJoin("account", "account.id", "review_part.account_id")
 			.select([
 				"review_id",
+				sql<string>`to_char(delivery_date, 'YYYY-MM-DD')`.as("date"),
 				"review_snapshot",
 				"feedr_office_id",
 				"feedr_purchase_evidence",
@@ -37,22 +42,15 @@ async function claimDuePurchases(
 			.skipLocked()
 			.execute();
 		for (const purchase of purchases) {
-			// A stalled check before submission can no longer send an order.
-			// After submission, reserve time for the reads without holding a database lock.
-			const checkingLunch = purchase.feedr_purchase_status === "checking";
-			await transaction
-				.updateTable("review_part")
-				.set(
-					checkingLunch
-						? {
-								feedr_purchase_status: "not-sent",
-								next_feedr_purchase_status_check_at: null,
-							}
-						: {
-								next_feedr_purchase_status_check_at: sql<Date>`current_timestamp + interval '1 minute'`,
-							},
-				)
-				.where("review_id", "=", purchase.review_id)
+			if (purchase.feedr_purchase_status === "checking") {
+				await markOrderNotSent(transaction, purchase.review_id, purchase.date);
+				continue;
+			}
+			// Reserve time to check the receipt without holding a database lock.
+			await updateReviewPart(transaction, purchase.review_id, purchase.date)
+				.set({
+					next_feedr_purchase_status_check_at: sql<Date>`current_timestamp + interval '1 minute'`,
+				})
 				.execute();
 		}
 		return purchases;
@@ -82,7 +80,7 @@ export async function checkDuePurchases(
 			const result = await checkSubmittedPurchase(
 				database,
 				accounts,
-				{ member, linkId, reviewId },
+				{ member, linkId, reviewId, date: purchase.date },
 				{
 					officeId: purchase.feedr_office_id,
 					review: reviewedLunchSchema.parse(purchase.review_snapshot),
@@ -91,15 +89,13 @@ export async function checkDuePurchases(
 			);
 			// Receipts normally arrive within seconds. If Feedr stays unavailable,
 			// keep checking less often without adding retry counters to the account.
-			await database
-				.updateTable("review_part")
+			await updateReviewPart(database, reviewId, purchase.date)
 				.set({
 					next_feedr_purchase_status_check_at: sql<Date>`current_timestamp + case
 				when current_timestamp - confirmed_at < interval '30 seconds' then interval '5 seconds'
 				when current_timestamp - confirmed_at < interval '5 minutes' then interval '30 seconds'
 				else interval '10 minutes' end`,
 				})
-				.where("review_id", "=", reviewId)
 				.where("next_feedr_purchase_status_check_at", "is not", null)
 				.execute();
 			if (result) await refreshHome(member, linkId);

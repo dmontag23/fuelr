@@ -158,6 +158,21 @@ export interface LunchPlan {
 	estimatesUnavailable?: boolean;
 }
 
+export function orderingEnded(day: LunchDay) {
+	return (
+		day.status === "scheduled" &&
+		day.deliveries.every((delivery) => delivery.status === "ended")
+	);
+}
+
+export function isReadyToOrder(day: LunchDay): day is DraftLunch {
+	return (
+		day.status === "draft" &&
+		!day.checkoutProblem &&
+		priceLunch(day.items).totalPence <= day.creditPence
+	);
+}
+
 function priceLunchItem(item: LunchItem) {
 	const priceSelection = (selection: z.output<typeof pricedItem>) => ({
 		name: selection.name,

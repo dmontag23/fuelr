@@ -31,11 +31,12 @@ import type {
 } from "#src/lunch/office-days.ts";
 import type { OrderReviews } from "#src/lunch/order-reviews.ts";
 import type {
+	DraftLunch,
 	LunchDay,
 	LunchPlan,
 	NutritionGoalChanges,
 } from "#src/lunch/plan.ts";
-import { updateDialog } from "./dialog.ts";
+import { parseSlackJson, updateDialog } from "./dialog.ts";
 import {
 	draftOrderScheduleAction,
 	draftOrderScheduleChange,
@@ -47,12 +48,20 @@ import {
 import { planContext } from "./format.ts";
 import { submittedGoals } from "./goal-editor.ts";
 import {
+	chooseOrderDatesView,
+	chosenOrderDates,
+	groupOrderReview,
+	orderResultsView,
+} from "./group-order-review.ts";
+import {
+	chooseOrderDatesAction,
 	homeHelp,
 	homeHelpAction,
 	homeView,
 	lunchDetailsAction,
 	planUnavailableView,
 	refreshPlanAction,
+	reviewAllOrdersAction,
 	settingsAction,
 } from "./home.ts";
 import { lunchDetailsView } from "./lunch-availability.ts";
@@ -76,8 +85,9 @@ import {
 	savedOfficeDaysView,
 	submittedOfficeDays,
 } from "./office-days.ts";
+import { orderDates, readReviewContext } from "./order-review.ts";
 import {
-	confirmationMessage,
+	confirmationSummary,
 	openFeedrLink,
 	purchaseView,
 } from "./purchase.ts";
@@ -117,6 +127,8 @@ interface SlackOptions {
 	signIns: SignIns;
 	publicOrigin: string;
 }
+
+type LunchSelection = { date: string } | { dates: string[] | "all" };
 
 interface HomeRequest {
 	target: SlackHomeTarget;
@@ -564,7 +576,7 @@ export async function createSlackApp({
 			if (body.view?.type === "modal") {
 				await refreshLunchDialog(
 					request,
-					dayChange.date,
+					{ date: dayChange.date },
 					body.view.id,
 					body.view.hash,
 				);
@@ -857,35 +869,70 @@ export async function createSlackApp({
 		async ({ ack, body, view }) => {
 			await ack();
 			const reviewId = z.uuid().safeParse(view.external_id);
-			const linkId = z.uuid().safeParse(view.private_metadata);
-			if (!reviewId.success || !linkId.success) return;
+			const context = readReviewContext(view.private_metadata);
+			if (!reviewId.success || !context) return;
 			await orderReviews.closeOrderReview(
 				{
 					member: { workspaceId, userId: body.user.id },
-					linkId: linkId.data,
+					linkId: context.linkId,
 				},
 				reviewId.data,
 			);
 		},
 	);
 
-	async function showLunchDetails(
+	async function showLunchDialog(
 		member: SlackMember,
 		{ plan, linkId }: { plan: LunchPlan; linkId: string },
-		day: LunchDay | undefined,
+		selection: LunchSelection,
 		viewId: string,
 		hash?: string,
 		notice?: string,
 	) {
-		const dialog = lunchDetailsView(plan.account, day);
-		dialog.private_metadata = linkId;
-		addLunchNutrition(dialog, day, linkId);
+		function lunchReview(day: LunchDay | undefined, grouped = false) {
+			const view = lunchDetailsView(plan.account, day, grouped);
+			addLunchNutrition(view, day, linkId);
+			return view;
+		}
+		let dialog: ModalView;
+		let drafts: DraftLunch[];
+		if ("date" in selection) {
+			const day = plan.days.find(
+				(lunch) => lunch.date.toString() === selection.date,
+			);
+			dialog = lunchReview(day);
+			drafts = day?.status === "draft" && !day.checkoutProblem ? [day] : [];
+		} else {
+			({ dialog, drafts } = groupOrderReview(
+				plan,
+				selection.dates,
+				lunchReview,
+			));
+		}
+		dialog.private_metadata =
+			drafts.length > 1
+				? JSON.stringify({
+						linkId,
+						dates: drafts.map((draft) => draft.date.toString()),
+					})
+				: linkId;
 		if (notice)
 			dialog.blocks.unshift({
 				type: "section",
 				text: { type: "plain_text", text: notice },
 			});
-		if (day?.status !== "draft" || day.checkoutProblem) {
+		if (dialog.blocks.length > 100) {
+			await updateDialog(
+				client,
+				viewId,
+				hash,
+				lunchDialogMessage(
+					"These orders won’t fit in one Slack window. On Home, choose fewer dates to review together.",
+				),
+			);
+			return;
+		}
+		if (!drafts.length) {
 			await updateDialog(client, viewId, hash, dialog);
 			return;
 		}
@@ -893,7 +940,7 @@ export async function createSlackApp({
 		const reviewId = await orderReviews.openOrderReview(
 			owner,
 			plan.account,
-			day,
+			...drafts,
 		);
 		if (!reviewId) {
 			await updateDialog(
@@ -913,7 +960,13 @@ export async function createSlackApp({
 				external_id: reviewId,
 				callback_id: reviewDialogId,
 				notify_on_close: true,
-				submit: { type: "plain_text", text: "Place order" },
+				submit: {
+					type: "plain_text",
+					text:
+						drafts.length === 1
+							? "Place order"
+							: `Place ${drafts.length} orders`,
+				},
 			});
 		} catch (error) {
 			if (
@@ -940,8 +993,8 @@ export async function createSlackApp({
 		{ callback_id: reviewDialogId, type: "view_submission" },
 		async ({ ack, body, view }) => {
 			const reviewId = z.uuid().safeParse(view.external_id);
-			const linkId = z.uuid().safeParse(view.private_metadata);
-			if (!reviewId.success || !linkId.success || !view.id) {
+			const context = readReviewContext(view.private_metadata);
+			if (!reviewId.success || !context || !view.id) {
 				await ack({
 					response_action: "update",
 					view: lunchDialogMessage(
@@ -953,17 +1006,20 @@ export async function createSlackApp({
 			await ack({
 				response_action: "update",
 				view: lunchDialogMessage(
-					"Checking your order on Feedr. Don’t order again. You can close this window and check Home for the result.",
+					context.dates
+						? "Checking each order on Feedr. Don’t order again. You can close this window and check Home for the results."
+						: "Checking your order on Feedr. Don’t order again. You can close this window and check Home for the result.",
 				),
 			});
 			const target = homeTarget(body.user.id, body.api_app_id);
-			const owner = { member: target.member, linkId: linkId.data };
-			const outcome = await orderReviews.confirmOrderReview(
+			const owner = { member: target.member, linkId: context.linkId };
+			const results = await orderReviews.confirmOrderReview(
 				owner,
 				reviewId.data,
 			);
 			const link = await accounts.currentLink(target.member);
-			if (link?.linkId !== owner.linkId || !outcome.date) {
+			const [outcome] = results;
+			if (link?.linkId !== owner.linkId || (!outcome && !context.dates)) {
 				await updateDialog(
 					client,
 					view.id,
@@ -978,25 +1034,30 @@ export async function createSlackApp({
 				target,
 				expectedLinkId: owner.linkId,
 			});
-			if (!current) {
-				const purchase = await orderReviews.getPurchaseResult(
-					owner,
-					reviewId.data,
-				);
-				if (purchase) {
-					const receipt = purchaseView(purchase);
-					receipt.private_metadata = owner.linkId;
-					addLunchNutrition(receipt, purchase, owner.linkId);
-					await updateDialog(client, view.id, undefined, receipt);
-					return;
-				}
-			}
-			const day = current?.plan.days.find(
-				(lunch) => lunch.date.toString() === outcome.date,
-			);
-			const message = confirmationMessage(outcome, day);
 			if (current && !signIns.pendingFeedrLink(target.member.userId))
 				await publishCheckedPlan(target.member, current);
+			const days =
+				current?.plan.days ??
+				(await orderReviews.getPurchaseResults(owner, reviewId.data));
+			if (context.dates) {
+				await updateDialog(
+					client,
+					view.id,
+					undefined,
+					orderResultsView(owner.linkId, context.dates, results, days),
+				);
+				return;
+			}
+			if (!outcome) return;
+			const day = days.find((lunch) => lunch.date.toString() === outcome.date);
+			if (!current && day?.status === "purchase") {
+				const receipt = purchaseView(day);
+				receipt.private_metadata = owner.linkId;
+				addLunchNutrition(receipt, day, owner.linkId);
+				await updateDialog(client, view.id, undefined, receipt);
+				return;
+			}
+			const message = confirmationSummary(outcome, day).message;
 			const changed =
 				outcome.status === "price-changed" ||
 				outcome.status === "review-changed";
@@ -1008,10 +1069,10 @@ export async function createSlackApp({
 					day.status === "cancelled" ||
 					changed)
 			) {
-				await showLunchDetails(
+				await showLunchDialog(
 					target.member,
 					current,
-					day,
+					{ date: outcome.date },
 					view.id,
 					undefined,
 					changed ? message : undefined,
@@ -1037,7 +1098,7 @@ export async function createSlackApp({
 
 	async function refreshLunchDialog(
 		request: HomeRequest,
-		date: string,
+		selection: LunchSelection,
 		viewId: string,
 		dialogHash?: string,
 	) {
@@ -1054,42 +1115,112 @@ export async function createSlackApp({
 			return;
 		}
 		const { member } = request.target;
-		const day = result.plan.days.find(
-			(lunch) => lunch.date.toString() === date,
-		);
-		await showLunchDetails(member, result, day, viewId, dialogHash);
+		await showLunchDialog(member, result, selection, viewId, dialogHash);
 		// Keep the card behind the dialog in sync without interrupting an account switch.
 		if (
-			(request.homeHash || request.dayChange) &&
+			(request.homeHash || request.dayChange || "dates" in selection) &&
 			!signIns.pendingFeedrLink(member.userId)
 		)
 			await publishCheckedPlan(member, result, request.homeHash);
 	}
 
 	app.action<BlockButtonAction>(
-		lunchDetailsAction,
+		chooseOrderDatesAction,
 		async ({ ack, action, body, client }) => {
 			await ack();
 			const connection = await getConnectionForButton(body);
-			if (!connection || !action.value) return;
-			// Slack gives the app three seconds to open the dialog. Feedr can take longer.
-			const { view } = await client.views.open({
+			const dates = orderDates.safeParse(parseSlackJson(action.value));
+			if (!connection || !dates.success) return;
+			await client.views.open({
 				trigger_id: body.trigger_id,
+				view: chooseOrderDatesView(connection.feedrLink.linkId, dates.data),
+			});
+		},
+	);
+
+	app.view<ViewSubmitAction>(
+		{ callback_id: chooseOrderDatesAction, type: "view_submission" },
+		async ({ ack, body, view }) => {
+			const selection = chosenOrderDates(
+				view.private_metadata,
+				view.state.values,
+			);
+			if (!selection || !view.id) {
+				await ack({
+					response_action: "update",
+					view: lunchDialogMessage(
+						"Couldn’t read your dates. Close this window and choose dates again on Home.",
+					),
+				});
+				return;
+			}
+			if (!selection.dates.length) {
+				await ack({
+					response_action: "errors",
+					errors: { dates_0: "Choose at least one date." },
+				});
+				return;
+			}
+			await ack({
+				response_action: "update",
 				view: lunchDialogMessage("Checking Feedr…"),
 			});
-			if (!view?.id) throw new Error("Slack didn’t return a dialog ID.");
 			await refreshLunchDialog(
 				{
-					target: connection.target,
-					expectedLinkId: connection.feedrLink.linkId,
-					homeHash: body.view?.hash,
+					target: homeTarget(body.user.id, body.api_app_id),
+					expectedLinkId: selection.linkId,
 				},
-				action.value,
+				{ dates: selection.dates },
 				view.id,
-				view.hash,
 			);
 		},
 	);
+
+	for (const actionId of [lunchDetailsAction, reviewAllOrdersAction])
+		app.action<BlockButtonAction>(
+			actionId,
+			async ({ ack, action, body, client }) => {
+				await ack();
+				const connection = await getConnectionForButton(body);
+				if (!connection) return;
+				let selection: LunchSelection;
+				if (actionId === reviewAllOrdersAction) {
+					selection = { dates: "all" };
+				} else {
+					const date = z.iso.date().safeParse(action.value);
+					if (!date.success) return;
+					selection = { date: date.data };
+				}
+				const request = {
+					target: connection.target,
+					expectedLinkId: connection.feedrLink.linkId,
+				};
+				if (body.view?.type === "modal") {
+					await refreshLunchDialog(
+						request,
+						selection,
+						body.view.id,
+						body.view.hash,
+					);
+					return;
+				}
+				// Slack gives the app three seconds to open the dialog. Feedr can take longer.
+				const { view } = await client.views.open({
+					trigger_id: body.trigger_id,
+					view: lunchDialogMessage("Checking Feedr…"),
+				});
+				if (!view?.id) throw new Error("Slack didn’t return a dialog ID.");
+				await refreshLunchDialog(
+					{
+						...request,
+						homeHash: body.view?.hash,
+					},
+					selection,
+					view.id,
+					view.hash,
+				);
+			},
+		);
 
 	app.action<BlockButtonAction>(
 		homeHelpAction,

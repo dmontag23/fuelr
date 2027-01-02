@@ -1,10 +1,131 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { test } from "node:test";
+import type { ViewSubmitAction } from "@slack/bolt";
 import type { KnownBlock, ModalView } from "@slack/types";
 import type { DraftLunch, LunchDay } from "#src/lunch/plan.ts";
+import {
+	chooseOrderDatesView,
+	chosenOrderDates,
+	groupOrderReview,
+	orderResultsView,
+} from "#src/slack/group-order-review.ts";
 import { lunchDetailsView } from "#src/slack/lunch-availability.ts";
 import { lunchNutritionView } from "#src/slack/nutrition.ts";
 import { createSampleLunchPlan } from "../sample-lunch-plan.ts";
+
+test("The date picker accepts dates from both checkbox lists and rejects repeated dates and dates it never offered", () => {
+	const linkId = randomUUID();
+	const firstMonday = Temporal.PlainDate.from("2026-12-21");
+	const dates = Array.from({ length: 11 }, (_, offset) =>
+		firstMonday.add({ days: offset }).toString(),
+	);
+	const picker = chooseOrderDatesView(linkId, dates);
+	assert(picker.private_metadata);
+	const values: ViewSubmitAction["view"]["state"]["values"] = {};
+	for (const block of picker.blocks) {
+		assert(
+			block.type === "input" &&
+				"element" in block &&
+				block.block_id &&
+				block.optional,
+		);
+		const { element } = block;
+		assert(element.type === "checkboxes" && element.action_id);
+		assert(element.options.length <= 10);
+		const option = element.options[0];
+		assert(option?.value && option.text.type === "plain_text");
+		values[block.block_id] = {
+			[element.action_id]: {
+				type: "checkboxes",
+				selected_options: [{ text: option.text, value: option.value }],
+			},
+		};
+	}
+	assert.deepEqual(chosenOrderDates(picker.private_metadata, values), {
+		linkId,
+		dates: ["2026-12-21", "2026-12-31"],
+	});
+	for (const value of ["2026-12-21", "2027-01-01"]) {
+		const invalid = {
+			...values,
+			dates_10: {
+				lunches: { type: "checkboxes", selected_options: [{ value }] },
+			},
+		};
+		assert.equal(chosenOrderDates(picker.private_metadata, invalid), undefined);
+	}
+});
+
+test("A review of selected dates shows each lunch’s prices and goal, explains a missing date, and leaves out unselected lunches", () => {
+	const plan = createSampleLunchPlan();
+	const monday = plan.days[0];
+	assert(monday?.status === "draft");
+	const thursday = {
+		...monday,
+		date: Temporal.PlainDate.from("2026-12-24"),
+		feedrMenuDate: Temporal.Instant.from("2026-12-24T00:00:00Z"),
+		nutritionGoals: [{ nutrient: "calories", target: 500 }],
+	} satisfies DraftLunch;
+	const { drafts, dialog } = groupOrderReview(
+		{ ...plan, days: [...plan.days, thursday] },
+		["2026-12-21", "2026-12-24", "2026-12-25"],
+		(draft, grouped) => lunchDetailsView(plan.account, draft, grouped),
+	);
+	assert.deepEqual(drafts, [monday, thursday]);
+	const text = JSON.stringify(dialog.blocks).replaceAll("*", "");
+	assert.match(
+		text,
+		/Mon 21 Dec.*Chicken bowl · £13.*Rice base · Included.*Extra chicken · £2.*£15 total.*£3 of £18 credit left.*~50 g protein · 🎯 On target/,
+	);
+	assert.match(text, /Thu 24 Dec.*~686 kcal · ↑ Above your 500 kcal goal/);
+	assert.match(
+		text,
+		/Not included.*Fri 25 Dec · No longer on your plan.*Ordering for Mon 21 Dec and Thu 24 Dec/,
+	);
+	assert.doesNotMatch(text, /Tue 22 Dec|Wed 23 Dec/);
+});
+
+test("A group review gives each excluded lunch a separate row with its date and reason", () => {
+	const plan = createSampleLunchPlan();
+	const wednesday = plan.days[2];
+	assert(wednesday);
+	wednesday.schedule = "skipped";
+	const { dialog } = groupOrderReview(plan, "all", (draft, grouped) =>
+		lunchDetailsView(plan.account, draft, grouped),
+	);
+	assert.partialDeepStrictEqual(dialog.blocks, [
+		{ type: "section", text: { text: "Tue 22 Dec · ✅ Ordered on Feedr" } },
+		{ type: "section", text: { text: "Wed 23 Dec · ⏭️ Skipped" } },
+	]);
+});
+
+test("If the lunch plan cannot reload, Slack still shows Monday as ordered and Tuesday as waiting for Feedr", () => {
+	const results = orderResultsView(
+		randomUUID(),
+		["2026-12-21", "2026-12-22"],
+		[
+			{ date: "2026-12-21", status: "ordered" },
+			{ date: "2026-12-22", status: "pending" },
+		],
+		[],
+	);
+	assert.partialDeepStrictEqual(
+		results.blocks,
+		[
+			"Mon 21 Dec · ✅ Ordered on Feedr",
+			"Tue 22 Dec · ⏳ Waiting for Feedr",
+		].map((text) => ({
+			type: "rich_text",
+			elements: [{ elements: [{ text, style: { bold: true } }] }],
+		})),
+	);
+	assert.match(
+		JSON.stringify(results.blocks),
+		/Waiting for Feedr.*Don’t order again/,
+	);
+	assert(!results.blocks.some((block) => block.type === "actions"));
+});
 
 function reviewColumnText(column: KnownBlock) {
 	if (column.type === "section" && column.text) return column.text.text;

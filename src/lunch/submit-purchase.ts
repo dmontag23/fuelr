@@ -24,20 +24,46 @@ type PurchaseReader = Pick<
 
 interface PurchaseAttempt {
 	reviewId: string;
+	date: string;
 	member: SlackMember;
 	linkId: string;
 }
 
-async function recordPurchaseResult(
+export function updateReviewPart(
 	database: Kysely<Database>,
 	reviewId: string,
+	date: string,
+) {
+	return database
+		.updateTable("review_part")
+		.where("review_id", "=", reviewId)
+		.where("delivery_date", "=", sql<Date>`${date}::date`);
+}
+
+export function markOrderNotSent(
+	database: Kysely<Database>,
+	reviewId: string,
+	date: string,
+) {
+	// Once checkout starts, even a lost reply might mean Feedr took the order.
+	return updateReviewPart(database, reviewId, date)
+		.set({
+			feedr_purchase_status: "not-sent",
+			next_feedr_purchase_status_check_at: null,
+		})
+		.where("feedr_purchase_status", "=", "checking")
+		.execute();
+}
+
+async function recordPurchaseResult(
+	database: Kysely<Database>,
+	attempt: PurchaseAttempt,
 	previous: FeedrPurchaseEvidence | null,
 	evidence: FeedrPurchaseEvidence,
 	status: CheckedReceipt["status"],
 ) {
 	// A late reply must not overwrite newer information from another server.
-	const saved = await database
-		.updateTable("review_part")
+	const saved = await updateReviewPart(database, attempt.reviewId, attempt.date)
 		.set({
 			feedr_purchase_status: status,
 			feedr_purchase_evidence: JSON.stringify(evidence),
@@ -45,7 +71,6 @@ async function recordPurchaseResult(
 				? {}
 				: { next_feedr_purchase_status_check_at: null }),
 		})
-		.where("review_id", "=", reviewId)
 		.where(
 			"feedr_purchase_status",
 			"in",
@@ -81,10 +106,11 @@ function lostAcceptedItems(
 export async function checkSubmittedPurchase(
 	database: Kysely<Database>,
 	accounts: PurchaseReader,
-	{ reviewId, member, linkId }: PurchaseAttempt,
+	attempt: PurchaseAttempt,
 	purchase: Pick<CheckedPurchase, "review" | "officeId">,
 	previous: FeedrPurchaseEvidence | null,
 ) {
+	const { member, linkId } = attempt;
 	let evidence = previous;
 	let transactionId = evidence?.transactionId;
 	if (!transactionId) {
@@ -101,7 +127,7 @@ export async function checkSubmittedPurchase(
 			if (
 				!(await recordPurchaseResult(
 					database,
-					reviewId,
+					attempt,
 					evidence,
 					references,
 					"pending",
@@ -130,7 +156,7 @@ export async function checkSubmittedPurchase(
 	if (
 		await recordPurchaseResult(
 			database,
-			reviewId,
+			attempt,
 			evidence,
 			{ ...evidence, transactionId, receipt },
 			status,
@@ -146,19 +172,17 @@ export async function submitPurchase(
 	purchase: CheckedPurchase,
 	sendOrder: (purchase: CheckedPurchase) => ReturnType<typeof placeOrder>,
 ): Promise<CheckedReceipt["status"] | "refused"> {
-	const { reviewId } = attempt;
+	const { reviewId, date } = attempt;
 	const response = await sendOrder(purchase).catch(() => undefined);
 	if (response === "refused") {
 		// Only a refusal allows a fresh attempt. Close the other devices’ old
 		// reviews before that date becomes available for ordering again.
 		return database.transaction().execute(async (transaction) => {
-			const lunch = await transaction
-				.updateTable("review_part")
+			const lunch = await updateReviewPart(transaction, reviewId, date)
 				.set({
 					feedr_purchase_status: "refused",
 					next_feedr_purchase_status_check_at: null,
 				})
-				.where("review_id", "=", reviewId)
 				.where("feedr_purchase_status", "=", "pending")
 				.where("feedr_purchase_evidence", "is", null)
 				.returning(["account_id", "feedr_office_id", "delivery_date"])
@@ -175,7 +199,7 @@ export async function submitPurchase(
 	let status: CheckedReceipt["status"] | undefined;
 	if (
 		response &&
-		(await recordPurchaseResult(database, reviewId, null, response, "pending"))
+		(await recordPurchaseResult(database, attempt, null, response, "pending"))
 	) {
 		status = await checkSubmittedPurchase(
 			database,
@@ -187,12 +211,10 @@ export async function submitPurchase(
 	}
 	// The initial request has finished. There is no need to wait for the full
 	// interruption timeout before checking an incomplete result.
-	await database
-		.updateTable("review_part")
+	await updateReviewPart(database, reviewId, date)
 		.set({
 			next_feedr_purchase_status_check_at: sql<Date>`current_timestamp + interval '2 seconds'`,
 		})
-		.where("review_id", "=", reviewId)
 		.where("next_feedr_purchase_status_check_at", "is not", null)
 		.execute();
 	return status ?? "pending";

@@ -1,6 +1,7 @@
 import type { ModalView, SectionBlock } from "@slack/types";
 import type { OrderReviews } from "#src/lunch/order-reviews.ts";
 import {
+	isReadyToOrder,
 	type LunchDay,
 	type PurchaseDay,
 	priceLunch,
@@ -21,7 +22,7 @@ import {
 
 export const waitingForFeedr = "⏳ Waiting for Feedr";
 
-const checkoutProblems = {
+export const checkoutProblems = {
 	"personal-credit":
 		"There’s a balance in your personal Feedr wallet. fuelr can’t guarantee that Feedr will use only employer credit.",
 	"credit-settings":
@@ -45,68 +46,127 @@ export function checkoutUnavailable(problem: CheckoutProblem): SectionBlock {
 	};
 }
 
-export function unsentOrderMessage(
+// Order results put the status next to the date. A standalone message
+// needs to explain what happened without that heading.
+function orderNotice(
+	status: string,
+	explanation: string,
+	standalonePrefix = "",
+) {
+	return {
+		status,
+		details: plainTextSections(explanation),
+		message: [standalonePrefix, explanation].filter(Boolean).join(" "),
+	};
+}
+
+export function orderNotPlaced(reason: string) {
+	return orderNotice("⚠️ Not ordered", reason, "Order not placed.");
+}
+
+function orderNotSent(reason: string) {
+	return orderNotice("⚠️ Order not sent", reason, "Order not sent.");
+}
+
+export function unsentOrderSummary(
 	attempt: NonNullable<LunchDay["previousAttempt"]>,
 ) {
 	return attempt === "not-sent"
-		? "Order not sent. fuelr couldn’t finish checking your lunch. Review it again to place an order."
-		: "Feedr didn’t accept your order.";
+		? orderNotSent(
+				"fuelr couldn’t finish checking your lunch. Review it again to place an order.",
+			)
+		: orderNotice("⚠️ Not ordered", "Feedr didn’t accept your order.");
 }
 
-type OrderConfirmation = Awaited<
+export type OrderConfirmation = Awaited<
 	ReturnType<OrderReviews["confirmOrderReview"]>
->;
+>[number];
 
-export function confirmationMessage(
-	result: OrderConfirmation,
+export function confirmationSummary(
+	result: OrderConfirmation | undefined,
 	lunch?: LunchDay,
 ) {
+	if (!result || result.status === "closed") {
+		if (lunch?.previousAttempt)
+			return unsentOrderSummary(lunch.previousAttempt);
+		if (lunch && isReadyToOrder(lunch))
+			return orderNotSent("Review this lunch again to place an order.");
+		return orderNotice(
+			"❔ Review closed",
+			"Check Home for the latest order status.",
+			"This review has closed.",
+		);
+	}
 	switch (result.status) {
 		case "ordered":
-			return "Ordered on Feedr.";
+			return orderNotice(orderLabels.ordered, "", "Ordered on Feedr.");
 		case "already-ordered":
-			return "You already have an order on Feedr for this date.";
+			return orderNotice(
+				orderLabels.ordered,
+				"You already have an order on Feedr for this date.",
+			);
 		case "awaiting-price":
-			return "Ordered on Feedr · Waiting for the final amount.";
+			return orderNotice(
+				orderLabels.ordered,
+				"Waiting for the final amount.",
+				"Ordered on Feedr ·",
+			);
 		case "unexpected-cost":
-			return "Feedr confirmed your order with a different cost. Check your receipt on Feedr. Don’t order again.";
+			return orderNotice(
+				orderLabels.ordered,
+				"Feedr confirmed your order with a different cost. Check your receipt on Feedr. Don’t order again.",
+			);
 		case "pending":
-			return "Checking your order on Feedr. Don’t order again. Check Home for the result.";
-		case "closed":
-			return "This review has closed. Check Home for the latest order status.";
+			return orderNotice(
+				waitingForFeedr,
+				"Don’t order again. Check Home for the result.",
+				"Checking your order on Feedr.",
+			);
 		case "not-sent":
 		case "refused":
-			return unsentOrderMessage(result.status);
+			return unsentOrderSummary(result.status);
 		case "insufficient-credit":
-			return result.creditPence !== undefined
-				? `Order not placed. Your employer credit must cover the full ${formatPrice(result.totalPence)}. You have ${formatPrice(result.creditPence)} left.`
-				: "Order not placed. Your remaining credit is unavailable.";
+			if (result.creditPence !== undefined)
+				return orderNotPlaced(
+					`Your employer credit must cover the full ${formatPrice(result.totalPence)}. You have ${formatPrice(result.creditPence)} left.`,
+				);
+			return orderNotPlaced("Your remaining credit is unavailable.");
 		case "price-unavailable":
-			return "Order not placed. Feedr couldn’t confirm the price.";
+			return orderNotPlaced("Feedr couldn’t confirm the price.");
 		case "credit-unavailable":
-			return "Order not placed. Your remaining credit is unavailable.";
+			return orderNotPlaced("Your remaining credit is unavailable.");
 		case "payment-required":
-			return "Order not placed. Feedr is asking you to pay.";
+			return orderNotPlaced("Feedr is asking you to pay.");
 		case "ordering-closed":
-			return "Ordering ended. No order placed.";
+			return orderNotice(
+				"🔒 Ordering ended",
+				"No order placed.",
+				"Ordering ended.",
+			);
 		case "price-changed":
 			if (lunch?.status === "draft") {
 				const weekday = lunch.date.toLocaleString("en-GB", { weekday: "long" });
-				return `${weekday} now costs ${formatPrice(priceLunch(lunch.items).totalPence)}. Review the new price.`;
+				return orderNotice(
+					"⚠️ Not ordered",
+					`${weekday} now costs ${formatPrice(priceLunch(lunch.items).totalPence)}. Review the new price.`,
+				);
 			}
-			return "Order not placed. The price changed.";
+			return orderNotPlaced("The price changed.");
 		case "review-changed":
 			return lunch?.status === "draft"
-				? "Your lunch changed. Review the updated order before placing it."
-				: "Order not placed. The lunch you reviewed is no longer available.";
+				? orderNotice(
+						"⚠️ Not ordered",
+						"Your lunch changed. Review the updated order before placing it.",
+					)
+				: orderNotPlaced("The lunch you reviewed is no longer available.");
 		case "signed-out":
 		case "stale":
 		case "session-expired":
-			return "Order not placed. Open Home to check your Feedr connection.";
+			return orderNotSent("Open Home to check your Feedr connection.");
 		case "unavailable":
-			return "Order not placed. fuelr couldn’t verify your lunch with Feedr.";
+			return orderNotPlaced("fuelr couldn’t verify your lunch with Feedr.");
 		default:
-			return `Order not placed. ${checkoutProblems[result.status]}`;
+			return orderNotPlaced(checkoutProblems[result.status]);
 	}
 }
 

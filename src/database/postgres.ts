@@ -61,7 +61,7 @@ export interface Database {
 		>;
 	};
 	review_part: {
-		review_id: Generated<string>;
+		review_id: string;
 		account_id: string;
 		slack_link_id: string;
 		feedr_office_id: string;
