@@ -28,6 +28,7 @@ import {
 	alexFeedrUser,
 	cognitoTokenResponse,
 	cognitoTokens,
+	type FeedrOrderItem,
 	feedrAccountResponse,
 	feedrCredentials,
 	orderedChickenBowl,
@@ -506,6 +507,103 @@ test("an incomplete Feedr check hides Monday’s change until its menu returns, 
 			"Draft order ready.",
 			"Tue 22 Dec · Order by 10:00 London time · Chicken wrap · £14.",
 		],
+	]);
+});
+
+test("adding olives, changing the quantity, and cancelling just the olives all update the pizza order until the last item is cancelled", async (testContext) => {
+	await using database = await openDatabase(
+		await createTestDatabase(testContext),
+	);
+	const pizza = {
+		...orderedWater,
+		id: 101,
+		name: "Marinara",
+		price: 9.5,
+		liveMenuItem: {
+			coreLiveItem: { _id: "pizza", allergens: ["cereals"], dietaries: [] },
+		},
+	} satisfies FeedrOrderItem;
+	const olives = {
+		...orderedWater,
+		id: 102,
+		name: "Olives",
+		price: 3.5,
+		liveMenuItem: {
+			coreLiveItem: { _id: "olives", allergens: ["none"], dietaries: [] },
+		},
+	} satisfies FeedrOrderItem;
+	function separateOrders(creditLeft: number, ...items: FeedrOrderItem[]) {
+		const orders = items.map((item) => ({
+			date: wednesdayMenu.date,
+			meal: "lunch",
+			items: [item],
+		}));
+		return {
+			...alexFeedrUser,
+			upcomingCcMenus: [
+				{
+					...wednesdayMenu,
+					lunch: { ...wednesdayMenu.lunch, availableSubsidy: creditLeft },
+				},
+			],
+			ccOrders: {
+				pageInfo: { offset: 0, count: orders.length, hasMore: false },
+				orders,
+			},
+		} satisfies FeedrAccountData;
+	}
+	const pizzaOnly = separateOrders(8.5, pizza);
+	const { accounts, linkId, scheduledCheck, checkPlan } =
+		await connectBeforeScheduledCheck(testContext, database, pizzaOnly);
+	const bothOrders = separateOrders(5, pizza, olives);
+	const added = await scheduledCheck(bothOrders);
+	assert.deepEqual(summaryLines(added), [
+		[
+			"Order changed on Feedr.",
+			"Wed 23 Dec · Feedr now lists Marinara and Olives instead of Marinara.",
+		],
+	]);
+	const lunch = added.days[0];
+	assert(lunch?.status === "ordered");
+	assert.equal(lunch.creditPence, 500);
+	assert.deepEqual(
+		lunch.items.map((item) => item.costPence),
+		[950, 350],
+	);
+	await accounts.markLunchUpdatesSeen(member, linkId, added.days);
+	assert.deepEqual(summaryLines(await checkPlan(bothOrders)), []);
+
+	const doubled = await scheduledCheck(
+		separateOrders(1.5, pizza, { ...olives, qty: 2, price: 7 }),
+	);
+	assert.deepEqual(summaryLines(doubled), [
+		[
+			"Order changed on Feedr.",
+			"Wed 23 Dec · Feedr now lists Marinara and 2 × Olives instead of Marinara and Olives.",
+		],
+	]);
+	const removedOlives = await scheduledCheck(pizzaOnly);
+	assert.deepEqual(summaryLines(removedOlives), [
+		[
+			"Order changed on Feedr.",
+			"Wed 23 Dec · Feedr now lists Marinara instead of Marinara and 2 × Olives.",
+		],
+	]);
+	const remainingLunch = removedOlives.days[0];
+	assert(remainingLunch?.status === "ordered" && remainingLunch.pendingUpdate);
+	assert.equal(remainingLunch.creditPence, 850);
+	const cancelled = await scheduledCheck(separateOrders(18));
+	const cancelledLunch = cancelled.days[0];
+	assert(
+		cancelledLunch?.status === "cancelled" && cancelledLunch.pendingUpdate,
+	);
+	assert.equal(cancelledLunch.creditPence, 1800);
+	assert.notEqual(
+		cancelledLunch.pendingUpdate.notificationGroupId,
+		remainingLunch.pendingUpdate.notificationGroupId,
+	);
+	assert.deepEqual(summaryLines(cancelled), [
+		["Lunch plan updated.", "Wed 23 Dec · Cancelled on Feedr."],
 	]);
 });
 

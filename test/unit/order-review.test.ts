@@ -518,6 +518,27 @@ test("if the user has no nutrition goals, the order review shows the cost of all
 	assert.doesNotMatch(JSON.stringify(review.blocks), /protein/i);
 });
 
+test("the review shows the bowl’s price before paid extras and counts Extra chicken once when there is no included base", () => {
+	const { account, days } = createSampleLunchPlan();
+	const monday = days[0];
+	assert(monday?.status === "draft");
+	const bowl = monday.items[0];
+	const extraChicken = bowl?.options?.[1];
+	assert(bowl && extraChicken);
+	const review = lunchDetailsView(account, {
+		...monday,
+		items: [{ ...bowl, options: [extraChicken] }],
+		nutritionGoals: [],
+	});
+	assert.deepEqual(reviewSections(review), [
+		[
+			"*1 × Chicken bowl*\nwith Extra chicken",
+			"£13 before extras\n£2 for Extra chicken",
+		],
+		["*Lunch total*", "*£15*\n£3 of £18 credit left"],
+	]);
+});
+
 test("the order review adds extras to each bowl and shows how much the total exceeds the user’s lunch credit", () => {
 	const plan = createSampleLunchPlan();
 	const monday = plan.days[0];

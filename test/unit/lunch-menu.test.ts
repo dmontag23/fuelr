@@ -449,6 +449,35 @@ test("Full menu keeps the vendor, category, and item order from Feedr, including
 	);
 });
 
+test("Full menu explains when a vendor has no items and keeps the other vendor’s menu available", async (testContext) => {
+	const emptyKitchen = {
+		...exampleKitchen,
+		main: categoryPage([]),
+		side: categoryPage([]),
+		drink: categoryPage([]),
+	};
+	const menu = await loadMenu(
+		testContext,
+		feedrMenuResponse({
+			...menuDelivery,
+			vendorMenus: [emptyKitchen, parkDeli],
+		}),
+	).result;
+	assert(menu !== "session-expired");
+	const emptyMenu = fullMenuView(menu);
+	assert.match(
+		JSON.stringify(emptyMenu),
+		/Example Kitchen.*Park Deli.*This vendor has no items on the menu yet/,
+	);
+	assert.deepEqual(menuDishLabels(emptyMenu), []);
+	const deli = fullMenuView(menu, {
+		vendorIndex: 1,
+		category: "main",
+		page: 0,
+	});
+	assert.deepEqual(menuDishLabels(deli), ["Chicken wrap · £14"]);
+});
+
 test("Full menu shows missing stock, price, ingredients, and allergen information as unknown", async (testContext) => {
 	const water = parkDeli.drink.items[0];
 	assert(water);

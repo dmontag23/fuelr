@@ -4,8 +4,9 @@ import {
 	checkFeedrReceipt,
 	type FeedrReceiptData,
 } from "#src/feedr/order-receipt.ts";
-import { draftSnapshot } from "#src/lunch/plan.ts";
+import { draftSnapshot, type PurchaseDay } from "#src/lunch/plan.ts";
 import type { ReviewedLunch } from "#src/lunch/reviewed-lunch.ts";
+import { purchaseView } from "#src/slack/purchase.ts";
 import { createSampleLunchPlan } from "../sample-lunch-plan.ts";
 import {
 	bowlOnReceipt,
@@ -153,6 +154,96 @@ test("a receipt that omits Water confirms only the Chicken bowl even if Feedr re
 	);
 });
 
+test("Slack and the support email distinguish the accepted bowl from the two Waters still awaiting confirmation", () => {
+	const result = checkReceipt(bowlWithExtras);
+	assert(result?.status === "pending" && monday);
+	const purchase = {
+		status: "purchase",
+		date: monday.date,
+		review,
+		purchaseStatus: result.status,
+		foodWarnings: [],
+		evidence: {
+			transactionId: mondayReceipt.reference,
+			receipt: result.receipt,
+		},
+	} satisfies PurchaseDay;
+	const dialog = purchaseView(purchase);
+	const itemStatus = dialog.blocks
+		.flatMap((block) =>
+			block.type === "section" &&
+			"text" in block &&
+			block.text?.type === "plain_text"
+				? [block.text.text]
+				: [],
+		)
+		.join("\n");
+	assert.match(
+		itemStatus,
+		/1 × Chicken bowl.*\nwith Rice and Extra chicken\nAccepted by Feedr\./,
+	);
+	assert.match(
+		itemStatus,
+		/2 × Water\nWaiting for Feedr to confirm this item\./,
+	);
+	assert.equal(dialog.submit, undefined);
+	const email = contactFeedrEmail(dialog);
+	assert.equal(email.pathname, "support.uk@feedr.co");
+	assert.equal(email.searchParams.get("subject"), "Lunch on 2026-12-21");
+	const body = email.searchParams.get("body") ?? "";
+	assert.match(body, /Order reference: TEST123/);
+	assert.match(body, /Reviewed total: £17/);
+	assert.match(
+		body,
+		/Chicken bowl.*Accepted by Feedr.*2 × Water.*Waiting for Feedr/s,
+	);
+});
+
+function contactFeedrEmail(dialog: ReturnType<typeof purchaseView>) {
+	for (const block of dialog.blocks) {
+		if (
+			block.type !== "section" ||
+			!("text" in block) ||
+			block.text?.type !== "mrkdwn"
+		)
+			continue;
+		const link = block.text.text.match(/<(mailto:[^|]+)\|Contact Feedr>/)?.[1];
+		if (!link) continue;
+		assert(block.text.text.length <= 3000);
+		return new URL(link.replaceAll("&amp;", "&"));
+	}
+	assert.fail("The order has no Contact Feedr link");
+}
+
+test("a long list of food still leaves room for the order reference in the Contact Feedr link", () => {
+	assert(monday);
+	const dialog = purchaseView({
+		status: "purchase",
+		date: monday.date,
+		review: {
+			...review,
+			draft: {
+				...review.draft,
+				items: Array.from({ length: 18 }, (_, index) => ({
+					feedrOfferId: `offer-${index}`,
+					feedrItemId: `water-${index}`,
+					name: `Sparkling spring water with raspberry, elderflower, and lemon · bottle ${index + 1}`,
+					quantity: 1,
+					unitPricePence: 100,
+				})),
+			},
+		},
+		purchaseStatus: "pending",
+		foodWarnings: [],
+		evidence: { transactionId: mondayReceipt.reference },
+	});
+	const email = contactFeedrEmail(dialog);
+	const body = email.searchParams.get("body") ?? "";
+	assert.match(body, /Order reference: TEST123/);
+	assert.doesNotMatch(body, /Sparkling spring water/);
+	assert.match(JSON.stringify(dialog.blocks), /bottle 18/);
+});
+
 test("a receipt with the wrong office, quantity, or food ID for Water can still confirm the Chicken bowl", () => {
 	for (const drinks of [
 		{ ...twoWaters, accountLocation: { id: "other-office" } },
@@ -226,11 +317,48 @@ test("fuelr checks the price of each extra even when the bowl and the whole lunc
 	);
 });
 
+test("a receipt from another vendor cannot confirm any food, even with identical items and prices", () => {
+	const receipt = lunchReceipt(bowlWithExtras, twoWaters);
+	const [kitchen] = receipt.itemsByVendor;
+	assert(kitchen);
+	kitchen.vendor.id = "another-kitchen";
+	const result = checkFeedrReceipt(
+		receipt,
+		receipt.reference,
+		account.officeId,
+		review,
+	);
+	assert.equal(result?.status, "pending");
+	assert.deepEqual(result.receipt.acceptedItems, []);
+});
+
+test("an unexpected free extra leaves the bowl unconfirmed even when the receipt total matches", () => {
+	const cheese = {
+		...riceOnReceipt,
+		id: 303,
+		name: "Cheese",
+		liveMenuItem: { _id: "cheese" },
+	};
+	const result = checkReceipt(
+		{
+			...bowlWithExtras,
+			options: { items: [riceOnReceipt, extraChicken, cheese] },
+		},
+		twoWaters,
+	);
+	assert.equal(result?.status, "pending");
+	assert.deepEqual(
+		result.receipt.acceptedItems.map((item) => item.reviewItemIndex),
+		[1],
+	);
+});
+
 test("a receipt for another transaction, date, delivery, or currency cannot confirm this lunch", () => {
 	for (const changes of [
 		{ reference: "other" },
 		{ date: "2026-12-22T00:00:00Z" },
-		{ timeSlot: { start: "12:45", end: "13:15" } },
+		{ timeSlot: { ...mondayReceipt.timeSlot, start: "12:45" } },
+		{ timeSlot: { ...mondayReceipt.timeSlot, end: "13:15" } },
 		{ currency: "USD" },
 	]) {
 		const receipt = { ...lunchReceipt(bowlWithExtras, twoWaters), ...changes };

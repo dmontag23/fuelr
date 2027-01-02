@@ -48,6 +48,7 @@ import {
 	tuesdayReceipt,
 } from "../simulated-feedr-checkout.ts";
 import {
+	categoryPage,
 	exampleKitchen,
 	kitchenMenu,
 	lunchOnDate,
@@ -697,6 +698,104 @@ test("if Feedr confirms one of two bowls, fuelr records one accepted portion and
 		"pending",
 	);
 	assert.equal(requests.length, 5);
+});
+
+test("fuelr keeps both confirmed Waters through incomplete receipts and waits for the bowl without ordering twice", async (testContext) => {
+	await using database = await openDatabase(
+		await createTestDatabase(testContext),
+	);
+	const twoWaters = {
+		...bowlOnReceipt,
+		id: 102,
+		name: "Water",
+		liveMenuItem: { coreLiveItem: { _id: "Water" } },
+		options: { items: [] },
+		qty: 2,
+		price: 2,
+	};
+	const drinksReceipt = {
+		...mondayReceipt,
+		subtotal: 2,
+		subsidyCreditsUsed: 2,
+		itemsByVendor: [{ vendor: { id: "kitchen" }, items: [twoWaters] }],
+	};
+	const completeReceipt = {
+		...mondayReceipt,
+		subtotal: 15,
+		subsidyCreditsUsed: 15,
+		itemsByVendor: [
+			{ vendor: { id: "kitchen" }, items: [bowlOnReceipt, twoWaters] },
+		],
+	};
+	const service = await openMondayReview(
+		testContext,
+		database,
+		feedrAccountResponse(accountWithLunches),
+		...receiptResponses(drinksReceipt),
+		receiptResponse({
+			...drinksReceipt,
+			subtotal: 1,
+			subsidyCreditsUsed: 1,
+			itemsByVendor: [
+				{
+					vendor: { id: "kitchen" },
+					items: [{ ...twoWaters, qty: 1, price: 1 }],
+				},
+			],
+		}),
+		receiptResponse(mondayReceipt),
+		Response.json({
+			data: { me: alexFeedrUser, ccOrderByTransaction: completeReceipt },
+			errors: [
+				{
+					message: "Could not verify the receipt",
+					path: ["ccOrderByTransaction"],
+				},
+			],
+		}),
+		receiptResponse(completeReceipt),
+	);
+	const { owner, bowl, confirmOrderReview, requests } = service;
+	const lunch = {
+		...bowl,
+		items: [
+			...bowl.items,
+			{
+				feedrOfferId: "Water",
+				feedrItemId: "Water",
+				name: "Water",
+				unitPricePence: 100,
+				quantity: 2,
+			},
+		],
+	} satisfies DraftLunch;
+	await saveEditedDraft(database, lunch);
+	const reviewId = await service.openOrderReview(owner, service.account, lunch);
+	assert(reviewId);
+	assert.equal(await confirmOrderReview(owner, reviewId), "pending");
+	const acceptedDrinks = await readPurchaseEvidence(database, reviewId);
+	assert.partialDeepStrictEqual(acceptedDrinks.receipt?.acceptedItems, [
+		{ reviewItemIndex: 1, quantity: 2, costPence: 200 },
+	]);
+	for (const reply of [
+		"one Water",
+		"bowl alone",
+		"full receipt with an error",
+	]) {
+		await makePurchaseCheckDue(database, reviewId);
+		assert.deepEqual(await checkAfterRestart(database), [], reply);
+		assert.equal(await confirmOrderReview(owner, reviewId), "pending", reply);
+		assert.deepEqual(
+			await readPurchaseEvidence(database, reviewId),
+			acceptedDrinks,
+			reply,
+		);
+	}
+	await makePurchaseCheckDue(database, reviewId);
+	assert.deepEqual(await checkAfterRestart(database), [owner]);
+	assert.equal(await confirmOrderReview(owner, reviewId), "ordered");
+	const bodies = await Promise.all(requests.map((request) => request.text()));
+	assert.equal(bodies.filter((body) => body.includes("mutation ")).length, 1);
 });
 
 test("if Feedr leaves the bowl’s price off the receipt, fuelr remembers that the bowl was accepted", async (testContext) => {
@@ -1373,6 +1472,26 @@ testRejectedOrder(
 	"review-changed",
 	({ rice }) => {
 		rice.item._id = "another-food";
+	},
+);
+
+testRejectedOrder(
+	"the complete menu no longer lists the Chicken bowl",
+	"review-changed",
+	({ delivery, salad }) => {
+		const menu = delivery.vendorMenus?.[0];
+		assert(menu);
+		menu.main = categoryPage([salad]);
+	},
+);
+
+testRejectedOrder(
+	"Feedr omits the entire list of mains",
+	"unavailable",
+	({ delivery }) => {
+		const menu = delivery.vendorMenus?.[0];
+		assert(menu);
+		delete menu.main;
 	},
 );
 
