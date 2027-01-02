@@ -1,5 +1,9 @@
 import type { ModalView, SectionBlock } from "@slack/types";
 import {
+	type LunchUpdateItem,
+	sameLunchItems,
+} from "#src/lunch/lunch-updates.ts";
+import {
 	type LunchOrderDay,
 	type OrderedFoodWarning,
 	type OrderedItem,
@@ -44,11 +48,20 @@ function itemWithQuantity({
 	return quantity === 1 ? name : `${quantity} × ${name}`;
 }
 
-export function describeOrderedItem(item: OrderedItem, showPrice = false) {
+export function describeOrderedItem(
+	item: LunchUpdateItem & Pick<OrderedItem, "costPence">,
+	showPrice = false,
+) {
 	const name = itemWithQuantity(item);
 	return formatItemDescription(
 		showPrice ? `${name} · ${priceLabel(item.costPence)}` : name,
 		item.options.map((option) => ({ name: itemWithQuantity(option) })),
+	);
+}
+
+export function describeLunchItems(items: readonly LunchUpdateItem[]) {
+	return optionList.format(
+		items.map((item) => describeOrderedItem(item).replaceAll("\n", " ")),
 	);
 }
 
@@ -60,7 +73,7 @@ function priceLabel(costPence: number | undefined) {
 	return costPence === undefined ? "Price unavailable" : formatPrice(costPence);
 }
 
-type OrderedLunchDay = Extract<LunchOrderDay, { status: "ordered" }>;
+type OrderedLunchDay = Extract<LunchDay, { status: "ordered" }>;
 
 function orderAmounts(day: OrderedLunchDay) {
 	const totalPence = orderTotalPence(day.items);
@@ -80,13 +93,13 @@ function orderAmounts(day: OrderedLunchDay) {
 }
 
 function orderChange(day: OrderedLunchDay) {
-	if (!day.previousItems) return;
-	const before = day.previousItems
-		.map((item) => describeOrderedItem(item))
-		.sort();
-	const after = day.items.map((item) => describeOrderedItem(item)).sort();
-	if (before.join("\n") !== after.join("\n"))
-		return `Previously ${optionList.format(before).replaceAll("\n", " ")}`;
+	// After a scheduled check, Feedr already lists the replacement when
+	// the user opens Home. Show what changed before retiring the update.
+	const change = day.pendingUpdate?.change;
+	const previousItems =
+		change?.kind === "order-changed" ? change.previousItems : day.previousItems;
+	if (!previousItems || sameLunchItems(previousItems, day.items)) return;
+	return `Previously ${describeLunchItems(previousItems)}`;
 }
 
 function cancellationMessage({
@@ -167,7 +180,7 @@ export function orderWarningSummary(warnings: readonly OrderedFoodWarning[]) {
 		return `fuelr couldn’t check ${profileSettingNames[conflict.missing]} on Feedr.`;
 }
 
-export function orderSummary(day: LunchOrderDay) {
+export function orderSummary(day: Extract<LunchDay, LunchOrderDay>) {
 	const status = orderLabels[day.status];
 	if (day.status === "cancelled")
 		return { status, details: [planContext("No replacement planned.")] };

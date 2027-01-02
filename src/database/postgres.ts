@@ -9,6 +9,7 @@ import {
 } from "kysely";
 import { FileMigrationProvider, Migrator } from "kysely/migration";
 import { Pool } from "pg";
+import type { LunchChange } from "#src/lunch/lunch-updates.ts";
 import type { LunchOrder } from "#src/lunch/orders.ts";
 import type { NutritionGoal, SavedDraft } from "#src/lunch/plan.ts";
 import type { ReviewedLunch } from "#src/lunch/reviewed-lunch.ts";
@@ -31,6 +32,7 @@ export interface Database {
 		office_time_zone: string;
 		draft_order_schedule_time: string | null;
 		next_draft_order_check_at: Date | null;
+		private_lunch_updates_enabled: Generated<boolean>;
 		office_days: Generated<readonly number[]>;
 		plan_revision: Generated<number>;
 		nutrition_goals: JSONColumnType<
@@ -59,6 +61,13 @@ export interface Database {
 			string | null,
 			string | null
 		>;
+	};
+	lunch_update: {
+		account_id: string;
+		feedr_office_id: string;
+		delivery_date: ColumnType<Date, string, string>;
+		notification_group_id: string;
+		lunch_change: JSONColumnType<LunchChange, string, never>;
 	};
 	review_part: {
 		review_id: string;

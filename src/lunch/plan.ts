@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { LunchAvailability } from "./availability.ts";
+import type { PendingLunchUpdate } from "./lunch-updates.ts";
 import {
 	nutrients,
 	nutritionFigures,
@@ -142,6 +143,7 @@ export type LunchDay = (
 	hasOwnGoals?: boolean;
 	previousAttempt?: "not-sent" | "refused";
 	partialMenu?: { loadedVendorNames: readonly string[] };
+	pendingUpdate?: PendingLunchUpdate;
 };
 
 export interface LunchPlan {
@@ -156,6 +158,23 @@ export interface LunchPlan {
 	changedDraftDates?: ReadonlySet<string>;
 	hasFailedChecks?: boolean;
 	estimatesUnavailable?: boolean;
+}
+
+export function draftCheckIncomplete(day: LunchDay) {
+	if (day.status === "order-unknown" || day.status === "unknown") return true;
+	if (day.status !== "scheduled") return false;
+	return (
+		(day.noDraftReason && "unchecked" in day.noDraftReason) ||
+		day.deliveries.some((delivery) => delivery.status === "unknown")
+	);
+}
+
+export function hasNoSuitableMain(day: LunchDay) {
+	return (
+		day.status === "scheduled" &&
+		day.noDraftReason !== undefined &&
+		"excludedMains" in day.noDraftReason
+	);
 }
 
 export function orderingEnded(day: LunchDay) {

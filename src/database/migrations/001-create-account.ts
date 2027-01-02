@@ -17,6 +17,9 @@ export async function up(database: Kysely<unknown>) {
 		.addColumn("office_time_zone", "text", (column) => column.notNull())
 		.addColumn("draft_order_schedule_time", "time")
 		.addColumn("next_draft_order_check_at", "timestamptz")
+		.addColumn("private_lunch_updates_enabled", "boolean", (column) =>
+			column.notNull().defaultTo(true),
+		)
 		// ISO weekdays run from Monday (1) to Sunday (7).
 		.addColumn("office_days", sql`smallint[]`, (column) =>
 			column.notNull().defaultTo(sql`'{1,2,3,4,5}'::smallint[]`),

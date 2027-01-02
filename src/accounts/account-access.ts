@@ -30,7 +30,11 @@ import {
 import type { MenuRequest } from "#src/lunch/menu.ts";
 import type { OfficeDaysChange } from "#src/lunch/office-days.ts";
 import type { LunchOrderHistory } from "#src/lunch/orders.ts";
-import type { LunchPlan, NutritionGoalChanges } from "#src/lunch/plan.ts";
+import type {
+	LunchDay,
+	LunchPlan,
+	NutritionGoalChanges,
+} from "#src/lunch/plan.ts";
 import type { FeedrProfile } from "#src/lunch/restrictions.ts";
 import type { CheckedPurchase } from "#src/lunch/reviewed-lunch.ts";
 import {
@@ -96,11 +100,12 @@ const disconnectedAccountFields = {
 	next_draft_order_check_at: null,
 } satisfies Updateable<Database["account"]>;
 
-function discardOpenReviews(
+async function discardOpenReviewsAndUpdates(
 	transaction: Transaction<Database>,
+	accountId: string,
 	linkId: string,
 ) {
-	return transaction
+	await transaction
 		.deleteFrom("review_part")
 		.where("slack_link_id", "=", linkId)
 		.where((where) =>
@@ -109,6 +114,10 @@ function discardOpenReviews(
 				where("feedr_purchase_status", "=", "checking"),
 			]),
 		)
+		.execute();
+	await transaction
+		.deleteFrom("lunch_update")
+		.where("account_id", "=", accountId)
 		.execute();
 }
 
@@ -148,9 +157,14 @@ export function createAccountAccess(
 				.where("slack_workspace_id", "=", member.workspaceId)
 				.where("slack_user_id", "=", member.userId)
 				.where("slack_link_id", "=", expectedLinkId)
+				.returning("id")
 				.executeTakeFirst();
-			if (result.numUpdatedRows !== 1n) return false;
-			await discardOpenReviews(transaction, expectedLinkId);
+			if (!result) return false;
+			await discardOpenReviewsAndUpdates(
+				transaction,
+				result.id,
+				expectedLinkId,
+			);
 			return true;
 		});
 	}
@@ -218,7 +232,11 @@ export function createAccountAccess(
 					return "already-linked";
 
 				if (currentAccount?.slack_link_id && !currentAccount.sessionExpired)
-					await discardOpenReviews(transaction, currentAccount.slack_link_id);
+					await discardOpenReviewsAndUpdates(
+						transaction,
+						currentAccount.id,
+						currentAccount.slack_link_id,
+					);
 				if (currentAccount && !currentAccount.isTarget) {
 					await transaction
 						.updateTable("account")
@@ -417,6 +435,35 @@ export function createAccountAccess(
 		}
 	}
 
+	async function markLunchUpdatesSeen(
+		member: SlackMember,
+		linkId: string,
+		displayedDays: readonly LunchDay[],
+	) {
+		const seen = displayedDays.flatMap(({ date, pendingUpdate }) =>
+			pendingUpdate
+				? [
+						{
+							notification_group_id: pendingUpdate.notificationGroupId,
+							delivery_date: sql<Date>`${date.toString()}::date`,
+						},
+					]
+				: [],
+		);
+		if (!seen.length) return;
+		// A newer check may have replaced Monday while Slack was opening
+		// the old review. Tuesday can still belong to the original summary.
+		await database
+			.deleteFrom("lunch_update")
+			.where(
+				"account_id",
+				"=",
+				memberAccount(member).select("id").where("slack_link_id", "=", linkId),
+			)
+			.where((where) => where.or(seen.map((update) => where.and(update))))
+			.execute();
+	}
+
 	function getMemberPlan(
 		member: SlackMember,
 		expectedLinkId?: string,
@@ -579,6 +626,7 @@ export function createAccountAccess(
 		disconnect,
 		currentLink,
 		getMemberPlan,
+		markLunchUpdatesSeen,
 		prepareScheduledDraftOrders,
 		getDraftOrderSchedule,
 		saveDraftOrderSchedule,

@@ -10,6 +10,7 @@ import type {
 } from "@slack/types";
 import { isPausedDay } from "#src/lunch/office-days.ts";
 import {
+	hasNoSuitableMain,
 	isReadyToOrder,
 	type LunchDay,
 	type LunchItem,
@@ -31,11 +32,7 @@ import {
 	formatOrderDeadline,
 } from "./lunch-availability.ts";
 import { orderLabels, orderSummary, showsOrderStatus } from "./lunch-order.ts";
-import {
-	hasNoSuitableMain,
-	noLunchPlannedLabel,
-	partialMenuNotice,
-} from "./missing-draft.ts";
+import { noLunchPlannedLabel, partialMenuNotice } from "./missing-draft.ts";
 import { draftGoalSummary, estimatesUnavailableMessage } from "./nutrition.ts";
 import { editGoalsAction, nutritionGoalsLabel } from "./nutrition-goals.ts";
 import {

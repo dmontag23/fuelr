@@ -113,6 +113,7 @@ interface SlackOptions {
 	accounts: Pick<
 		AccountAccess,
 		| "getMemberPlan"
+		| "markLunchUpdatesSeen"
 		| "getOfficeDays"
 		| "getDraftOrderSchedule"
 		| "saveDraftOrderSchedule"
@@ -226,6 +227,7 @@ export async function createSlackApp({
 				...(homeHash && { hash: homeHash }),
 				view,
 			});
+			return true;
 		} catch (error) {
 			// The user may have opened Settings or refreshed Home while Feedr was responding.
 			if (
@@ -233,6 +235,7 @@ export async function createSlackApp({
 				error.data.error !== "hash_conflict"
 			)
 				throw error;
+			return false;
 		}
 	}
 
@@ -345,7 +348,7 @@ export async function createSlackApp({
 		{ plan, linkId }: { plan: LunchPlan; linkId: string },
 		homeHash?: string,
 	) {
-		await publishHomeView(
+		return publishHomeView(
 			member.userId,
 			{ ...homeView(plan, new Date()), private_metadata: linkId },
 			homeHash,
@@ -359,8 +362,20 @@ export async function createSlackApp({
 			signIns.pendingFeedrLink(request.target.member.userId)
 		)
 			return;
-		if (result)
-			await publishCheckedPlan(request.target.member, result, request.homeHash);
+		if (!result) return;
+		const { member } = request.target;
+		const published = await publishCheckedPlan(
+			member,
+			result,
+			request.homeHash,
+		);
+		// Skipping Monday refreshes the cards, but the user may not have seen Tuesday.
+		if (published && !request.dayChange)
+			await accounts.markLunchUpdatesSeen(
+				member,
+				result.linkId,
+				result.plan.days,
+			);
 	}
 
 	async function refreshPurchaseHome(member: SlackMember, linkId: string) {
@@ -375,7 +390,7 @@ export async function createSlackApp({
 	) {
 		if (signIns.pendingFeedrLink(member.userId)) return;
 		if (result.status === "ready")
-			return publishCheckedPlan(member, {
+			await publishCheckedPlan(member, {
 				linkId: result.linkId,
 				plan: result.data,
 			});
@@ -896,11 +911,13 @@ export async function createSlackApp({
 		}
 		let dialog: ModalView;
 		let drafts: DraftLunch[];
+		let displayedDays: LunchDay[];
 		if ("date" in selection) {
 			const day = plan.days.find(
 				(lunch) => lunch.date.toString() === selection.date,
 			);
 			dialog = lunchReview(day);
+			displayedDays = day ? [day] : [];
 			drafts = day?.status === "draft" && !day.checkoutProblem ? [day] : [];
 		} else {
 			({ dialog, drafts } = groupOrderReview(
@@ -908,6 +925,7 @@ export async function createSlackApp({
 				selection.dates,
 				lunchReview,
 			));
+			displayedDays = drafts;
 		}
 		dialog.private_metadata =
 			drafts.length > 1
@@ -933,7 +951,8 @@ export async function createSlackApp({
 			return;
 		}
 		if (!drafts.length) {
-			await updateDialog(client, viewId, hash, dialog);
+			if (await updateDialog(client, viewId, hash, dialog))
+				await accounts.markLunchUpdatesSeen(member, linkId, displayedDays);
 			return;
 		}
 		const owner = { member, linkId };
@@ -987,6 +1006,8 @@ export async function createSlackApp({
 			if (!reviewDisplayed)
 				await orderReviews.closeOrderReview(owner, reviewId);
 		}
+		if (reviewDisplayed)
+			await accounts.markLunchUpdatesSeen(member, linkId, displayedDays);
 	}
 
 	app.view<ViewSubmitAction>(

@@ -16,14 +16,6 @@ import { formatPrice, optionList } from "./format.ts";
 
 export const noLunchPlannedLabel = "⚠️ No lunch planned";
 
-export function hasNoSuitableMain(day: LunchDay) {
-	return (
-		day.status === "scheduled" &&
-		day.noDraftReason !== undefined &&
-		"excludedMains" in day.noDraftReason
-	);
-}
-
 const uncheckedInformation = {
 	...profileSettingNames,
 	credit: "how much lunch credit you have left",

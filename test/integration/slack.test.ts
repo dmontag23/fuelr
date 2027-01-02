@@ -481,7 +481,9 @@ async function startTestServer(
 		feedrResponses?: (Response | Promise<Response>)[];
 	} = {},
 ) {
-	let nextViewUpdateError: webApi.WebAPIPlatformError | undefined;
+	let rejectedViewChange:
+		| { method: "views.update" | "views.publish"; error: string }
+		| undefined;
 	const { feedrRequests, openAIRequests } = simulateApiResponses(
 		testContext,
 		[...feedrResponses],
@@ -523,10 +525,10 @@ async function startTestServer(
 					/"type":"container"/,
 				);
 			slackApiCalls.push({ method, args });
-			if (method === "views.update" && nextViewUpdateError) {
-				const error = nextViewUpdateError;
-				nextViewUpdateError = undefined;
-				throw error;
+			if (method === rejectedViewChange?.method) {
+				const { error } = rejectedViewChange;
+				rejectedViewChange = undefined;
+				throw new webApi.WebAPIPlatformError({ ok: false, error });
 			}
 			if (method === "views.push")
 				return {
@@ -837,11 +839,11 @@ async function startTestServer(
 		openLunchDialog,
 		planDayFromDialog,
 		openLunchNutrition,
-		rejectNextViewUpdate(error: string) {
-			nextViewUpdateError = new webApi.WebAPIPlatformError({
-				ok: false,
-				error,
-			});
+		rejectNextViewUpdate(
+			error: string,
+			method: "views.update" | "views.publish" = "views.update",
+		) {
+			rejectedViewChange = { method, error };
 		},
 		openMenu,
 		nextDialog,
@@ -4433,6 +4435,106 @@ test("When Feedr changes the delivery office, 09:00 follows the new office and a
 		schedule.next_draft_order_check_at,
 		new Date("2026-12-18T14:00Z"),
 	);
+});
+
+async function prepareLunchUpdatesInSlack(testContext: TestContext) {
+	testContext.mock.timers.enable({
+		apis: ["Date"],
+		now: new Date("2026-12-18T08:59Z"),
+	});
+	const week = {
+		...alexFeedrUser,
+		upcomingCcMenus: [
+			lunchOnDate("2026-12-21", exampleKitchen),
+			lunchOnDate("2026-12-22", parkDeli),
+			wednesdayMenu,
+		],
+		ccOrders: wednesdayOrders(orderedChickenBowl),
+	} satisfies FeedrAccountData;
+	const server = await startTestServer(testContext, {
+		feedrResponses: [
+			...feedrSignInResponses({
+				...alexFeedrUser,
+				ccOrders: wednesdayOrders(orderedWater),
+			}),
+			...Array.from({ length: 5 }, () => feedrAccountResponse(week)),
+		],
+	});
+	await server.connectMember("U1");
+	await server.stopServer();
+	const nextCall = server.slackApiCalls.length;
+	testContext.mock.timers.tick(60_000);
+	await server.restartServer();
+	await testContext.waitFor(() => assert(server.slackApiCalls[nextCall]));
+	const home = server.slackApiCalls[nextCall]?.args.view;
+	assert(home?.type === "home");
+	return { server, home };
+}
+
+async function pendingLunchDates(
+	database: Awaited<ReturnType<typeof openDatabase>>,
+) {
+	const updates = await database
+		.selectFrom("lunch_update")
+		.select(sql<string>`to_char(delivery_date, 'Dy')`.as("weekday"))
+		.orderBy("delivery_date")
+		.execute();
+	return updates.map((update) => update.weekday);
+}
+
+test("closing a loading review leaves all lunch updates pending, viewing Monday clears only Monday, and Refresh plan clears the rest", async (testContext) => {
+	const { server, home } = await prepareLunchUpdatesInSlack(testContext);
+	await using database = await openDatabase(server.databaseUrl);
+	assert.deepEqual(await pendingLunchDates(database), ["Mon", "Tue", "Wed"]);
+	server.rejectNextViewUpdate("not_found");
+	const closed = await server.openLunchDialog(home, "Review order");
+	assert.deepEqual(await pendingLunchDates(database), ["Mon", "Tue", "Wed"]);
+
+	const review = await server.openLunchDialog(closed.home, "Review order");
+	assert.match(
+		JSON.stringify(review.dialog.blocks),
+		/Mon 21 Dec.*Chicken bowl/,
+	);
+	assert.deepEqual(await pendingLunchDates(database), ["Tue", "Wed"]);
+	await server.nextHome("U1", homeButtonClick(review.home, "Refresh plan"));
+	await testContext.waitFor(async () =>
+		assert.deepEqual(await pendingLunchDates(database), []),
+	);
+});
+
+test("Wednesday’s order change stays pending after a group review and a rejected refresh until Slack displays it on Home", async (testContext) => {
+	const { server, home } = await prepareLunchUpdatesInSlack(testContext);
+	await using database = await openDatabase(server.databaseUrl);
+	const review = await server.openLunchDialog(home, "Review all new orders");
+	assert.match(JSON.stringify(review.dialog.blocks), /Mon 21 Dec.*Tue 22 Dec/);
+	assert.deepEqual(await pendingLunchDates(database), ["Wed"]);
+	server.rejectNextViewUpdate("hash_conflict", "views.publish");
+	await server.nextHome("U1", homeButtonClick(review.home, "Refresh plan"));
+	assert.deepEqual(await pendingLunchDates(database), ["Wed"]);
+	const changedOrder = await server.openHome("U1");
+	assert.match(JSON.stringify(changedOrder.blocks), /Previously Water/);
+	await testContext.waitFor(async () =>
+		assert.deepEqual(await pendingLunchDates(database), []),
+	);
+	const seenOrder = await server.openHome("U1");
+	assert.doesNotMatch(JSON.stringify(seenOrder.blocks), /Previously Water/);
+});
+
+test("skipping Monday and viewing Wednesday’s changed order leave only Tuesday’s lunch update pending", async (testContext) => {
+	const { server, home } = await prepareLunchUpdatesInSlack(testContext);
+	await using database = await openDatabase(server.databaseUrl);
+	const skipped = await server.nextHome(
+		"U1",
+		homeButtonClick(home, "Skip this day · Mon 21 Dec"),
+	);
+	assert.match(JSON.stringify(skipped.blocks), /Mon 21 Dec.*Skipped/);
+	assert.deepEqual(await pendingLunchDates(database), ["Tue", "Wed"]);
+	const { dialog } = await server.openLunchDialog(skipped, "View order");
+	assert.match(
+		JSON.stringify(dialog.blocks),
+		/Wed 23 Dec.*Chicken bowl.*Previously Water/,
+	);
+	assert.deepEqual(await pendingLunchDates(database), ["Tue"]);
 });
 
 test("A scheduled check saves Monday’s draft, keeps Wednesday’s order, and retries Tuesday’s missing menu after a restart without a visit to Home", async (testContext) => {

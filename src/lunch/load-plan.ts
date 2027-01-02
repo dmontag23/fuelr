@@ -6,6 +6,7 @@ import type { Database } from "#src/database/postgres.ts";
 import { readConnectedFeedrUser } from "#src/feedr/account.ts";
 import type { LunchAvailability } from "./availability.ts";
 import { nextDraftOrderCheck } from "./draft-order-schedule.ts";
+import { reconcileLunchUpdates } from "./lunch-updates.ts";
 import {
 	type EstimateNutrition,
 	type MenuServing,
@@ -25,6 +26,7 @@ import {
 	reconcileLunchOrders,
 } from "./orders.ts";
 import {
+	draftCheckIncomplete,
 	draftSnapshot,
 	type LunchDay,
 	type NutritionGoal,
@@ -52,15 +54,6 @@ function calculateProfileFingerprint(
 			]),
 		)
 		.digest();
-}
-
-function draftCheckIncomplete(day: LunchDay) {
-	if (day.status === "order-unknown" || day.status === "unknown") return true;
-	if (day.status !== "scheduled") return false;
-	return (
-		(day.noDraftReason && "unchecked" in day.noDraftReason) ||
-		day.deliveries.some((delivery) => delivery.status === "unknown")
-	);
 }
 
 function canStillPrepareLunch(
@@ -152,7 +145,11 @@ export function createLunchPlanLoader(
 		const currentAccount = (connection: Kysely<Database>) =>
 			connection
 				.selectFrom("account")
-				.select(["office_time_zone", "draft_order_schedule_time"])
+				.select([
+					"office_time_zone",
+					"draft_order_schedule_time",
+					"private_lunch_updates_enabled",
+				])
 				.where((where) => where.and(planOwner))
 				.where("plan_revision", "=", planCheck.plan_revision);
 
@@ -636,13 +633,22 @@ export function createLunchPlanLoader(
 					foodWarnings: day && "foodWarnings" in day ? day.foodWarnings : [],
 				});
 			}
+			const planDays = [...planByDate.values()].sort((a, b) =>
+				Temporal.PlainDate.compare(a.date, b.date),
+			);
+			await reconcileLunchUpdates(transaction, planDays, {
+				officeKey,
+				today,
+				scheduled: !!scheduled,
+				updatesEnabled: connection.private_lunch_updates_enabled,
+				savedDrafts,
+				previousOrders,
+			});
 			return {
 				account: { name, company, office, officeId },
 				defaultNutritionGoals,
 				changedDraftDates,
-				days: [...planByDate.values()].sort((a, b) =>
-					Temporal.PlainDate.compare(a.date, b.date),
-				),
+				days: planDays,
 				hasFailedChecks,
 				estimatesUnavailable,
 			};

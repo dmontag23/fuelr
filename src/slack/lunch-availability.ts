@@ -10,6 +10,7 @@ import type {
 } from "#src/lunch/availability.ts";
 import { isPausedDay, isPlannedDay } from "#src/lunch/office-days.ts";
 import {
+	hasNoSuitableMain,
 	type LunchDay,
 	type LunchPlan,
 	orderingEnded,
@@ -28,7 +29,6 @@ import { fullMenuButton } from "./lunch-menu.ts";
 import { lunchOrderView, showsOrderStatus } from "./lunch-order.ts";
 import {
 	explainMissingDraft,
-	hasNoSuitableMain,
 	noLunchPlannedLabel,
 	partialMenuNotice,
 } from "./missing-draft.ts";
