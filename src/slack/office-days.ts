@@ -76,7 +76,7 @@ export function officeDaysView(
 				},
 			},
 			planContext(
-				"Even if you change your weekly schedule, fuelr will still suggest lunch for dates you added via “Plan this day” on Home. It won’t suggest lunch for dates you skipped. Orders on Feedr won’t change.",
+				"Changing your office days won’t affect dates you added with “Plan this day”, dates you skipped, or orders already placed on Feedr.",
 			),
 		],
 	};

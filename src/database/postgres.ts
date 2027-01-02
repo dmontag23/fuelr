@@ -25,6 +25,7 @@ export interface Database {
 		feedr_user_id: string;
 		slack_workspace_id: string | null;
 		slack_user_id: string | null;
+		slack_dm_channel_id: string | null;
 		slack_link_id: string | null;
 		slack_linked_at: Date | null;
 		encrypted_feedr_session: Buffer | null;
@@ -67,7 +68,17 @@ export interface Database {
 		feedr_office_id: string;
 		delivery_date: ColumnType<Date, string, string>;
 		notification_group_id: string;
-		lunch_change: JSONColumnType<LunchChange, string, never>;
+		lunch_change: JSONColumnType<LunchChange | null, string, null>;
+		unconfirmed_slack_post: JSONColumnType<
+			{
+				startedAtMs: number;
+				firstOrderDeadlineMs?: number;
+			} | null,
+			string | null,
+			string | null
+		>;
+		slack_message_ts: string | null;
+		next_slack_action_at: Date | null;
 	};
 	review_part: {
 		review_id: string;

@@ -314,17 +314,23 @@ Before you choose **Connect Feedr**, Home explains that private lunch updates ar
 
 Set the [draft order schedule](#case-08) to 09:00 London time. Ordering opens for Monday and Tuesday overnight. At 09:02, fuelr finishes preparing lunch. Home shows both drafts, and one message arrives in **Messages**.
 
-> **Two draft orders ready**
+> **2 draft orders ready**
 >
-> Mon 21 Dec · Lentil salad, Peas, Orange slaw, and Orange juice · £18
+> **Mon 21 Dec · Order by 10:00 London time**\
+> Lentil salad, Peas, Orange slaw, and Orange juice · £18
 >
-> Tue 22 Dec · Lentil salad, Peas, Orange slaw, and Orange juice · £18
+> **Tue 22 Dec · Order by 10:00 London time**\
+> Lentil salad, Peas, Orange slaw, and Orange juice · £18
 
-Open the message on a phone or laptop. It’s the same message, even if you dismissed the banner. Choose [**Review both orders**](#case-35) or **Open lunch plan** to pick just Monday.
+Open the message on a phone or laptop. It’s the same message, even if you dismissed the banner. Choose [**Review both orders**](#case-35) to check Monday and Tuesday together. To review just Monday, choose **Open lunch plan** and select Monday.
 
-The [next daily check](#case-08) finds that Monday’s salad sold out. A new message explains [what replaced it](#case-29). The earlier message stays in your history and loses its outdated buttons. An [old review](#case-38) can’t order the replacement without your agreement.
+The [next daily check](#case-08) finds that Monday’s salad sold out. A new message explains [what replaced it](#case-29). The earlier message loses its buttons. Above the original text, fuelr adds “This update is out of date. Check Home for your current lunch plan.” An [old review](#case-38) can’t order the replacement without your agreement.
 
-If no main can replace the salad, the update says “Mon 21 Dec · No lunch planned” and gives the ordering deadline if Feedr supplied one. Open the lunch to see why. Later checks don’t repeat the same warning.
+**What if a placed order changes?** On Feedr, add £1 Water to Wednesday’s £15 Chicken bowl with Rice and Extra chicken. If that’s the only change, choose **View order** in the message. fuelr checks Feedr again and shows the bowl, Water, and the £16 total. If the message also includes Monday’s and Tuesday’s drafts, **Review both orders** covers just those two drafts. **Open lunch plan** shows all three lunches.
+
+If neither day has a suitable main left, the phone notification reads “No lunch planned for Mon 21 Dec or Tue 22 Dec. Order by 10:00 London time each day.” The message lists each date and its deadline in bold. Open the lunch to see why it has no draft order. Later checks don’t repeat the same warning.
+
+If Tuesday’s orders close on Monday, the message says **Tue 22 Dec · Order by Mon 21 Dec at 16:30 London time**. If Feedr gives no deadline for Tuesday, fuelr leaves the time off that date.
 
 Try replying “What other mains are available?” in each [thread](#case-03).
 
@@ -333,7 +339,7 @@ Try replying “What other mains are available?” in each [thread](#case-03).
 
 **What if the message fails?** Suppose Slack couldn’t accept the 09:02 message. If you opened Home and saw both drafts before the retry, there’s nothing left to send. If you reviewed only Monday, the retry covers Tuesday alone. fuelr leaves out any draft you skipped or ordered, any draft it replaced, and any date whose ordering deadline passed.
 
-**What if you turn updates off?** Choose **Turn off updates** in a summary or turn off **Private lunch updates** in **Home → Settings**. fuelr discards pending summaries and remembers your choice, even if you disconnect and reconnect. Draft orders still appear on schedule, Home still shows [warnings about ordered food](#case-63), and you still get replies and order results. Turn updates back on in Settings to hear about the next change.
+**What if you turn updates off?** Choose **••• → Turn off updates** beside the lunch buttons in a current message, or turn off **Private lunch updates** in **Home → Settings**. fuelr discards pending summaries and remembers your choice, even if you disconnect and reconnect. Draft orders still appear on schedule, Home still shows [warnings about ordered food](#case-63), and you still get replies and order results. Turn updates back on in Settings to hear about the next change.
 
 Signing in, opening **Home**, or choosing **Refresh plan** shows the latest lunches without sending a separate message. Reading or missing a message never places an order.
 

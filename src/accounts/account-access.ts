@@ -27,6 +27,7 @@ import {
 	nextDraftOrderCheck,
 	type ScheduledDraftOrderCheck,
 } from "#src/lunch/draft-order-schedule.ts";
+import { discardLunchUpdates } from "#src/lunch/lunch-updates.ts";
 import type { MenuRequest } from "#src/lunch/menu.ts";
 import type { OfficeDaysChange } from "#src/lunch/office-days.ts";
 import type { LunchOrderHistory } from "#src/lunch/orders.ts";
@@ -45,6 +46,7 @@ import {
 export interface SlackMember {
 	workspaceId: string;
 	userId: string;
+	dmChannelId?: string;
 }
 
 export interface VerifiedFeedrAccount {
@@ -94,6 +96,7 @@ export type AccountAccess = ReturnType<typeof createAccountAccess>;
 const disconnectedAccountFields = {
 	slack_workspace_id: null,
 	slack_user_id: null,
+	slack_dm_channel_id: null,
 	slack_link_id: null,
 	slack_linked_at: null,
 	encrypted_feedr_session: null,
@@ -133,12 +136,12 @@ export function createAccountAccess(
 			.where("slack_user_id", "=", member.userId);
 	}
 
-	async function currentLink(
-		member: SlackMember,
-	): Promise<FeedrLink | undefined> {
+	async function currentLink(member: SlackMember) {
 		const row = await memberAccount(member)
 			.select((select) => [
 				"slack_link_id",
+				"slack_dm_channel_id",
+				"private_lunch_updates_enabled",
 				select("encrypted_feedr_session", "is", null).as("sessionExpired"),
 			])
 			.executeTakeFirst();
@@ -146,7 +149,29 @@ export function createAccountAccess(
 			return {
 				linkId: row.slack_link_id,
 				sessionExpired: Boolean(row.sessionExpired),
+				dmChannelId: row.slack_dm_channel_id ?? undefined,
+				privateLunchUpdatesEnabled: row.private_lunch_updates_enabled,
 			};
+	}
+
+	async function setPrivateLunchUpdates(
+		member: SlackMember,
+		linkId: string,
+		enabled: boolean,
+	) {
+		return database.transaction().execute(async (transaction) => {
+			const account = await transaction
+				.updateTable("account")
+				.set({ private_lunch_updates_enabled: enabled })
+				.where("slack_workspace_id", "=", member.workspaceId)
+				.where("slack_user_id", "=", member.userId)
+				.where("slack_link_id", "=", linkId)
+				.returning("id")
+				.executeTakeFirst();
+			if (!account) return false;
+			if (!enabled) await discardLunchUpdates(transaction, account.id);
+			return true;
+		});
 	}
 
 	async function disconnect(member: SlackMember, expectedLinkId: string) {
@@ -190,6 +215,7 @@ export function createAccountAccess(
 		};
 		const connection = {
 			...link,
+			slack_dm_channel_id: member.dmChannelId,
 			office_time_zone: verified.timeZone,
 			slack_linked_at: sql<Date>`current_timestamp`,
 			encrypted_feedr_session: await encryptFeedrSession(
@@ -404,6 +430,17 @@ export function createAccountAccess(
 				return { status: "stale" } as const;
 			if (!account.encrypted_feedr_session)
 				return { status: "session-expired", linkId } as const;
+			// After a restart, a cached sign-in button can work before Slack
+			// sends the next Home event with the private conversation ID.
+			if (!account.slack_dm_channel_id && member.dmChannelId) {
+				await database
+					.updateTable("account")
+					.set({ slack_dm_channel_id: member.dmChannelId })
+					.where("id", "=", account.id)
+					.where("slack_link_id", "=", linkId)
+					.where("slack_dm_channel_id", "is", null)
+					.execute();
+			}
 			const sameRead = sharedReads?.get(linkId);
 			if (sameRead) return sameRead;
 			const pendingLunchRead = pendingLunchReads.get(linkId);
@@ -444,8 +481,8 @@ export function createAccountAccess(
 			pendingUpdate
 				? [
 						{
-							notification_group_id: pendingUpdate.notificationGroupId,
-							delivery_date: sql<Date>`${date.toString()}::date`,
+							notificationGroupId: pendingUpdate.notificationGroupId,
+							date: date.toString(),
 						},
 					]
 				: [],
@@ -453,15 +490,18 @@ export function createAccountAccess(
 		if (!seen.length) return;
 		// A newer check may have replaced Monday while Slack was opening
 		// the old review. Tuesday can still belong to the original summary.
-		await database
-			.deleteFrom("lunch_update")
-			.where(
-				"account_id",
-				"=",
-				memberAccount(member).select("id").where("slack_link_id", "=", linkId),
-			)
-			.where((where) => where.or(seen.map((update) => where.and(update))))
-			.execute();
+		await database.transaction().execute(async (transaction) => {
+			const account = await transaction
+				.selectFrom("account")
+				.select("id")
+				.where("slack_workspace_id", "=", member.workspaceId)
+				.where("slack_user_id", "=", member.userId)
+				.where("slack_link_id", "=", linkId)
+				.forUpdate()
+				.executeTakeFirst();
+			if (account)
+				await discardLunchUpdates(transaction, account.id, seen, true);
+		});
 	}
 
 	function getMemberPlan(
@@ -625,6 +665,7 @@ export function createAccountAccess(
 		connect,
 		disconnect,
 		currentLink,
+		setPrivateLunchUpdates,
 		getMemberPlan,
 		markLunchUpdatesSeen,
 		prepareScheduledDraftOrders,

@@ -1,4 +1,11 @@
-import type { Button, HomeView, ModalView } from "@slack/types";
+import type {
+	Button,
+	ContainerBlock,
+	HomeView,
+	LayoutBlock,
+	ModalView,
+	SectionBlock,
+} from "@slack/types";
 import {
 	type FeedrProfile,
 	missingProfileSettings,
@@ -9,7 +16,12 @@ import {
 } from "./draft-order-schedule.ts";
 import { foodLabelName, profileSettingNames } from "./food-labels.ts";
 import { boldText, optionList, planContext, richTextBlock } from "./format.ts";
-import { refreshPlanAction } from "./home.ts";
+import { homeHeading, refreshPlanAction } from "./home.ts";
+import {
+	turnOffUpdatesAction,
+	turnOffUpdatesLabel,
+	turnOnUpdatesAction,
+} from "./lunch-updates.ts";
 import { editGoalsAction, nutritionGoalsLabel } from "./nutrition-goals.ts";
 import { officeDaysAction, officeDaysLabel } from "./office-days.ts";
 
@@ -36,6 +48,13 @@ export function privacyView(estimatesEnabled: boolean): ModalView {
 				{
 					type: "text",
 					text: "\nfuelr saves your office days, draft order schedule, nutrition goals, and details of draft and placed orders. It reads your allergies and dietary preferences from Feedr.",
+				},
+			]),
+			richTextBlock([
+				boldText("Private lunch updates"),
+				{
+					type: "text",
+					text: "\nfuelr remembers whether you want private lunch updates. If Slack doesn’t confirm delivery, fuelr checks its recent messages with you to avoid sending the same update twice. It also reads a previous update to remove outdated buttons without losing the message.",
 				},
 			]),
 			richTextBlock([
@@ -91,7 +110,7 @@ export const disconnectFeedrButton = {
 		title: { type: "plain_text", text: "Disconnect Feedr?" },
 		text: {
 			type: "plain_text",
-			text: "Disconnecting pauses your draft order schedule. When you reconnect, fuelr restores your schedule, preferences, drafts, and skipped days. Orders already on Feedr stay as they are.",
+			text: "Disconnecting pauses your draft order schedule and private lunch updates. When you reconnect, fuelr restores your schedule, preferences, drafts, and skipped days. Orders already on Feedr stay as they are.",
 		},
 		confirm: { type: "plain_text", text: "Disconnect Feedr" },
 		deny: { type: "plain_text", text: "Cancel" },
@@ -99,64 +118,122 @@ export const disconnectFeedrButton = {
 	},
 } satisfies Button;
 
-export const settingsView = {
-	type: "home",
-	blocks: [
-		{ type: "header", text: { type: "plain_text", text: "Settings" } },
-		{
-			type: "actions",
-			elements: [
-				{
-					type: "button",
-					action_id: officeDaysAction,
-					text: { type: "plain_text", text: officeDaysLabel },
-				},
-				{
-					type: "button",
-					action_id: draftOrderScheduleAction,
-					text: { type: "plain_text", text: draftOrderScheduleLabel },
-				},
-				{
-					type: "button",
-					action_id: editGoalsAction,
-					value: "all",
-					text: { type: "plain_text", text: nutritionGoalsLabel },
-				},
-			],
-		},
-		{ type: "divider" },
-		planContext("Feedr connected"),
-		{
-			type: "actions",
-			elements: [
-				{
-					type: "button",
-					action_id: feedrProfileAction,
-					text: { type: "plain_text", text: "Feedr profile" },
-				},
-				{
-					type: "button",
-					action_id: switchFeedrAccountAction,
-					text: { type: "plain_text", text: "Switch account" },
-				},
+function settingsButton(actionId: string, label: string): Button {
+	return {
+		type: "button",
+		action_id: actionId,
+		text: { type: "plain_text", text: label },
+	};
+}
+
+function settingsCard(title: string, buttons: Button[], description?: string) {
+	const card: ContainerBlock = {
+		type: "container",
+		width: "narrow",
+		title: { type: "plain_text", text: title },
+		child_blocks: [],
+	};
+	if (description)
+		card.child_blocks.push({
+			type: "section",
+			text: { type: "plain_text", text: description },
+		});
+	for (const button of buttons)
+		card.child_blocks.push({ type: "actions", elements: [button] });
+	return { block: card };
+}
+
+function fallbackSetting(description: string, button: Button): SectionBlock {
+	return {
+		type: "section",
+		text: { type: "mrkdwn", text: description },
+		accessory: button,
+	};
+}
+
+export function settingsView(updatesEnabled: boolean) {
+	const officeDaysButton = settingsButton(officeDaysAction, officeDaysLabel);
+	const scheduleButton = settingsButton(
+		draftOrderScheduleAction,
+		draftOrderScheduleLabel,
+	);
+	const goalsButton = {
+		...settingsButton(editGoalsAction, nutritionGoalsLabel),
+		value: "all",
+	} satisfies Button;
+	const updatesTitle = `Private lunch updates · ${updatesEnabled ? "On" : "Off"}`;
+	const updatesDescription = updatesEnabled
+		? "When fuelr prepares draft orders each day, you’ll get one message with any new or changed lunches."
+		: "New and changed lunches still appear on Home. You won’t get a private message about them.";
+	const updatesButton = updatesEnabled
+		? settingsButton(turnOffUpdatesAction, turnOffUpdatesLabel)
+		: settingsButton(turnOnUpdatesAction, "Turn on updates");
+	const profileButton = settingsButton(feedrProfileAction, "Feedr profile");
+	const switchAccountButton = settingsButton(
+		switchFeedrAccountAction,
+		"Switch account",
+	);
+	const settingsLayout = {
+		type: "layout",
+		label: "Lunch and account settings",
+		rows: [
+			{
+				items: [
+					settingsCard("Lunch planning", [
+						officeDaysButton,
+						scheduleButton,
+						goalsButton,
+					]),
+					settingsCard(updatesTitle, [updatesButton], updatesDescription),
+					settingsCard("Feedr account", [
+						profileButton,
+						switchAccountButton,
+						disconnectFeedrButton,
+					]),
+				],
+			},
+		],
+		// Older Slack clients need a separate section for each button.
+		fallback: [
+			fallbackSetting(
+				"Choose which days you want lunch at the office.",
+				officeDaysButton,
+			),
+			fallbackSetting(
+				"Choose when fuelr prepares draft orders each day.",
+				scheduleButton,
+			),
+			fallbackSetting("Set your default nutrition goals.", goalsButton),
+			{ type: "divider" },
+			fallbackSetting(
+				`*${updatesTitle}*\n${updatesDescription}`,
+				updatesButton,
+			),
+			{ type: "divider" },
+			fallbackSetting(
+				"See your allergies and dietary preferences.",
+				profileButton,
+			),
+			fallbackSetting("Use a different Feedr account.", switchAccountButton),
+			fallbackSetting(
+				"Disconnect your Feedr account from Slack.",
 				disconnectFeedrButton,
-			],
-		},
-		{ type: "divider" },
-		{
-			type: "actions",
-			elements: [
-				{
-					type: "button",
-					action_id: refreshPlanAction,
-					text: { type: "plain_text", text: "Back to lunch plan" },
-				},
-				{
-					type: "button",
-					action_id: privacyAction,
-					text: { type: "plain_text", text: "Privacy" },
-				},
-			],
-		},
-	],
-} satisfies HomeView;
+			),
+		],
+	} satisfies LayoutBlock;
+	return {
+		type: "home",
+		blocks: [
+			homeHeading("⚙️ Settings"),
+			settingsLayout,
+			{ type: "divider" },
+			{
+				type: "actions",
+				elements: [
+					settingsButton(refreshPlanAction, "Back to lunch plan"),
+					settingsButton(privacyAction, "Privacy"),
+				],
+			},
+		],
+	} satisfies HomeView;
+}

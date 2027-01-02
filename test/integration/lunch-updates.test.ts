@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
 import { type TestContext, test } from "node:test";
+import { webApi } from "@slack/bolt";
 import { type Kysely, sql } from "kysely";
 import {
 	createAccountAccess,
@@ -18,7 +19,11 @@ import {
 } from "#src/lunch/draft-order-schedule.ts";
 import { createLunchPlanLoader } from "#src/lunch/load-plan.ts";
 import type { LunchPlan } from "#src/lunch/plan.ts";
-import { pendingLunchSummaries } from "#src/slack/lunch-updates.ts";
+import { createLunchUpdateDelivery } from "#src/slack/deliver-lunch-updates.ts";
+import {
+	lunchUpdateMessage,
+	pendingLunchSummaries,
+} from "#src/slack/lunch-updates.ts";
 import {
 	alexFeedrUser,
 	cognitoTokenResponse,
@@ -74,7 +79,16 @@ async function connectBeforeScheduledCheck(
 	);
 	assert(typeof signIn !== "string");
 	const login = { ...signIn.verifiedUser, feedrSession: signIn.feedrSession };
-	assert.equal(await accounts.connect(member, login), "connected");
+	assert.equal(
+		await accounts.connect(
+			{
+				...member,
+				dmChannelId: "D1",
+			},
+			login,
+		),
+		"connected",
+	);
 	const firstPlan = await accounts.getMemberPlan(
 		member,
 		undefined,
@@ -132,10 +146,71 @@ async function connectBeforeScheduledCheck(
 }
 
 function summaryLines(plan: LunchPlan) {
-	return pendingLunchSummaries(plan).map(({ lunches }) =>
-		lunches.map((lunch) => lunch.text),
+	return pendingLunchSummaries(plan).map((summary) =>
+		lunchUpdateMessage(summary, {
+			channel: "D1",
+			slackHomeUrl: "slack://app?team=T1&id=A1&tab=home",
+		}).text.split("\n"),
 	);
 }
+
+test("two servers picking up Monday and Tuesday together send just one private message with both dates", async (testContext) => {
+	await using database = await openDatabase(
+		await createTestDatabase(testContext),
+	);
+	const { accounts, scheduledCheck } = await connectBeforeScheduledCheck(
+		testContext,
+		database,
+	);
+	const plan = await scheduledCheck(twoLunches);
+	const client = new webApi.WebClient();
+	const messages: webApi.ChatPostMessageArguments[] = [];
+	testContext.mock.method(
+		client.chat,
+		"postMessage",
+		async (message: webApi.ChatPostMessageArguments) => {
+			messages.push(message);
+			return {
+				ok: true,
+				channel: message.channel,
+				ts: "1797584400.000001",
+			} satisfies webApi.ChatPostMessageResponse;
+		},
+	);
+	const slackApp = {
+		workspaceId: member.workspaceId,
+		botId: "B1",
+		slackHomeUrl: "slack://app?team=T1&id=A1&tab=home",
+	} satisfies Parameters<typeof createLunchUpdateDelivery>[3];
+	const firstServer = createLunchUpdateDelivery(
+		database,
+		accounts,
+		client,
+		slackApp,
+	);
+	const secondServer = createLunchUpdateDelivery(
+		database,
+		accounts,
+		client,
+		slackApp,
+	);
+	await Promise.all([
+		firstServer.deliverLunchUpdates(plan),
+		secondServer.deliverLunchUpdates(plan),
+	]);
+	assert.equal(messages.length, 1);
+	const [summary] = messages;
+	assert(summary && "text" in summary);
+	assert.match(summary.text ?? "", /Mon 21 Dec.*Tue 22 Dec/s);
+	const updates = await database
+		.selectFrom("lunch_update")
+		.select("slack_message_ts")
+		.execute();
+	assert.deepEqual(
+		updates.map((update) => update.slack_message_ts),
+		["1797584400.000001", "1797584400.000001"],
+	);
+});
 
 test("a scheduled check groups both drafts and a Feedr substitution, then drops just the lunch that passed its deadline", async (testContext) => {
 	await using database = await openDatabase(
@@ -160,20 +235,26 @@ test("a scheduled check groups both drafts and a Feedr substitution, then drops 
 	} satisfies FeedrAccountData;
 	const plan = await scheduledCheck(newPlan);
 	const lines = [
-		"Mon 21 Dec · Draft order · Chicken bowl with Rice · £13",
-		"Tue 22 Dec · Draft order · Chicken wrap · £14",
+		"Mon 21 Dec · Draft order · Order by 10:00 London time · Chicken bowl with Rice · £13.",
+		"Tue 22 Dec · Draft order · Order by 10:00 London time · Chicken wrap · £14.",
 		"Wed 23 Dec · Feedr now lists Lentil salad instead of Chicken bowl with Rice and Extra chicken.",
 	];
-	assert.deepEqual(summaryLines(plan), [lines]);
+	assert.deepEqual(summaryLines(plan), [["Lunch plan updated.", ...lines]]);
 	assert.deepEqual(
 		pendingLunchSummaries(await checkPlan(newPlan)),
 		pendingLunchSummaries(plan),
 	);
 	testContext.mock.timers.tick(Date.parse("2026-12-21T10:00Z") - Date.now());
-	assert.deepEqual(summaryLines(plan), [lines.slice(1)]);
-	assert.deepEqual(summaryLines(await checkPlan(newPlan)), [lines.slice(1)]);
+	assert.deepEqual(summaryLines(plan), [
+		["Lunch plan updated.", ...lines.slice(1)],
+	]);
+	assert.deepEqual(summaryLines(await checkPlan(newPlan)), [
+		["Lunch plan updated.", ...lines.slice(1)],
+	]);
 	testContext.mock.timers.tick(2 * 86400000);
-	assert.deepEqual(summaryLines(await checkPlan(newPlan)), [lines.slice(2)]);
+	assert.deepEqual(summaryLines(await checkPlan(newPlan)), [
+		["Order changed on Feedr.", ...lines.slice(2)],
+	]);
 });
 
 test("a scheduled check announces a lost draft once and keeps the user’s dietary preferences out of the summary", async (testContext) => {
@@ -202,9 +283,16 @@ test("a scheduled check announces a lost draft once and keeps the user’s dieta
 	const plan = await scheduledCheck(restricted);
 	assert.deepEqual(summaryLines(plan), [
 		[
-			"Mon 21 Dec · No lunch planned · Order by 10:00",
-			"Tue 22 Dec · No lunch planned",
+			"⚠️ No lunch planned.",
+			"Mon 21 Dec · Order by 10:00 London time.",
+			"Tue 22 Dec.",
 		],
+	]);
+	assert.deepEqual(summaryLines({ ...plan, days: plan.days.slice(0, 1) }), [
+		["No lunch planned for Mon 21 Dec. Order by 10:00 London time."],
+	]);
+	assert.deepEqual(summaryLines({ ...plan, days: plan.days.slice(1) }), [
+		["No lunch planned for Tue 22 Dec."],
 	]);
 	assert.deepEqual(
 		await database.selectFrom("lunch").selectAll().execute(),
@@ -224,6 +312,70 @@ test("a scheduled check announces a lost draft once and keeps the user’s dieta
 	);
 	await accounts.markLunchUpdatesSeen(member, linkId, plan.days);
 	assert.deepEqual(summaryLines(await scheduledCheck(restricted)), []);
+});
+
+test("the private lunch update names the earlier date when Tuesday’s order is due on Monday", async (testContext) => {
+	await using database = await openDatabase(
+		await createTestDatabase(testContext),
+	);
+	const { scheduledCheck } = await connectBeforeScheduledCheck(
+		testContext,
+		database,
+	);
+	const earlyMenu = structuredClone(tuesday);
+	const [delivery] = earlyMenu.lunch.timeslots;
+	assert(delivery);
+	delivery.ordersCloseTime = "2026-12-21T16:30:00Z";
+	const earlyTuesdayCutoff = {
+		...twoLunches,
+		upcomingCcMenus: [monday, earlyMenu],
+	} satisfies FeedrAccountData;
+	const drafts = await scheduledCheck(earlyTuesdayCutoff);
+	assert.deepEqual(summaryLines(drafts), [
+		[
+			"2 draft orders ready.",
+			"Mon 21 Dec · Order by 10:00 London time · Chicken bowl with Rice · £13.",
+			"Tue 22 Dec · Order by Mon 21 Dec at 16:30 London time · Chicken wrap · £14.",
+		],
+	]);
+	const lostDrafts = await scheduledCheck({
+		...earlyTuesdayCutoff,
+		dietaryPreferences: { ...alexFeedrUser.dietaryPreferences, kosher: true },
+	});
+	assert.deepEqual(summaryLines(lostDrafts), [
+		[
+			"⚠️ No lunch planned.",
+			"Mon 21 Dec · Order by 10:00 London time.",
+			"Tue 22 Dec · Order by Mon 21 Dec at 16:30 London time.",
+		],
+	]);
+});
+
+test("one private update distinguishes Monday’s sold-out lunch from Tuesday’s new draft order", async (testContext) => {
+	await using database = await openDatabase(
+		await createTestDatabase(testContext),
+	);
+	const { scheduledCheck } = await connectBeforeScheduledCheck(
+		testContext,
+		database,
+		{
+			...alexFeedrUser,
+			upcomingCcMenus: [monday],
+		},
+	);
+	const { kitchen, bowl } = kitchenMenu();
+	bowl.quantityRemaining = 0;
+	const plan = await scheduledCheck({
+		...twoLunches,
+		upcomingCcMenus: [lunchOnDate("2026-12-21", kitchen), tuesday],
+	});
+	assert.deepEqual(summaryLines(plan), [
+		[
+			"Lunch plan updated.",
+			"Mon 21 Dec · ⚠️ No lunch planned · Order by 10:00 London time.",
+			"Tue 22 Dec · Draft order · Order by 10:00 London time · Chicken wrap · £14.",
+		],
+	]);
 });
 
 test("only the Slack member with the current Feedr connection can mark a lunch update as seen", async (testContext) => {
@@ -272,7 +424,9 @@ test("an old Slack review cannot hide the new base in Monday’s bowl, and a pri
 	await accounts.markLunchUpdatesSeen(member, linkId, previous.days);
 	assert.deepEqual(summaryLines(await checkPlan(changed)), [
 		[
-			"Mon 21 Dec · Chicken bowl with Greens · £13\nReplaces Chicken bowl with Rice",
+			"Draft order ready.",
+			"Mon 21 Dec · Order by 10:00 London time · Chicken bowl with Greens · £13.",
+			"Replaces Chicken bowl with Rice.",
 		],
 	]);
 	const manualReplacement = await checkPlan({
@@ -305,11 +459,11 @@ test("a failed update write rolls back both draft orders so the scheduled retry 
 		database,
 	);
 	const retry = await scheduledCheck(twoLunches);
-	assert.equal(pendingLunchSummaries(retry)[0]?.title, "2 draft orders ready");
 	assert.deepEqual(summaryLines(retry), [
 		[
-			"Mon 21 Dec · Chicken bowl with Rice · £13",
-			"Tue 22 Dec · Chicken wrap · £14",
+			"2 draft orders ready.",
+			"Mon 21 Dec · Order by 10:00 London time · Chicken bowl with Rice · £13.",
+			"Tue 22 Dec · Order by 10:00 London time · Chicken wrap · £14.",
 		],
 	]);
 });
@@ -328,7 +482,10 @@ test("an incomplete Feedr check hides Monday’s change until its menu returns, 
 		upcomingCcMenus: [{ date: monday.date }, tuesday],
 	});
 	assert.deepEqual(summaryLines(partialPlan), [
-		["Tue 22 Dec · Chicken wrap · £14"],
+		[
+			"Draft order ready.",
+			"Tue 22 Dec · Order by 10:00 London time · Chicken wrap · £14.",
+		],
 	]);
 	assert.deepEqual(
 		pendingLunchSummaries(await checkPlan(twoLunches)),
@@ -344,7 +501,12 @@ test("an incomplete Feedr check hides Monday’s change until its menu returns, 
 		},
 	});
 	assert.equal(placed.days[0]?.status, "ordered");
-	assert.deepEqual(summaryLines(placed), [["Tue 22 Dec · Chicken wrap · £14"]]);
+	assert.deepEqual(summaryLines(placed), [
+		[
+			"Draft order ready.",
+			"Tue 22 Dec · Order by 10:00 London time · Chicken wrap · £14.",
+		],
+	]);
 });
 
 test("fuelr reports a cancellation but stays quiet when an ordered bowl sells out and Feedr lists its options in a different order", async (testContext) => {
@@ -383,7 +545,7 @@ test("fuelr reports a cancellation but stays quiet when an ordered bowl sells ou
 	assert.deepEqual(summaryLines(soldOut), []);
 	const cancelled = await scheduledCheck(alexFeedrUser);
 	assert.deepEqual(summaryLines(cancelled), [
-		["Wed 23 Dec · Cancelled on Feedr"],
+		["Lunch plan updated.", "Wed 23 Dec · Cancelled on Feedr."],
 	]);
 	assert.deepEqual(
 		pendingLunchSummaries(await scheduledCheck(alexFeedrUser)),
@@ -409,7 +571,10 @@ test("a cheaper draft order stays quiet, a price increase names both amounts, an
 	assert.deepEqual(summaryLines(await scheduledCheck(menu)), []);
 	bowl.liveVariation.priceCustomerFacing = 1400;
 	assert.deepEqual(summaryLines(await scheduledCheck(menu)), [
-		["Mon 21 Dec · Chicken bowl with Rice · Now £14, up from £12"],
+		[
+			"Draft order ready.",
+			"Mon 21 Dec · Order by 10:00 London time · Chicken bowl with Rice · Now £14, up from £12.",
+		],
 	]);
 	const replacement = await scheduledCheck({
 		...twoLunches,
@@ -417,7 +582,9 @@ test("a cheaper draft order stays quiet, a price increase names both amounts, an
 	});
 	assert.deepEqual(summaryLines(replacement), [
 		[
-			"Mon 21 Dec · Chicken wrap from Park Deli · £14\nReplaces Chicken bowl with Rice from Example Kitchen",
+			"Draft order ready.",
+			"Mon 21 Dec · Order by 10:00 London time · Chicken wrap from Park Deli · £14.",
+			"Replaces Chicken bowl with Rice from Example Kitchen.",
 		],
 	]);
 });
@@ -456,19 +623,21 @@ test("turning private lunch updates off leaves scheduled drafts in the plan and 
 	await using database = await openDatabase(
 		await createTestDatabase(testContext),
 	);
-	const { scheduledCheck } = await connectBeforeScheduledCheck(
-		testContext,
-		database,
-	);
+	const { accounts, linkId, scheduledCheck } =
+		await connectBeforeScheduledCheck(testContext, database);
 	const oneDraft = await scheduledCheck({
 		...alexFeedrUser,
 		upcomingCcMenus: [monday],
 	});
 	assert.equal(summaryLines(oneDraft).length, 1);
-	await database
-		.updateTable("account")
-		.set({ private_lunch_updates_enabled: false })
-		.execute();
+	assert.equal(
+		await accounts.setPrivateLunchUpdates(member, linkId, false),
+		true,
+	);
+	assert.deepEqual(
+		await database.selectFrom("lunch_update").selectAll().execute(),
+		[],
+	);
 	const twoDrafts = await scheduledCheck(twoLunches);
 	assert.deepEqual(
 		twoDrafts.days.map((day) => day.status),
@@ -479,4 +648,45 @@ test("turning private lunch updates off leaves scheduled drafts in the plan and 
 		await database.selectFrom("lunch_update").selectAll().execute(),
 		[],
 	);
+});
+
+test("each Feedr account keeps its private update preference when the user switches accounts or connects on another Slack account", async (testContext) => {
+	await using database = await openDatabase(
+		await createTestDatabase(testContext),
+	);
+	const { accounts, linkId, login } = await connectBeforeScheduledCheck(
+		testContext,
+		database,
+	);
+	assert.equal(
+		await accounts.setPrivateLunchUpdates(member, linkId, false),
+		true,
+	);
+	const secondAccount = { ...login, userId: "92" };
+	assert.equal(
+		await accounts.connect(member, secondAccount, {
+			linkId,
+			sessionExpired: false,
+		}),
+		"connected",
+	);
+	const secondLink = await accounts.currentLink(member);
+	assert(secondLink?.privateLunchUpdatesEnabled);
+	assert.equal(await accounts.connect(member, login, secondLink), "connected");
+	const firstLink = await accounts.currentLink(member);
+	assert(firstLink && !firstLink.privateLunchUpdatesEnabled);
+	assert.equal(
+		await accounts.setPrivateLunchUpdates(member, linkId, true),
+		false,
+	);
+	assert.equal(await accounts.disconnect(member, firstLink.linkId), true);
+	const newMember = {
+		...member,
+		userId: "U2",
+		dmChannelId: "D2",
+	} satisfies SlackMember;
+	assert.equal(await accounts.connect(newMember, login), "connected");
+	const newLink = await accounts.currentLink(newMember);
+	assert.equal(newLink?.privateLunchUpdatesEnabled, false);
+	assert.equal(newLink?.dmChannelId, "D2");
 });

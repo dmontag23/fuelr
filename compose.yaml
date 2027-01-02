@@ -11,6 +11,7 @@ services:
       - FUELR_PUBLIC_URL
       - FUELR_SESSION_KEY
       - OPENAI_API_KEY
+      - SLACK_APP_ID
       - SLACK_BOT_TOKEN
       - SLACK_SIGNING_SECRET
       - DATABASE_URL=postgresql://fuelr:local-only@postgres:5432/fuelr

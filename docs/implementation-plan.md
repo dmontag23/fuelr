@@ -220,12 +220,14 @@ For an account with updates enabled, group changes from a scheduled check. Inclu
 
 ### F5 · Deliver the summary and recover interrupted sends
 
-Turn on **Private lunch updates** the first time a user connects a Feedr account. Explain this on Home before sign-in. Offer **Turn off updates** in each summary. Let the user turn updates on or off in **Settings**. Remember the choice for each Feedr account. Disconnecting or switching accounts discards pending updates. Reconnecting restores the saved choice for future updates only.
+Turn on **Private lunch updates** the first time a user connects a Feedr account. Explain this on Home before sign-in. Offer **••• → Turn off updates** in each summary. Let the user turn updates on or off in **Settings**. Remember the choice for each Feedr account. Disconnecting or switching accounts discards pending updates. Reconnecting restores the saved choice for future updates only.
 
-Enable the [read-only Messages tab](https://docs.slack.dev/reference/app-manifest/). Use `chat:write` to post one summary with Home’s review buttons. Add `im:history` for [checking the app’s DM](https://docs.slack.dev/reference/methods/conversations.history/) after a lost reply. Save the message reference with the included dates. Retire obsolete buttons and filter again before [retrying delivery](data-model.md#updates). If Slack’s reply is lost, check for the original message before resending. Turning off updates discards pending deliveries.
+Enable the [read-only Messages tab](https://docs.slack.dev/reference/app-manifest/). Use `chat:write` to post one summary. Offer **View order** for a single changed order and **Open lunch plan** for multiple dates. A review button opens only the drafts in that message. Save the message reference with the included dates. Use `im:history` to [check the app’s DM](https://docs.slack.dev/reference/methods/conversations.history/) after a lost reply and to keep the original text when marking a message out of date. Before [retrying delivery](data-model.md#updates), check whether Slack already posted the message and which dates still need an update. Turning off updates discards pending deliveries.
 
 - Follow [the first journey](user-stories.md#story-1) from Friday’s message to Monday’s confirmed £18 salad lunch. Interrupt delivery after Slack accepts a two-date summary. Find the original, open both lunches from it, and confirm in the simulator. Test a refusal, a failed lookup, and turning updates off. Quiet hours never trigger another send. [05](user-stories.md#case-05) · [09](user-stories.md#case-09) · [35](user-stories.md#case-35)
 - Connect a new account. Check that sign-in sends no message. Have the next scheduled check prepare two new drafts and verify that one summary arrives. Disconnect with a summary pending, then reconnect. Only a new change should trigger a message, and only in the current Slack account. Turn updates off, switch accounts and back, and check that drafts still appear without a message. Turn updates back on and check the next change. [05](user-stories.md#case-05) · [09](user-stories.md#case-09)
+
+The [live checks for deadlines and failed deliveries](#remaining-live-checks) are still open.
 
 <a id="edit"></a>
 
@@ -349,6 +351,18 @@ Edit both lists privately from Settings or Messages. Clarify ambiguous requests.
 Send only changed lists after **Save changes on Feedr**. Preserve untouched flags. Prevent an order and profile save from starting together. Block new orders until both lists are verified. Recheck drafts, proposed changes, and orders after additions and removals. Resume unfinished checks after a restart, even when daily preparation is off. Never repeat the save automatically.
 
 - Save Sesame but fail to remove Halal. Report each result. Keep the warning on ordered Rice even with Greens proposed. Verify that adding and removing Halal changes all three example drafts. Once the profile is known, a failed Tuesday menu blocks only Tuesday. [59](user-stories.md#case-59) · [60](user-stories.md#case-60) · [61](user-stories.md#case-61) · [62](user-stories.md#case-62) · [63](user-stories.md#case-63) · [64](user-stories.md#case-64)
+
+<a id="remaining-live-checks"></a>
+
+## Live checks to revisit after implementation
+
+The automated tests cover these F4 and F5 cases. Both still need a live check in Slack. Use two draft orders with different deadlines. No purchase is needed.
+
+- [ ] **A message has already arrived.** Open the message on a Mac and an iPhone. When the first deadline passes, check that the original text remains under an out-of-date notice and all controls disappear. No second message should arrive. Home should still let the user review the later lunch.
+- [ ] **Slack refuses the message.** Use a fresh development app with `im:history` and no `chat:write`. Check that both dates stay pending after a restart and fuelr retries.
+  - On an already open plan, review or skip one date. Only the other date should remain pending.
+  - Try opening Home, turning off updates, and disconnecting in separate runs. Each should clear all pending dates. Reconnecting or turning updates back on should leave Messages empty.
+  - Leave both dates pending without opening Home. After the first deadline, verify that only the later date remains pending. Restore `chat:write` and reinstall the app. Only the later lunch should arrive, exactly once. Restore the usual app and settings.
 
 <a id="live-checks"></a>
 

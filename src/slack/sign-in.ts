@@ -16,7 +16,7 @@ export const draftOrderSchedulePausedView = {
 			type: "section",
 			text: {
 				type: "plain_text",
-				text: "Your Feedr sign-in expired. Reconnect the same account to resume daily draft orders.",
+				text: "Your Feedr sign-in expired. Reconnect the same account so fuelr can prepare draft orders each day.",
 			},
 		},
 		{
@@ -79,7 +79,7 @@ export function signInView(
 		} else if (purpose === "switch") {
 			instructions = [
 				retryReason && retryMessages[retryReason],
-				"Switching disconnects your current Feedr account. If you switch back, fuelr restores its draft order schedule.",
+				"Switching disconnects your current Feedr account. If you switch back, fuelr restores its draft order schedule and remembers whether you want private lunch updates.",
 				"Enter this code in your browser, then enter the email and password for another Feedr account.",
 			]
 				.filter(Boolean)
@@ -88,7 +88,7 @@ export function signInView(
 			instructions = `${retryMessages[retryReason]}\n\nWhen you try again, your browser will ask for this new code to confirm your Slack account.`;
 		} else {
 			heading = "🍱 Welcome to fuelr";
-			instructions = `Plan office lunches on Feedr. For new accounts, fuelr prepares draft orders every day at ${defaultDraftOrderScheduleTime} in your office’s time zone. You’ll review each order before it’s placed on Feedr.\n\nWhen you connect Feedr, your browser will ask for a code to confirm this Slack account is yours.`;
+			instructions = `Plan office lunches on Feedr. For new accounts, fuelr prepares draft orders every day at ${defaultDraftOrderScheduleTime} in your office’s time zone. You’ll review each order before it’s placed on Feedr.\n\nPrivate lunch updates are on by default. You’ll get one message with any new or changed lunches. Turn updates off in *Settings* at any time.\n\nWhen you connect Feedr, your browser will ask for a code to confirm this Slack account is yours.`;
 		}
 		deadline = `Code expires at ${formatViewerTime(new Date(prompt.expiresAt))}`;
 		const buttonLabel = {

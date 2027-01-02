@@ -67,8 +67,10 @@ Leave the tunnel running and copy the HTTPS address it prints.
 
 1. Open [Your Apps](https://api.slack.com/apps), choose **Create New App → From a manifest**, and select the test workspace.
 2. Paste [`slack-manifest.json`](slack-manifest.json) into Slack’s JSON editor. In the pasted copy, replace both `<PUBLIC_HTTPS_URL>` placeholders with the HTTPS address printed by your tunnel, without a trailing slash. Keep `/slack/events` on both URLs.
-3. Review the permissions and create the app. [Slack requires at least one permission to enable Home](https://docs.slack.dev/surfaces/app-home/). The manifest requests `chat:write`, which lets fuelr send messages as itself.
+3. Review the permissions and create the app. fuelr uses `chat:write` to send private lunch updates and remove outdated buttons. If Slack doesn’t confirm delivery, fuelr uses [`im:history`](https://docs.slack.dev/reference/methods/conversations.history/) to look for the original message in the app’s DM before retrying.
 4. Under **OAuth & Permissions**, choose **Install to Workspace → Allow**.
+
+For an existing app, update **App Manifest** with the same two request URLs. Reinstall the app after adding permissions and check that the token in `.env` still matches.
 
 ### Set the Slack app’s appearance
 
@@ -84,11 +86,12 @@ Create `.env` in the repository root. Git ignores this file. The database creden
 FUELR_PUBLIC_URL=<PUBLIC_HTTPS_URL>
 DATABASE_URL=postgresql://fuelr:local-only@127.0.0.1:5432/fuelr
 FUELR_SESSION_KEY=<SESSION_KEY_HEX>
+SLACK_APP_ID=<SLACK_APP_ID>
 SLACK_BOT_TOKEN=<BOT_USER_OAUTH_TOKEN>
 SLACK_SIGNING_SECRET=<SIGNING_SECRET>
 ```
 
-Set `FUELR_PUBLIC_URL` to the same HTTPS address you used in the manifest, without `/slack/events`. Copy the **Bot User OAuth Token** from **OAuth & Permissions** and the **Signing Secret** from **Basic Information → App Credentials**.
+Set `FUELR_PUBLIC_URL` to the same HTTPS address you used in the manifest, without `/slack/events`. In the same Slack app, copy the **App ID** (starts with `A`) and **Signing Secret** from **Basic Information → App Credentials**, and the **Bot User OAuth Token** from **OAuth & Permissions**.
 
 fuelr uses `FUELR_SESSION_KEY` to encrypt Feedr sessions before storing them in PostgreSQL. It derives a separate key to detect changes to Feedr restrictions without storing the user’s allergy and dietary preference lists. Run `openssl rand -hex 32` once and replace `<SESSION_KEY_HEX>` with its output. Keep the key private and separate from the database. Changing or losing it makes saved sessions unreadable.
 

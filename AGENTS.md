@@ -30,6 +30,8 @@ Run `npm run check` with the Node.js version in `.nvmrc` after the final edit, i
 
 Consult `CLAUDE.md` for local workflow and engineering conventions when present. Use the [implementation plan](docs/implementation-plan.md) for the PR sequence and verification steps. Keep each PR focused on one outcome a reviewer can verify independently.
 
+Cover every behaviour fuelr controls with automated tests. For each expected result in a live check, identify the assertion that would fail if fuelr got it wrong. Several focused tests can cover one journey. Use live checks to verify assumptions about Slack, Feedr, and the devices running them.
+
 For every step, compare the full change with the relevant user stories. Give the maintainer a live check for every new or changed behaviour that can be tested on the running system, even if automated tests already cover it. Include alternative paths, boundary cases, conflicting actions, failures, and recovery where relevant. Make each check trigger the behaviour it claims to test. Combine checks when one journey proves several outcomes.
 
 Use the normal Slack and Feedr flows. The maintainer can test on a Mac and iPhone, place real orders using employer credit, and cancel them afterwards. Do not add test-only code, temporary scripts, or purchase blockers for live checks.

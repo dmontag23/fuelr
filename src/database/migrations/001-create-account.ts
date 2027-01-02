@@ -10,6 +10,7 @@ export async function up(database: Kysely<unknown>) {
 		.addColumn("feedr_user_id", "text", (column) => column.notNull())
 		.addColumn("slack_workspace_id", "text")
 		.addColumn("slack_user_id", "text")
+		.addColumn("slack_dm_channel_id", "text")
 		.addColumn("slack_link_id", "uuid")
 		.addColumn("slack_linked_at", "timestamptz")
 		.addColumn("encrypted_feedr_session", "bytea")
@@ -33,6 +34,10 @@ export async function up(database: Kysely<unknown>) {
 		.addCheckConstraint(
 			"complete_slack_link",
 			sql`num_nonnulls(slack_workspace_id, slack_user_id, slack_link_id, slack_linked_at) in (0, 4)`,
+		)
+		.addCheckConstraint(
+			"slack_dm_requires_link",
+			sql`slack_dm_channel_id is null or slack_link_id is not null`,
 		)
 		.addCheckConstraint(
 			"feedr_session_requires_link",

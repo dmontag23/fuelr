@@ -8,13 +8,8 @@ import type {
 	VerifiedFeedrUser,
 } from "./account-access.ts";
 
-export interface SlackHomeTarget {
-	member: SlackMember;
-	appId: string;
-}
-
 interface PendingSignIn {
-	target: SlackHomeTarget;
+	member: SlackMember;
 	expectedLink?: FeedrLink;
 	linkToken: string;
 	expiresAt: number;
@@ -42,7 +37,7 @@ export function signInPurpose(link?: FeedrLink) {
 }
 
 export interface SignInUpdate {
-	target: SlackHomeTarget;
+	member: SlackMember;
 	expectedLink?: FeedrLink;
 	status: SignInResult | SignInFailure | "awaiting-feedr";
 	verifiedUser?: VerifiedFeedrUser;
@@ -85,21 +80,22 @@ export class SignIns {
 
 	// Home needs a working link before Slack delivers the button click. Reopening
 	// Home on a second device must leave the first browser's code and deadline intact.
-	getPrompt(target: SlackHomeTarget, expectedLink?: FeedrLink): SignInPrompt {
-		let state = this.#statesBySlackUser.get(target.member.userId);
+	getPrompt(member: SlackMember, expectedLink?: FeedrLink): SignInPrompt {
+		let state = this.#statesBySlackUser.get(member.userId);
 		if (
 			!state ||
 			state.expectedLink?.linkId !== expectedLink?.linkId ||
 			state.expectedLink?.sessionExpired !== expectedLink?.sessionExpired
 		) {
 			if (state) this.#pendingByLinkToken.delete(state.linkToken);
-			state = this.#issueLink(target, expectedLink);
+			state = this.#issueLink(member, expectedLink);
 		}
 		if ("savingFeedrConnection" in state.step)
 			return { status: "saving-feedr-connection" };
+		if (member.dmChannelId) state.member = member;
 		if (hasExpired(state)) {
 			this.#pendingByLinkToken.delete(state.linkToken);
-			state = this.#issueLink(target, expectedLink, "expired");
+			state = this.#issueLink(state.member, expectedLink, "expired");
 		}
 
 		// Slack never receives the token that completes the browser sign-in.
@@ -116,12 +112,12 @@ export class SignIns {
 	}
 
 	#issueLink(
-		target: SlackHomeTarget,
+		member: SlackMember,
 		expectedLink?: FeedrLink,
 		retryReason?: SignInFailure,
 	) {
 		const signIn: PendingSignIn = {
-			target,
+			member,
 			expectedLink,
 			linkToken: randomBytes(32).toString("base64url"),
 			expiresAt: Date.now() + 10 * 60_000,
@@ -131,14 +127,14 @@ export class SignIns {
 				retryReason,
 			},
 		};
-		this.#statesBySlackUser.set(target.member.userId, signIn);
+		this.#statesBySlackUser.set(member.userId, signIn);
 		this.#pendingByLinkToken.set(signIn.linkToken, signIn);
 		return signIn;
 	}
 
 	cancel(slackUserId: string, linkToken: string | undefined) {
 		const signIn = linkToken && this.#pendingByLinkToken.get(linkToken);
-		if (signIn && signIn.target.member.userId === slackUserId) {
+		if (signIn && signIn.member.userId === slackUserId) {
 			return this.#finish(signIn, "cancelled");
 		}
 	}
@@ -168,7 +164,7 @@ export class SignIns {
 			this.#pendingByLinkToken.delete(linkToken);
 			signIn.step = { savingFeedrConnection: true };
 			try {
-				const { member } = signIn.target;
+				const { member } = signIn;
 				const account = await signInToFeedr(
 					submission.email,
 					submission.password,
@@ -209,7 +205,7 @@ export class SignIns {
 		signIn.step = { browserToken };
 		return {
 			status: "awaiting-feedr",
-			target: signIn.target,
+			member: signIn.member,
 			expectedLink: signIn.expectedLink,
 			browserToken,
 		} as const;
@@ -221,10 +217,10 @@ export class SignIns {
 		verifiedUser?: VerifiedFeedrUser,
 	) {
 		this.#pendingByLinkToken.delete(signIn.linkToken);
-		const slackUserId = signIn.target.member.userId;
-		const { target, expectedLink } = signIn;
+		const slackUserId = signIn.member.userId;
+		const { member, expectedLink } = signIn;
 		if (this.#statesBySlackUser.get(slackUserId) !== signIn) {
-			return { status: "superseded", target, expectedLink } as const;
+			return { status: "superseded", member, expectedLink } as const;
 		}
 		if (
 			status === "connected" ||
@@ -233,11 +229,11 @@ export class SignIns {
 		) {
 			this.#statesBySlackUser.delete(slackUserId);
 		} else {
-			this.#issueLink(target, expectedLink, status);
+			this.#issueLink(member, expectedLink, status);
 		}
 		return {
 			status,
-			target,
+			member,
 			expectedLink,
 			verifiedUser: status === "connected" ? verifiedUser : undefined,
 		};

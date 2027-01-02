@@ -1,6 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { type Insertable, sql, type Transaction } from "kysely";
+import {
+	type ExpressionBuilder,
+	type Insertable,
+	sql,
+	type Transaction,
+} from "kysely";
 import type { Database } from "#src/database/postgres.ts";
 import { isPausedDay } from "./office-days.ts";
 import type { LunchOrder, OrderedItem } from "./orders.ts";
@@ -144,6 +149,49 @@ export function isLunchUpdateCurrent(
 	}
 }
 
+// A message may already be in Slack even if its reply never arrived.
+// Keep the group until its buttons can be removed, but never send a discarded date.
+export async function discardLunchUpdates(
+	transaction: Transaction<Database>,
+	accountId: string,
+	dates?: readonly { notificationGroupId: string; date: string }[],
+	onlyUnsent = false,
+) {
+	if (dates?.length === 0) return;
+	const matchUpdates = (where: ExpressionBuilder<Database, "lunch_update">) =>
+		where.and([
+			where("account_id", "=", accountId),
+			where("lunch_change", "is not", null),
+			...(onlyUnsent ? [where("slack_message_ts", "is", null)] : []),
+			...(dates
+				? [
+						where.or(
+							dates.map(({ notificationGroupId, date }) =>
+								where.and({
+									notification_group_id: notificationGroupId,
+									delivery_date: sql<Date>`${date}::date`,
+								}),
+							),
+						),
+					]
+				: []),
+		]);
+	await transaction
+		.deleteFrom("lunch_update")
+		.where(matchUpdates)
+		.where("unconfirmed_slack_post", "is", null)
+		.where("slack_message_ts", "is", null)
+		.execute();
+	await transaction
+		.updateTable("lunch_update")
+		.set({
+			lunch_change: null,
+			next_slack_action_at: sql<Date>`case when slack_message_ts is null then next_slack_action_at else ${new Date()}::timestamptz end`,
+		})
+		.where(matchUpdates)
+		.execute();
+}
+
 interface LunchCheck {
 	officeKey: { account_id: string; feedr_office_id: string };
 	today: string;
@@ -165,19 +213,22 @@ export async function reconcileLunchUpdates(
 		previousOrders,
 	}: LunchCheck,
 ) {
-	const pending = await transaction
+	const currentUpdates = await transaction
 		.selectFrom("lunch_update")
 		.select([
 			"feedr_office_id",
 			sql<string>`to_char(delivery_date, 'YYYY-MM-DD')`.as("date"),
 			"notification_group_id",
 			"lunch_change",
+			"slack_message_ts",
 		])
 		.where("account_id", "=", officeKey.account_id)
+		.where("lunch_change", "is not", null)
+		.$narrowType<{ lunch_change: LunchChange }>()
 		.forUpdate()
 		.execute();
 	const retainedByDate = new Map(
-		pending
+		currentUpdates
 			.filter(
 				(row) =>
 					updatesEnabled &&
@@ -210,10 +261,12 @@ export async function reconcileLunchUpdates(
 			existing &&
 			isLunchUpdateCurrent(existing.lunch_change, day, now)
 		) {
-			day.pendingUpdate = {
-				notificationGroupId: existing.notification_group_id,
-				change: existing.lunch_change,
-			};
+			if (!existing.slack_message_ts) {
+				day.pendingUpdate = {
+					notificationGroupId: existing.notification_group_id,
+					change: existing.lunch_change,
+				};
+			}
 			continue;
 		}
 		retainedByDate.delete(date);
@@ -228,27 +281,20 @@ export async function reconcileLunchUpdates(
 			delivery_date: date,
 			notification_group_id: notificationGroupId,
 			lunch_change: JSON.stringify(change),
+			next_slack_action_at: new Date(now),
 		});
 		day.pendingUpdate = { notificationGroupId, change };
 	}
-	const obsolete = pending.filter(
-		(row) => retainedByDate.get(row.date) !== row,
+	await discardLunchUpdates(
+		transaction,
+		officeKey.account_id,
+		currentUpdates
+			.filter((row) => retainedByDate.get(row.date) !== row)
+			.map((row) => ({
+				notificationGroupId: row.notification_group_id,
+				date: row.date,
+			})),
 	);
-	if (obsolete.length)
-		await transaction
-			.deleteFrom("lunch_update")
-			.where("account_id", "=", officeKey.account_id)
-			.where((where) =>
-				where.or(
-					obsolete.map((row) =>
-						where.and({
-							feedr_office_id: row.feedr_office_id,
-							delivery_date: sql<Date>`${row.date}::date`,
-						}),
-					),
-				),
-			)
-			.execute();
 	if (newUpdates.length)
 		await transaction.insertInto("lunch_update").values(newUpdates).execute();
 }

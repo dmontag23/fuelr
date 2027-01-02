@@ -206,11 +206,12 @@ function lunchDialog(
 	const lunchContext = [formatDeliveryDate(day.date), account.office];
 	if (day.status !== "no-service") lunchContext.push(creditSummary(day));
 	view.blocks.push(planContext(lunchContext.join(" · ")));
+	const weekday = day.date.toLocaleString("en-GB", { weekday: "long" });
 	if (isPausedDay(day.schedule)) {
 		const reason =
 			day.schedule === "skipped"
 				? "You skipped lunch for this date."
-				: `${day.date.toLocaleString("en-GB", { weekday: "long" })}s aren’t on your office schedule.`;
+				: `${weekday} isn’t one of your office days.`;
 		view.blocks.push(richTextBlock([boldText(reason)]));
 	}
 	if (day.status !== "scheduled") {
@@ -220,7 +221,6 @@ function lunchDialog(
 		});
 		return view;
 	}
-	const weekday = day.date.toLocaleString("en-GB", { weekday: "long" });
 	const explanation = explainMissingDraft(day);
 	if (explanation) {
 		view.blocks.push(richTextBlock([boldText(explanation.summary)]));

@@ -24,6 +24,7 @@ export interface ServerEnvironment {
 	FUELR_SESSION_KEY: string;
 	FUELR_PUBLIC_URL: string;
 	OPENAI_API_KEY?: string;
+	SLACK_APP_ID: string;
 	SLACK_BOT_TOKEN: string;
 	SLACK_SIGNING_SECRET: string;
 }
@@ -34,8 +35,13 @@ export async function createService(
 	env: RawServerEnvironment,
 	loadLunchPlan?: LoadLunchPlan,
 ) {
+	const appId = env.SLACK_APP_ID?.trim();
 	const botToken = env.SLACK_BOT_TOKEN?.trim();
 	const signingSecret = env.SLACK_SIGNING_SECRET?.trim();
+	if (!appId || !/^A[A-Z0-9]+$/.test(appId))
+		throw new Error(
+			"Set SLACK_APP_ID to the App ID from Slack’s Basic Information page.",
+		);
 	if (!botToken) throw new Error("SLACK_BOT_TOKEN is required.");
 	if (!signingSecret) throw new Error("SLACK_SIGNING_SECRET is required.");
 	const publicUrl = URL.parse(env.FUELR_PUBLIC_URL ?? "");
@@ -74,7 +80,9 @@ export async function createService(
 	);
 	const signIns = new SignIns(accounts.connect);
 	const slack = await createSlackApp({
+		database,
 		receiver,
+		appId,
 		botToken,
 		accounts,
 		estimateNutrition,
@@ -87,10 +95,16 @@ export async function createService(
 	});
 	receiver.router.use(
 		"/connect",
-		feedrSignInRouter(signIns, publicUrl.origin, slack.updateSignInHome),
+		feedrSignInRouter(
+			signIns,
+			publicUrl.origin,
+			slack.homeUrl,
+			slack.updateSignInHome,
+		),
 	);
 	let workTimer: NodeJS.Timeout | undefined;
 	let purchaseChecks: Promise<void> | undefined;
+	let privateLunchDeliveries: Promise<void> | undefined;
 	let scheduledDraftOrderChecks: Promise<void> | undefined;
 	function checkDueWork() {
 		// Slow menu reads must not delay a check for an order Feedr may have accepted.
@@ -103,6 +117,14 @@ export async function createService(
 			.catch(() => console.error("Could not finish checking Feedr orders."))
 			.finally(() => {
 				purchaseChecks = undefined;
+			});
+		privateLunchDeliveries ??= slack
+			.deliverLunchUpdates()
+			.catch(() =>
+				console.error("Could not check pending private lunch updates."),
+			)
+			.finally(() => {
+				privateLunchDeliveries = undefined;
 			});
 		scheduledDraftOrderChecks ??= prepareDueDraftOrders(
 			database,
@@ -133,6 +155,7 @@ export async function createService(
 				await Promise.all([
 					slack.stop(),
 					purchaseChecks,
+					privateLunchDeliveries,
 					scheduledDraftOrderChecks,
 				]);
 			} finally {

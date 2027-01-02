@@ -75,6 +75,15 @@ export function formatOfficeTime(time: Temporal.PlainTime) {
 	return time.toString({ smallestUnit: "minute" });
 }
 
+export function officeTimeZoneLabel(timeZone: string) {
+	if (timeZone.startsWith("Etc/")) return "local time at your office";
+	if (!timeZone.includes("/")) return timeZone;
+	const city = timeZone
+		.slice(timeZone.lastIndexOf("/") + 1)
+		.replaceAll("_", " ");
+	return `${city} time`;
+}
+
 export function formatDeliveryWindow(
 	start: Temporal.PlainTime,
 	end?: Temporal.PlainTime,

@@ -6,20 +6,16 @@ import {
 	defaultDraftOrderScheduleTime,
 } from "#src/lunch/draft-order-schedule.ts";
 import { parseSlackJson } from "./dialog.ts";
-import { boldText, planContext, richTextBlock } from "./format.ts";
+import {
+	boldText,
+	officeTimeZoneLabel,
+	planContext,
+	richTextBlock,
+} from "./format.ts";
 
 export const draftOrderScheduleAction = "draft_order_schedule";
 export const turnOffDraftOrderScheduleAction = "turn_off_draft_order_schedule";
 export const draftOrderScheduleLabel = "Draft order schedule";
-
-function officeTimeZoneLabel(timeZone: string) {
-	if (timeZone.startsWith("Etc/")) return "local time at your office";
-	if (!timeZone.includes("/")) return timeZone;
-	const city = timeZone
-		.slice(timeZone.lastIndexOf("/") + 1)
-		.replaceAll("_", " ");
-	return `${city} time`;
-}
 
 function scheduleTimeMessage(message: string, time: string, timeZone: string) {
 	return richTextBlock([
@@ -154,7 +150,7 @@ export function draftOrderScheduleResultView(
 		view.blocks.push(
 			richTextBlock([boldText("Your draft order schedule is off.")]),
 			planContext(
-				"Opening Home or choosing Refresh plan still prepares draft orders.",
+				"fuelr still prepares draft orders when you open Home or choose Refresh plan. Neither action sends a private lunch update.",
 			),
 		);
 	return view;

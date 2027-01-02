@@ -114,10 +114,11 @@ export const homeHelp = {
 			text: {
 				type: "mrkdwn",
 				text: [
-					"*Refresh plan* checks Feedr for changes and prepares any new draft orders. It never places an order.",
+					"*Refresh plan* checks Feedr for changes and prepares any new draft orders. It never places an order or sends a private update.",
 					`When two or more draft orders are ready, use *Review all new orders* to check them together. Use *${chooseOrderDatesLabel}* to review just the lunches you select.`,
 					`In *Settings → ${officeDaysLabel}*, choose which days of the week you want lunch at the office.`,
-					`In *Settings → ${draftOrderScheduleLabel}*, choose when fuelr prepares drafts each day or turn off the daily schedule.`,
+					`In *Settings → ${draftOrderScheduleLabel}*, choose when fuelr prepares draft orders each day, or turn the schedule off.`,
+					"In *Settings → Private lunch updates*, turn messages about new or changed lunches on or off.",
 					"On Home, choose *Plan this day* to request a draft lunch order or *Skip this day* if you don’t need lunch. Your choice applies only to the date on that card.",
 					`Set your default goals in *Settings → ${nutritionGoalsLabel}*. To change them for one lunch, choose *${editGoalsLabel}* on its card.`,
 					`*${statusLabels.draft}*\nfuelr checks your credit, allergies, and dietary preferences before suggesting a main. You haven’t ordered it yet.`,
@@ -125,7 +126,7 @@ export const homeHelp = {
 					`*${waitingForFeedr}*\nfuelr is checking your order. Don’t order again. The result will appear on Home.`,
 					`*${statusLabels.ordered}*\nFeedr has confirmed your order for this date.`,
 					`*${skippedLabel}*\nYou skipped lunch for this date.`,
-					`*${offScheduleLabel}*\nThis day isn’t on your weekly schedule.`,
+					`*${offScheduleLabel}*\nYou haven’t selected this day of the week in *${officeDaysLabel}*.`,
 					`*${statusLabels.cancelled}*\nFeedr no longer lists the order. Choose Plan this day if you want a new draft order while ordering is open.`,
 					`*${statusLabels["order-unknown"]}*\nChoose Try again to check the order on Feedr.`,
 					`*${statusLabels.open}*\nFeedr is taking orders for this delivery.`,
@@ -287,18 +288,21 @@ function lunchRow(officeId: string, days: readonly LunchDay[]): LayoutBlock {
 	};
 }
 
-export function homeView(plan: LunchPlan, refreshedAt: Date) {
-	if (!plan.days.length && plan.hasFailedChecks) return planUnavailableView();
+export function homeHeading(text: string) {
 	// TODO: Remove `& { level: 1 }` when @slack/types declares HeaderBlock.level.
 	// https://docs.slack.dev/tools/node-slack-sdk/reference/types/interfaces/HeaderBlock/
-	const heading = {
+	return {
 		type: "header",
 		level: 1,
-		text: { type: "plain_text", text: planHeading(plan), emoji: true },
+		text: { type: "plain_text", text, emoji: true },
 	} satisfies HeaderBlock & { level: 1 };
+}
+
+export function homeView(plan: LunchPlan, refreshedAt: Date) {
+	if (!plan.days.length && plan.hasFailedChecks) return planUnavailableView();
 	const { name, company, office } = plan.account;
 	const blocks: KnownBlock[] = [
-		heading,
+		homeHeading(planHeading(plan)),
 		planContext(`Connected as ${name} · ${company} · ${office}`),
 	];
 	if (plan.estimatesUnavailable)

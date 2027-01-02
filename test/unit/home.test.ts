@@ -91,12 +91,13 @@ test("when the lunch plan stays the same, refreshing Home changes only the time 
 	assert.notDeepEqual(refreshed.at(-1), initial.at(-1));
 });
 
-test("Help explains that Refresh plan prepares drafts without placing an order", () => {
+test("Help explains that Refresh plan never orders or sends a message and shows where to turn private updates off", () => {
 	const helpText = homeHelp.blocks.map((block) => block.text.text).join("\n");
 	assert.match(
 		helpText,
-		/Refresh plan.*checks Feedr.*prepares.*draft orders.*never places an order/,
+		/Refresh plan.*checks Feedr.*prepares.*draft orders.*never places an order or sends a private update/,
 	);
+	assert.match(helpText, /Settings → Private lunch updates.*on or off/);
 });
 
 test("Help explains each lunch status using the same wording and emoji as Home", () => {

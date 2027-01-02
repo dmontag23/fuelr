@@ -168,9 +168,11 @@ const browserSubmission = z.discriminatedUnion("action", [
 export function feedrSignInRouter(
 	signIns: SignIns,
 	publicOrigin: string,
+	slackHomeUrl: string,
 	updateSignInHome: (update: SignInUpdate) => Promise<void>,
 ) {
 	const router = Router();
+	const slackHomeHref = slackHomeUrl.replaceAll("&", "&amp;");
 	const unavailable = page(
 		"This link is no longer active",
 		"<p>If you already entered your code, return to the original tab to finish. Otherwise, open fuelr’s Home tab in Slack to start again.</p>",
@@ -240,7 +242,6 @@ export function feedrSignInRouter(
 				);
 				return;
 			}
-			const slackHomeUrl = `slack://app?team=${encodeURIComponent(result.target.member.workspaceId)}&amp;id=${encodeURIComponent(result.target.appId)}&amp;tab=home`;
 			// Safari can ignore the automatic return. A tap on Slack’s HTTPS
 			// link can still open the app, so show the next step immediately.
 			const isMobileBrowser = /\b(?:Mobile|Android|iPhone|iPad)\b/i.test(
@@ -248,7 +249,7 @@ export function feedrSignInRouter(
 			);
 			const backToSlackUrl = isMobileBrowser
 				? "https://slack.com/app/open"
-				: slackHomeUrl;
+				: slackHomeHref;
 			const returnLink = `<a href="${backToSlackUrl}">Back to Slack</a>`;
 			if (result.status === "connected") {
 				response.send(
@@ -257,7 +258,7 @@ export function feedrSignInRouter(
 						`
 <p>Open fuelr’s Home tab in Slack to see your lunch plan.</p>
 ${returnLink}
-<script data-slack-home="${slackHomeUrl}">${openSlackHomeScript}</script>`,
+<script data-slack-home="${slackHomeHref}">${openSlackHomeScript}</script>`,
 					),
 				);
 				return;

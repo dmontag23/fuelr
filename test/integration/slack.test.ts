@@ -6,6 +6,7 @@ import {
 	type BasicElementAction,
 	type BlockAction,
 	type BlockButtonAction,
+	type BlockOverflowAction,
 	type BlockStaticSelectAction,
 	type EnvelopedEvent,
 	type ViewClosedAction,
@@ -33,8 +34,9 @@ import {
 import type { SignInSubmission } from "#src/accounts/sign-in.ts";
 import { openDatabase } from "#src/database/postgres.ts";
 import type { FeedrAccountData } from "#src/feedr/account.ts";
+import type { FeedrReceiptData } from "#src/feedr/order-receipt.ts";
 import { createLunchPlanLoader } from "#src/lunch/load-plan.ts";
-import type { LunchPlan } from "#src/lunch/plan.ts";
+import type { LunchPlan, NutritionGoal } from "#src/lunch/plan.ts";
 import { createService, type ServerEnvironment } from "#src/server.ts";
 import { homeView, lunchDetailsAction } from "#src/slack/home.ts";
 import { lunchDetailsView } from "#src/slack/lunch-availability.ts";
@@ -58,6 +60,7 @@ import {
 	wednesdayOrders,
 } from "../simulated-feedr-api-responses.ts";
 import {
+	bowlOnReceipt,
 	mondayReceipt,
 	orderProgress,
 	purchaseStarted,
@@ -113,12 +116,17 @@ type SlackRequestPayload =
 			"type" | "team_id" | "api_app_id" | "event" | "authorizations"
 	  >
 	| (Pick<
-			BlockButtonAction | BlockStaticSelectAction | NumberInputAction,
+			| BlockButtonAction
+			| BlockOverflowAction
+			| BlockStaticSelectAction
+			| NumberInputAction,
 			| "type"
 			| "team"
 			| "user"
 			| "trigger_id"
 			| "actions"
+			| "message"
+			| "channel"
 			| "api_app_id"
 			| "state"
 	  > & {
@@ -138,6 +146,7 @@ type SlackRequestPayload =
 const testEnvironment = {
 	FUELR_SESSION_KEY: randomBytes(32).toString("hex"),
 	FUELR_PUBLIC_URL: "https://fuelr.test",
+	SLACK_APP_ID: "A1",
 	SLACK_SIGNING_SECRET: "test-signing-secret",
 	SLACK_BOT_TOKEN: "test-bot-token",
 } satisfies Omit<ServerEnvironment, "DATABASE_URL">;
@@ -489,6 +498,15 @@ async function startTestServer(
 		[...feedrResponses],
 		openAIResponses?.slice(),
 	);
+	const messagePosts: Extract<
+		webApi.ChatPostMessageArguments,
+		{ blocks: AnyBlock[] }
+	>[] = [];
+	const messageEdits: webApi.ChatUpdateArguments[] = [];
+	const historyRequests: webApi.ConversationsHistoryArguments[] = [];
+	const postResults: (Error | Promise<webApi.ChatPostMessageResponse>)[] = [];
+	const historyResults: (Error | webApi.ConversationsHistoryResponse)[] = [];
+	const editErrors: Error[] = [];
 	const slackApiCalls: {
 		method: string;
 		args:
@@ -504,6 +522,9 @@ async function startTestServer(
 			this: webApi.WebClient,
 			...[method, args]:
 				| ["auth.test", webApi.AuthTestArguments?]
+				| ["chat.postMessage", webApi.ChatPostMessageArguments]
+				| ["chat.update", webApi.ChatUpdateArguments]
+				| ["conversations.history", webApi.ConversationsHistoryArguments]
 				| ["views.publish", webApi.ViewsPublishArguments]
 				| ["views.open", webApi.ViewsOpenArguments]
 				| ["views.push", webApi.ViewsPushArguments]
@@ -517,6 +538,42 @@ async function startTestServer(
 					bot_id: "B1",
 					user_id: "UBOT",
 				} satisfies webApi.AuthTestResponse;
+			}
+			if (method === "chat.postMessage") {
+				assert("blocks" in args);
+				messagePosts.push(args);
+				const result = postResults.shift();
+				if (result instanceof Error) throw result;
+				return (
+					result ??
+					({
+						ok: true,
+						channel: args.channel,
+						ts: `1797584400.00000${messagePosts.length}`,
+					} satisfies webApi.ChatPostMessageResponse)
+				);
+			}
+			if (method === "conversations.history") {
+				historyRequests.push(args);
+				const result = historyResults.shift();
+				if (result instanceof Error) throw result;
+				assert(result, "Unexpected request for Slack message history");
+				return result;
+			}
+			if (method === "chat.update") {
+				messageEdits.push(args);
+				const error = editErrors.shift();
+				if (error) throw error;
+				if (
+					!("text" in args && args.text) &&
+					!("blocks" in args && args.blocks?.length)
+				)
+					throw new webApi.WebAPIPlatformError({ ok: false, error: "no_text" });
+				return {
+					ok: true,
+					ts: args.ts,
+					channel: args.channel,
+				} satisfies webApi.ChatUpdateResponse;
 			}
 			// The Slack SDK accepts containers in every view, but Slack rejects them in modals.
 			if (args.view.type === "modal")
@@ -824,6 +881,12 @@ async function startTestServer(
 		feedrRequests,
 		openAIRequests,
 		slackApiCalls,
+		messagePosts,
+		messageEdits,
+		historyRequests,
+		postResults,
+		historyResults,
+		editErrors,
 		postSignedRequest,
 		databaseUrl,
 		get serverUrl() {
@@ -905,6 +968,15 @@ test("fuelr refuses to start without a valid HTTPS address for the sign-in links
 		await assert.rejects(
 			createService({ ...testEnvironment, FUELR_PUBLIC_URL: publicUrl }),
 			/FUELR_PUBLIC_URL/,
+		);
+	}
+});
+
+test("fuelr refuses to start with a missing Slack app ID, a placeholder, or a bot ID", async () => {
+	for (const appId of [undefined, " ", "<SLACK_APP_ID>", "B1"]) {
+		await assert.rejects(
+			createService({ ...testEnvironment, SLACK_APP_ID: appId }),
+			/SLACK_APP_ID/,
 		);
 	}
 });
@@ -4437,7 +4509,1163 @@ test("When Feedr changes the delivery office, 09:00 follows the new office and a
 	);
 });
 
+type SlackTestServer = Awaited<ReturnType<typeof startTestServer>>;
+
+function lunchMessageActions(
+	message: SlackTestServer["messagePosts"][number] | undefined,
+) {
+	assert(message);
+	const { channel } = message;
+	const actions = message.blocks.find((block) => block.type === "actions");
+	assert(actions && "elements" in actions && actions.block_id);
+	const blockId = actions.block_id;
+	const buttons = buttonsInBlock(actions);
+	const menu = actions.elements.find((element) => element.type === "overflow");
+	assert(menu?.action_id, "Lunch updates need a menu beside the lunch buttons");
+	assert.deepEqual(
+		menu.options.map((option) => option.text.text),
+		["Turn off updates"],
+	);
+	const [turnOffUpdates] = menu.options;
+	assert(turnOffUpdates?.value);
+	const messageSource = {
+		channel: { id: channel, name: "directmessage" },
+		message: {
+			type: "message",
+			ts: "1797584400.000001",
+			bot_id: "B1",
+			user: "UBOT",
+		},
+	} satisfies Pick<BlockOverflowAction, "channel" | "message">;
+	const turnOffUpdatesSelection = {
+		...messageSource,
+		type: "block_actions",
+		api_app_id: "A1",
+		team: { id: "T1", domain: "test-workspace" },
+		user: { id: "U1", username: "test-user" },
+		trigger_id: "message-menu",
+		actions: [
+			{
+				type: "overflow",
+				block_id: blockId,
+				action_id: menu.action_id,
+				action_ts: "1797843601.000001",
+				selected_option: {
+					text: turnOffUpdates.text,
+					value: turnOffUpdates.value,
+				},
+			},
+		],
+	} satisfies SlackRequestPayload;
+	function click(label: string, userId = "U1", ts = messageSource.message.ts) {
+		const button = buttons.find((button) => button.text.text === label);
+		assert(button, `The Slack message needs a ${label} button`);
+		const payload = buttonClick(button, userId, "message-button");
+		return {
+			...payload,
+			actions: payload.actions.map((action) => ({
+				...action,
+				block_id: blockId,
+			})),
+			channel: messageSource.channel,
+			message: { ...messageSource.message, ts },
+		} satisfies SlackRequestPayload;
+	}
+	return { click, buttons, blockId, turnOffUpdatesSelection };
+}
+
+function firstLunchUpdateInSlack(server: SlackTestServer) {
+	const message = server.messagePosts[0];
+	assert(message?.text);
+	return {
+		ok: true,
+		messages: [
+			{
+				bot_id: "B1",
+				ts: "1797584400.000001",
+				text: message.text,
+				blocks: [{ block_id: lunchMessageActions(message).blockId }],
+			},
+		],
+	} satisfies webApi.ConversationsHistoryResponse;
+}
+
+function boldLunchUpdateLines(
+	message: SlackTestServer["messagePosts"][number],
+) {
+	const headings: string[] = [];
+	for (const block of message.blocks) {
+		if (block.type !== "rich_text" || !("elements" in block)) continue;
+		for (const section of block.elements) {
+			if (section.type !== "rich_text_section") continue;
+			for (const element of section.elements) {
+				if (element.type === "text" && element.style?.bold)
+					headings.push(element.text);
+			}
+		}
+	}
+	return headings;
+}
+
+async function openMessageReview(
+	testContext: TestContext,
+	server: SlackTestServer,
+	click: SlackRequestPayload,
+) {
+	const nextCall = server.slackApiCalls.length;
+	assert.equal((await server.postSignedRequest(click)).status, 200);
+	return testContext.waitFor(() => {
+		const review = server.slackApiCalls
+			.slice(nextCall)
+			.find((call) => call.method === "views.update")?.args.view;
+		assert(review?.type === "modal");
+		return review;
+	});
+}
+
+async function connectBeforeDelivery(
+	testContext: TestContext,
+	...responses: (Response | Promise<Response>)[]
+) {
+	testContext.mock.timers.enable({
+		apis: ["Date"],
+		now: new Date("2026-12-18T08:59Z"),
+	});
+	const server = await startTestServer(testContext, {
+		feedrResponses: [
+			cognitoTokenResponse({ ...cognitoTokens, ExpiresIn: 7 * 86400 }),
+			feedrAccountResponse(alexFeedrUser),
+			...responses,
+		],
+	});
+	await server.connectMember("U1");
+	assert.match(
+		JSON.stringify(server.slackApiCalls[0]?.args.view),
+		/Private lunch updates are on by default/,
+	);
+	assert.equal(server.messagePosts.length, 0);
+	async function restartAfter(milliseconds: number) {
+		await server.stopServer();
+		testContext.mock.timers.tick(milliseconds);
+		await server.restartServer();
+	}
+	return { server, restartAfter };
+}
+
+test("after the user reconnects from a cached sign-in button, opening Home restores private lunch delivery", async (testContext) => {
+	testContext.mock.timers.enable({
+		apis: ["Date"],
+		now: new Date("2026-12-18T08:59Z"),
+	});
+	const server = await startTestServer(testContext, {
+		feedrResponses: [
+			cognitoTokenResponse({ ...cognitoTokens, ExpiresIn: 7 * 86400 }),
+			feedrAccountResponse(alexFeedrUser),
+			feedrAccountResponse(alexFeedrUser),
+			feedrAccountResponse(mondayAndTuesdayLunches),
+		],
+	});
+	const { prompt } = await server.startSignIn("U1");
+	await server.restartServer();
+	const refreshed = await server.nextHome(
+		"U1",
+		buttonClick(homeButton(prompt, "Connect Feedr"), "U1", "before-restart"),
+	);
+	const signIn = server.signInFromHome(refreshed, "Connect Feedr");
+	assert.equal(
+		(await signIn.submitForm(await signIn.verifyCode())).status,
+		200,
+	);
+	await server.openHome("U1");
+	assert.equal(server.messagePosts.length, 0);
+	await server.stopServer();
+	testContext.mock.timers.tick(60_000);
+	await server.restartServer();
+	await server.stopServer();
+	assert.deepEqual(
+		server.messagePosts.map((message) => message.channel),
+		["D1"],
+	);
+});
+
+test("Friday’s private update opens Monday’s £18 salad lunch and only Place order sends it to Feedr", async (testContext) => {
+	const { kitchen } = menusWithNutrition();
+	const monday = {
+		...alexFeedrUser,
+		upcomingCcMenus: [lunchOnDate("2026-12-21", kitchen)],
+	} satisfies FeedrAccountData;
+	const receipt = {
+		...mondayReceipt,
+		subtotal: 18,
+		subsidyCreditsUsed: 18,
+		itemsByVendor: [
+			{
+				vendor: { id: "kitchen" },
+				items: ["Lentil salad", "Orange slaw", "Peas", "Orange juice"].map(
+					(name, index) => ({
+						...bowlOnReceipt,
+						id: index + 1,
+						name,
+						price: [11, 3, 2, 2][index] ?? 0,
+						liveMenuItem: { coreLiveItem: { _id: name } },
+						options: { items: [] },
+					}),
+				),
+			},
+		],
+	} satisfies FeedrReceiptData;
+	const { server, restartAfter } = await connectBeforeDelivery(
+		testContext,
+		feedrAccountResponse(monday),
+		feedrAccountResponse(monday),
+		feedrAccountResponse(monday),
+		...receiptResponses(receipt),
+		feedrAccountResponse(monday),
+	);
+	await using database = await openDatabase(server.databaseUrl);
+	await database
+		.updateTable("account")
+		.set({
+			nutrition_goals: JSON.stringify([
+				{ nutrient: "protein", target: 50 },
+			] satisfies NutritionGoal[]),
+		})
+		.execute();
+	await restartAfter(60_000);
+	await testContext.waitFor(() => assert.equal(server.messagePosts.length, 1));
+	const message = server.messagePosts[0];
+	assert.equal(message?.channel, "D1");
+	assert.equal(
+		message.text,
+		"Draft order ready.\nMon 21 Dec · Order by 10:00 London time · Lentil salad, Orange slaw, Peas, and Orange juice · £18.",
+	);
+	assert.deepEqual(boldLunchUpdateLines(message), [
+		"Mon 21 Dec · Order by 10:00 London time",
+	]);
+	assert.match(
+		JSON.stringify(message.blocks),
+		/Mon 21 Dec.*10:00 London time.*Lentil salad, Orange slaw, Peas, and Orange juice · £18/,
+	);
+	const { click, buttons } = lunchMessageActions(message);
+	assert.deepEqual(
+		buttons.map((button) => button.text.text),
+		["Review order", "Open lunch plan"],
+	);
+	assert.equal(buttons[1]?.url, "slack://app?team=T1&id=A1&tab=home");
+	assert.equal(
+		(await server.postSignedRequest(click("Open lunch plan"))).status,
+		200,
+	);
+	const review = await openMessageReview(
+		testContext,
+		server,
+		click("Review order"),
+	);
+	assert.equal(review.submit?.text, "Place order");
+	assert.match(
+		JSON.stringify(review),
+		/Mon 21 Dec.*Example Kitchen.*Lentil salad.*Orange slaw.*Peas.*Orange juice.*£18.*49 g protein/,
+	);
+	assert.equal(server.feedrRequests.length, 4);
+	server.slackApiCalls.length = 0;
+	await server.postSignedRequest(placeOrderPayload(review));
+	await server.stopServer();
+	assert.match(
+		JSON.stringify(server.slackApiCalls),
+		/Ordered on Feedr.*Lentil salad/,
+	);
+	assert.equal(server.messagePosts.length, 1);
+});
+
+test("when a Feedr preference rules out both draft orders, fuelr sends one private warning without dietary details or a review button", async (testContext) => {
+	const accountRequiringKosherMeals = {
+		...mondayAndTuesdayLunches,
+		dietaryPreferences: { ...alexFeedrUser.dietaryPreferences, kosher: true },
+	} satisfies FeedrAccountData;
+	const { server, restartAfter } = await connectBeforeDelivery(
+		testContext,
+		feedrAccountResponse(mondayAndTuesdayLunches),
+		feedrAccountResponse(accountRequiringKosherMeals),
+		feedrAccountResponse(accountRequiringKosherMeals),
+		feedrAccountResponse(mondayAndTuesdayLunches),
+	);
+	const home = await server.openHome("U1");
+	assert.match(JSON.stringify(home.blocks), /Chicken bowl.*Chicken wrap/);
+	assert.equal(server.messagePosts.length, 0);
+
+	await restartAfter(60_000);
+	await server.stopServer();
+	const warning = server.messagePosts[0];
+	assert(warning);
+	assert.equal(
+		warning.text,
+		"No lunch planned for Mon 21 Dec or Tue 22 Dec. Order by 10:00 London time each day.",
+	);
+	assert.match(JSON.stringify(warning.blocks[0]), /⚠️ No lunch planned/);
+	assert.deepEqual(boldLunchUpdateLines(warning), [
+		"Mon 21 Dec · Order by 10:00 London time",
+		"Tue 22 Dec · Order by 10:00 London time",
+	]);
+	assert.doesNotMatch(JSON.stringify(warning.blocks), /kosher/i);
+	const { buttons } = lunchMessageActions(warning);
+	assert.deepEqual(
+		buttons.map((button) => button.text.text),
+		["Open lunch plan"],
+	);
+
+	await restartAfter(86_400_000);
+	await server.stopServer();
+	const planWithoutDrafts = server.slackApiCalls.at(-1)?.args.view;
+	assert(planWithoutDrafts?.type === "home");
+	assert.match(JSON.stringify(planWithoutDrafts.blocks), /Kosher/);
+	await restartAfter(0);
+	const restored = await server.nextHome(
+		"U1",
+		homeButtonClick(planWithoutDrafts, "Refresh plan"),
+	);
+	assert.match(JSON.stringify(restored.blocks), /Chicken bowl.*Chicken wrap/);
+	await server.stopServer();
+	assert.equal(server.messagePosts.length, 1);
+});
+
+test("View order opens the changed Feedr order from a private message and stops working after the order changes again", async (testContext) => {
+	const originalOrder = {
+		...alexFeedrUser,
+		upcomingCcMenus: [wednesdayMenu],
+		ccOrders: wednesdayOrders(orderedChickenBowl),
+	} satisfies FeedrAccountData;
+	const orderWithWater = {
+		...originalOrder,
+		ccOrders: wednesdayOrders(orderedChickenBowl, orderedWater),
+	} satisfies FeedrAccountData;
+	const { server, restartAfter } = await connectBeforeDelivery(
+		testContext,
+		feedrAccountResponse(originalOrder),
+		feedrAccountResponse(orderWithWater),
+		feedrAccountResponse(orderWithWater),
+		feedrAccountResponse(originalOrder),
+	);
+	await server.openHome("U1");
+	await restartAfter(60_000);
+	await restartAfter(0);
+	const message = server.messagePosts[0];
+	assert(message?.text);
+	assert.match(message.text, /^Order changed on Feedr.*Wed 23 Dec.*Water/s);
+	const { click, buttons } = lunchMessageActions(message);
+	assert.deepEqual(
+		buttons.map((button) => button.text.text),
+		["View order"],
+	);
+	const receipt = await openMessageReview(
+		testContext,
+		server,
+		click("View order"),
+	);
+	assert.equal(receipt.title.text, "Ordered on Feedr");
+	assert.equal(receipt.submit, undefined);
+	assert.match(
+		JSON.stringify(receipt.blocks),
+		/Wed 23 Dec.*Chicken bowl.*Water.*£16/s,
+	);
+
+	const staleReceipt = await openMessageReview(
+		testContext,
+		server,
+		click("View order"),
+	);
+	assert.equal(staleReceipt.submit, undefined);
+	assert.match(JSON.stringify(staleReceipt.blocks), /out of date.*Home/);
+	assert.doesNotMatch(
+		JSON.stringify(staleReceipt.blocks),
+		/Chicken bowl|Water/,
+	);
+	assert.equal(server.messagePosts.length, 1);
+});
+
+test("when Feedr changes Wednesday’s order and cancels Thursday’s, the message offers the lunch plan instead of a single receipt", async (testContext) => {
+	const thursday = lunchOnDate("2026-12-24", exampleKitchen);
+	const thursdayLunch = {
+		...orderedWater,
+		id: 103,
+		ccSupplierOrder: {
+			arrivalTime: "2026-12-24T12:30:00Z",
+			arrivalTimeEnd: "2026-12-24T13:00:00Z",
+		},
+	} satisfies FeedrOrderItem;
+	const originalOrders = {
+		...alexFeedrUser,
+		upcomingCcMenus: [wednesdayMenu, thursday],
+		ccOrders: {
+			pageInfo: { offset: 0, count: 2, hasMore: false },
+			orders: [
+				{ date: wednesdayMenu.date, meal: "lunch", items: [orderedWater] },
+				{ date: thursday.date, meal: "lunch", items: [thursdayLunch] },
+			],
+		},
+	} satisfies FeedrAccountData;
+	const { server, restartAfter } = await connectBeforeDelivery(
+		testContext,
+		feedrAccountResponse(originalOrders),
+		feedrAccountResponse({
+			...originalOrders,
+			ccOrders: wednesdayOrders(orderedChickenBowl),
+		}),
+	);
+	await server.openHome("U1");
+	await restartAfter(60_000);
+	await server.stopServer();
+	assert.equal(server.messagePosts.length, 1);
+	const [message] = server.messagePosts;
+	assert.match(
+		message?.text ?? "",
+		/Wed 23 Dec.*Chicken bowl.*instead of Water.*Thu 24 Dec.*Cancelled on Feedr/s,
+	);
+	const { buttons } = lunchMessageActions(message);
+	assert.deepEqual(
+		buttons.map((button) => button.text.text),
+		["Open lunch plan"],
+	);
+});
+
+test("before Slack confirms delivery, only fuelr’s message can open a review and only verified drafts can be ordered", async (testContext) => {
+	captureErrorLog(testContext);
+	const updatedWeek = {
+		...alexFeedrUser,
+		upcomingCcMenus: [
+			...mondayAndTuesdayLunches.upcomingCcMenus.slice(0, 2),
+			wednesdayMenu,
+			lunchOnDate("2026-12-24", exampleKitchen),
+		],
+		ccOrders: wednesdayOrders(orderedChickenBowl),
+	} satisfies FeedrAccountData;
+	const { server, restartAfter } = await connectBeforeDelivery(
+		testContext,
+		feedrAccountResponse({
+			...alexFeedrUser,
+			ccOrders: wednesdayOrders(orderedWater),
+		}),
+		feedrAccountResponse(updatedWeek),
+		new Response(null, { status: 503 }),
+		feedrAccountResponse(updatedWeek),
+	);
+	await server.openHome("U1");
+	server.postResults.push(Promise.resolve({ ok: true, channel: "D1" }));
+	await restartAfter(60_000);
+	await restartAfter(0);
+	const message = server.messagePosts[0];
+	assert(message?.text);
+	assert.match(
+		message.text,
+		/Lunch plan updated.*Wed 23 Dec.*instead of Water/s,
+	);
+	const { buttons, click } = lunchMessageActions(message);
+	assert.deepEqual(
+		buttons.map((button) => button.text.text),
+		["Review 3 orders", "Open lunch plan"],
+	);
+	const reviewClick = click("Review 3 orders");
+	const otherBot = await openMessageReview(testContext, server, {
+		...reviewClick,
+		message: { ...reviewClick.message, bot_id: "B2" },
+	});
+	assert.equal(otherBot.submit, undefined);
+	assert.match(JSON.stringify(otherBot.blocks), /out of date/);
+
+	const offline = await openMessageReview(testContext, server, reviewClick);
+	assert.equal(offline.submit, undefined);
+	assert.match(JSON.stringify(offline.blocks), /Couldn’t check Feedr/);
+	const review = await openMessageReview(testContext, server, reviewClick);
+	assert.equal(review.submit?.text, "Place 3 orders");
+	assert.match(
+		JSON.stringify(review.blocks),
+		/Mon 21 Dec.*Tue 22 Dec.*Thu 24 Dec/,
+	);
+	assert.equal(server.messagePosts.length, 1);
+	assert.equal(server.historyRequests.length, 0);
+});
+
+test("after a lost Slack reply and a failed history check, fuelr finds the original message and places both reviewed lunches once", async (testContext) => {
+	captureErrorLog(testContext);
+	const { server, restartAfter } = await connectBeforeDelivery(
+		testContext,
+		feedrAccountResponse(mondayAndTuesdayLunches),
+		feedrAccountResponse(mondayAndTuesdayLunches),
+		feedrAccountResponse(mondayAndTuesdayLunches),
+		...receiptResponses(),
+		...receiptResponses(tuesdayReceipt),
+		feedrAccountResponse(mondayAndTuesdayLunches),
+	);
+	server.postResults.push(new Error("Lost reply"));
+	await restartAfter(60_000);
+	await server.stopServer();
+	const { click, blockId } = lunchMessageActions(server.messagePosts[0]);
+	assert.match(
+		server.messagePosts[0]?.text ?? "",
+		/2 draft orders ready.*Mon 21 Dec.*Tue 22 Dec/s,
+	);
+	server.historyResults.push(new Error("No reply from Slack"));
+	await restartAfter(60_000);
+	await server.stopServer();
+	assert.equal(server.historyRequests.length, 1);
+	assert.equal(server.messagePosts.length, 1);
+	const original = {
+		bot_id: "B1",
+		ts: "1797584400.000001",
+		blocks: [{ block_id: blockId }],
+	};
+	server.historyResults.push(
+		{
+			ok: true,
+			has_more: true,
+			response_metadata: { next_cursor: "page-2" },
+			messages: [
+				{ ...original, bot_id: "B2", ts: "1797584400.000009" },
+				{ ...original, blocks: [] },
+			],
+		},
+		{ ok: true, messages: [original], has_more: false },
+	);
+	await restartAfter(60_000);
+	await server.stopServer();
+	assert.equal(server.historyRequests.length, 3);
+	assert.equal(server.historyRequests[2]?.cursor, "page-2");
+	assert(server.historyRequests.every((request) => request.channel === "D1"));
+	await using database = await openDatabase(server.databaseUrl);
+	const delivered = await database
+		.selectFrom("lunch_update")
+		.select("slack_message_ts")
+		.execute();
+	assert.deepEqual(
+		delivered.map((row) => row.slack_message_ts),
+		[original.ts, original.ts],
+	);
+	await restartAfter(60_000);
+	const review = await openMessageReview(
+		testContext,
+		server,
+		click("Review both orders"),
+	);
+	assert.equal(review.submit?.text, "Place 2 orders");
+	assert.match(
+		JSON.stringify(review),
+		/Mon 21 Dec.*Chicken bowl.*Tue 22 Dec.*Chicken wrap.*Not included.*Wed 23 Dec.*Waiting for menu/,
+	);
+	server.slackApiCalls.length = 0;
+	await server.postSignedRequest(placeOrderPayload(review));
+	await server.stopServer();
+	assert.match(
+		JSON.stringify(server.slackApiCalls),
+		/Mon 21 Dec.*Ordered on Feedr.*Tue 22 Dec.*Ordered on Feedr/,
+	);
+	assert.equal(server.messagePosts.length, 1);
+	assert.equal(server.historyRequests.length, 3);
+});
+
+const tuesdayDraftNotification =
+	"Draft order ready.\nTue 22 Dec · Order by 10:00 London time · Chicken wrap · £14.";
+
+test("after Slack refuses a summary, fuelr waits for Slack’s delay and sends only Tuesday if the user reviewed Monday", async (testContext) => {
+	captureErrorLog(testContext);
+	const { server, restartAfter } = await connectBeforeDelivery(
+		testContext,
+		...Array.from({ length: 3 }, () =>
+			feedrAccountResponse(mondayAndTuesdayLunches),
+		),
+	);
+	server.postResults.push(new webApi.WebAPIRateLimitedError(120));
+	await restartAfter(60_000);
+	await server.stopServer();
+	const home = server.slackApiCalls.at(-1)?.args.view;
+	assert(home?.type === "home");
+	assert.match(server.messagePosts[0]?.text ?? "", /Mon 21 Dec.*Tue 22 Dec/s);
+	await restartAfter(119_999);
+	await server.postSignedRequest({
+		...appHomeOpenedPayload,
+		event: { ...appHomeOpenedPayload.event, tab: "messages" },
+	});
+	const { dialog } = await server.openLunchDialog(home, "Review order");
+	assert.match(JSON.stringify(dialog), /Mon 21 Dec.*Chicken bowl/);
+	assert.equal(server.messagePosts.length, 1);
+	await restartAfter(1);
+	await server.stopServer();
+	assert.equal(server.messagePosts.length, 2);
+	assert.equal(server.messagePosts[1]?.text, tuesdayDraftNotification);
+	assert.equal(server.historyRequests.length, 0);
+});
+
+test("turning off updates while fuelr rechecks Feedr stops the retry before Slack receives another message", async (testContext) => {
+	captureErrorLog(testContext);
+	const pendingMenu = Promise.withResolvers<Response>();
+	const { server, restartAfter } = await connectBeforeDelivery(
+		testContext,
+		feedrAccountResponse(mondayAndTuesdayLunches),
+		pendingMenu.promise,
+	);
+	server.postResults.push(new webApi.WebAPIRateLimitedError(60));
+	await restartAfter(60_000);
+	await server.stopServer();
+	const home = server.slackApiCalls.at(-1)?.args.view;
+	assert(home?.type === "home");
+	assert.equal(server.messagePosts.length, 1);
+	const previousReads = server.feedrRequests.length;
+	await restartAfter(60_000);
+	try {
+		await testContext.waitFor(() =>
+			assert.equal(server.feedrRequests.length, previousReads + 1),
+		);
+		const settings = await server.nextHome(
+			"U1",
+			homeButtonClick(home, "Settings"),
+		);
+		const disabled = await server.nextHome(
+			"U1",
+			homeButtonClick(settings, "Turn off updates"),
+		);
+		assert.match(
+			JSON.stringify(disabled.blocks),
+			/Private lunch updates · Off/,
+		);
+	} finally {
+		pendingMenu.resolve(feedrAccountResponse(mondayAndTuesdayLunches));
+	}
+	await server.stopServer();
+	await using database = await openDatabase(server.databaseUrl);
+	assert.deepEqual(await pendingLunchDates(database), []);
+	assert.equal(server.messagePosts.length, 1);
+});
+
+test("after a disconnect, the next Slack account receives only newly prepared lunches in its own private conversation", async (testContext) => {
+	captureErrorLog(testContext);
+	const monday = {
+		...alexFeedrUser,
+		upcomingCcMenus: [lunchOnDate("2026-12-21", exampleKitchen)],
+	} satisfies FeedrAccountData;
+	const { server, restartAfter } = await connectBeforeDelivery(
+		testContext,
+		feedrAccountResponse(monday),
+		cognitoTokenResponse({ ...cognitoTokens, ExpiresIn: 7 * 86400 }),
+		feedrAccountResponse(monday),
+		feedrAccountResponse(mondayAndTuesdayLunches),
+	);
+	server.postResults.push(new webApi.WebAPIRateLimitedError(120));
+	await restartAfter(60_000);
+	await restartAfter(0);
+	assert.equal(server.messagePosts[0]?.channel, "D1");
+	const home = server.slackApiCalls.at(-1)?.args.view;
+	assert(home?.type === "home");
+	const settings = await server.nextHome(
+		"U1",
+		homeButtonClick(home, "Settings"),
+	);
+	await server.nextHome("U1", homeButtonClick(settings, "Disconnect Feedr"));
+	const newHome = await server.nextHome("U2", {
+		...appHomeOpenedPayload,
+		event: { ...appHomeOpenedPayload.event, user: "U2", channel: "D2" },
+	});
+	const signIn = server.signInFromHome(newHome, "Connect Feedr");
+	assert.equal(
+		(await signIn.submitForm(await signIn.verifyCode())).status,
+		200,
+	);
+	await restartAfter(120_000);
+	await server.stopServer();
+	assert.equal(server.messagePosts.length, 1);
+	await restartAfter(86_400_000 - 120_000);
+	await server.stopServer();
+	assert.equal(server.messagePosts.length, 2);
+	assert.equal(server.messagePosts[1]?.channel, "D2");
+	assert.equal(server.messagePosts[1]?.text, tuesdayDraftNotification);
+});
+
+test("if Feedr can only verify Tuesday on a retry, fuelr sends Tuesday now and Monday when its menu returns", async (testContext) => {
+	captureErrorLog(testContext);
+	const { server, restartAfter } = await connectBeforeDelivery(
+		testContext,
+		feedrAccountResponse(mondayAndTuesdayLunches),
+		feedrAccountResponse({
+			...mondayAndTuesdayLunches,
+			upcomingCcMenus: [
+				{ date: "2026-12-21" },
+				...mondayAndTuesdayLunches.upcomingCcMenus.slice(1),
+			],
+		}),
+		feedrAccountResponse(mondayAndTuesdayLunches),
+	);
+	server.postResults.push(
+		new webApi.WebAPIPlatformError({ ok: false, error: "missing_scope" }),
+	);
+	await restartAfter(60_000);
+	await restartAfter(60_000);
+	await server.stopServer();
+	assert.equal(server.messagePosts[1]?.text, tuesdayDraftNotification);
+	await restartAfter(60_000);
+	await server.stopServer();
+	assert.match(
+		server.messagePosts[2]?.text ?? "",
+		/^Draft order ready\.\nMon 21 Dec .*Chicken bowl/,
+	);
+	assert.doesNotMatch(server.messagePosts[2]?.text ?? "", /Tue 22 Dec/);
+	assert.equal(server.historyRequests.length, 0);
+});
+
+test("fuelr retries a lost Slack post only after a complete history check finds no copy, and removes Monday at the exact order deadline", async (testContext) => {
+	captureErrorLog(testContext);
+	const { server, restartAfter } = await connectBeforeDelivery(
+		testContext,
+		feedrAccountResponse(mondayAndTuesdayLunches),
+		feedrAccountResponse(mondayAndTuesdayLunches),
+	);
+	server.postResults.push(new Error("Connection lost before Slack replied"));
+	await restartAfter(60_000);
+	await server.stopServer();
+	await using database = await openDatabase(server.databaseUrl);
+	await database
+		.updateTable("account")
+		.set({ draft_order_schedule_time: null, next_draft_order_check_at: null })
+		.execute();
+	const [original] = firstLunchUpdateInSlack(server).messages;
+	assert(original);
+	const incompleteReplies = [
+		{ ok: true, has_more: true, messages: [] },
+		{ ok: true },
+		{ ok: true, messages: [{ ...original, ts: undefined }] },
+	] satisfies webApi.ConversationsHistoryResponse[];
+	for (const reply of incompleteReplies) {
+		server.historyResults.push(reply);
+		await restartAfter(60_000);
+		await server.stopServer();
+		assert.equal(server.messagePosts.length, 1);
+	}
+	server.historyResults.push({ ok: true, has_more: false, messages: [] });
+	await restartAfter(Date.parse("2026-12-21T10:00Z") - Date.now());
+	await server.stopServer();
+	assert.equal(server.historyRequests.length, incompleteReplies.length + 1);
+	assert.equal(server.messagePosts.length, 2);
+	assert.equal(server.messagePosts[1]?.text, tuesdayDraftNotification);
+	assert.deepEqual(await pendingLunchDates(database), ["Tue"]);
+});
+
+test("a private summary recovered after a Slack error loses its buttons at Monday’s deadline, even if the first edit fails", async (testContext) => {
+	captureErrorLog(testContext);
+	const { server, restartAfter } = await connectBeforeDelivery(
+		testContext,
+		feedrAccountResponse(mondayAndTuesdayLunches),
+	);
+	server.postResults.push(
+		new webApi.WebAPIPlatformError({ ok: false, error: "internal_error" }),
+	);
+	await restartAfter(60_000);
+	await server.stopServer();
+	const { blockId } = lunchMessageActions(server.messagePosts[0]);
+	server.historyResults.push({
+		ok: true,
+		messages: [
+			{
+				bot_id: "B1",
+				ts: "1797584400.000001",
+				blocks: [{ block_id: blockId }],
+			},
+		],
+	});
+	await restartAfter(60_000);
+	await server.stopServer();
+	assert.equal(server.historyRequests.length, 1);
+	await using database = await openDatabase(server.databaseUrl);
+	await database
+		.updateTable("account")
+		.set({ draft_order_schedule_time: null, next_draft_order_check_at: null })
+		.execute();
+	await restartAfter(Date.parse("2026-12-21T09:59:59.999Z") - Date.now());
+	await server.stopServer();
+	assert.equal(server.messageEdits.length, 0);
+	const original = firstLunchUpdateInSlack(server);
+	server.historyResults.push(original, original);
+	server.editErrors.push(new Error("Slack connection interrupted"));
+	await restartAfter(1);
+	await server.stopServer();
+	assert.equal(server.messageEdits.length, 1);
+	await restartAfter(60_000);
+	await server.stopServer();
+	const removeButtons = {
+		channel: "D1",
+		ts: "1797584400.000001",
+		text: `This update is out of date. Check Home for your current lunch plan.\n\n${original.messages[0]?.text}`,
+		blocks: [],
+		parse: "none",
+	} satisfies webApi.ChatUpdateArguments;
+	assert.deepEqual(server.messageEdits, [removeButtons, removeButtons]);
+	assert.equal(server.messagePosts.length, 1);
+	assert.deepEqual(await pendingLunchDates(database), []);
+});
+
+test("skipping one of two lunches marks the original message as out of date and removes its buttons without sending a new message", async (testContext) => {
+	captureErrorLog(testContext);
+	const { server, restartAfter } = await connectBeforeDelivery(
+		testContext,
+		feedrAccountResponse(mondayAndTuesdayLunches),
+		feedrAccountResponse(mondayAndTuesdayLunches),
+	);
+	await restartAfter(60_000);
+	await server.stopServer();
+	const home = server.slackApiCalls.at(-1)?.args.view;
+	assert(home?.type === "home");
+	const update = firstLunchUpdateInSlack(server);
+	const [original] = update.messages;
+	assert(original);
+	await restartAfter(0);
+	const skipped = await server.nextHome(
+		"U1",
+		homeButtonClick(home, "Skip this day"),
+	);
+	assert.match(JSON.stringify(skipped.blocks), /Skipped.*Chicken wrap/);
+	server.historyResults.push(
+		new Error("Slack history unavailable"),
+		{ ok: true, messages: [{ ...original, text: "" }] },
+		update,
+	);
+	await restartAfter(0);
+	await server.stopServer();
+	assert.equal(server.messageEdits.length, 0);
+	await restartAfter(60_000);
+	await server.stopServer();
+	assert.equal(server.messageEdits.length, 0);
+	await restartAfter(60_000);
+	await server.stopServer();
+	assert.equal(server.historyRequests.length, 3);
+	for (const request of server.historyRequests) {
+		assert.partialDeepStrictEqual(request, {
+			channel: "D1",
+			oldest: original.ts,
+			latest: original.ts,
+			inclusive: true,
+			limit: 1,
+		});
+	}
+	assert.equal(server.messageEdits.length, 1);
+	assert.partialDeepStrictEqual(server.messageEdits[0], {
+		channel: "D1",
+		ts: original.ts,
+		text: `This update is out of date. Check Home for your current lunch plan.\n\n${original.text}`,
+	});
+	const [edit] = server.messageEdits;
+	assert(edit && "blocks" in edit);
+	assert.deepEqual(edit.blocks, []);
+	await using database = await openDatabase(server.databaseUrl);
+	assert.deepEqual(await pendingLunchDates(database), []);
+	assert.equal(server.messagePosts.length, 1);
+});
+
+test("after a restart, fuelr leaves a private lunch update alone if Slack already removed its buttons", async (testContext) => {
+	const { server, restartAfter } = await connectBeforeDelivery(
+		testContext,
+		feedrAccountResponse(mondayAndTuesdayLunches),
+	);
+	await restartAfter(60_000);
+	await server.stopServer();
+	const [message] = firstLunchUpdateInSlack(server).messages;
+	assert(message);
+	server.historyResults.push({
+		ok: true,
+		messages: [{ ...message, blocks: [] }],
+	});
+	await using database = await openDatabase(server.databaseUrl);
+	await database
+		.updateTable("account")
+		.set({ draft_order_schedule_time: null, next_draft_order_check_at: null })
+		.execute();
+	await restartAfter(Date.parse("2026-12-21T10:00Z") - Date.now());
+	await server.stopServer();
+	assert.deepEqual(await pendingLunchDates(database), []);
+	assert.equal(server.historyRequests.length, 1);
+	assert.equal(server.messageEdits.length, 0);
+	assert.equal(server.messagePosts.length, 1);
+});
+
+test("when Slack no longer has a private lunch update, fuelr stops trying to remove its buttons", async (testContext) => {
+	const { server, restartAfter } = await connectBeforeDelivery(
+		testContext,
+		feedrAccountResponse(mondayAndTuesdayLunches),
+	);
+	await restartAfter(60_000);
+	await server.stopServer();
+	const home = server.slackApiCalls.at(-1)?.args.view;
+	assert(home?.type === "home");
+	await restartAfter(0);
+	const settings = await server.nextHome(
+		"U1",
+		homeButtonClick(home, "Settings"),
+	);
+	server.historyResults.push(firstLunchUpdateInSlack(server));
+	server.editErrors.push(
+		new webApi.WebAPIPlatformError({ ok: false, error: "message_not_found" }),
+	);
+	await server.nextHome("U1", homeButtonClick(settings, "Turn off updates"));
+	await restartAfter(0);
+	await server.stopServer();
+	await using database = await openDatabase(server.databaseUrl);
+	assert.deepEqual(await pendingLunchDates(database), []);
+	await restartAfter(60_000);
+	await server.stopServer();
+	assert.equal(server.messageEdits.length, 1);
+	assert.equal(server.messagePosts.length, 1);
+});
+
+test("if the user turns off updates while Slack accepts a summary, fuelr removes its buttons and never sends it again", async (testContext) => {
+	const { server, restartAfter } = await connectBeforeDelivery(
+		testContext,
+		feedrAccountResponse(mondayAndTuesdayLunches),
+	);
+	const slackReply = Promise.withResolvers<webApi.ChatPostMessageResponse>();
+	server.postResults.push(slackReply.promise);
+	try {
+		await restartAfter(60_000);
+		await testContext.waitFor(() => {
+			assert.equal(server.messagePosts.length, 1);
+			assert.match(
+				JSON.stringify(server.slackApiCalls.at(-1)?.args.view),
+				/Chicken bowl/,
+			);
+		});
+		const home = server.slackApiCalls.at(-1)?.args.view;
+		assert(home?.type === "home");
+		const settings = await server.nextHome(
+			"U1",
+			homeButtonClick(home, "Settings"),
+		);
+		const disabled = await server.nextHome(
+			"U1",
+			homeButtonClick(settings, "Turn off updates"),
+		);
+		assert.match(
+			JSON.stringify(disabled.blocks),
+			/Private lunch updates · Off/,
+		);
+	} finally {
+		slackReply.resolve({ ok: true, channel: "D1", ts: "1797584400.000001" });
+	}
+	server.historyResults.push(firstLunchUpdateInSlack(server));
+	await restartAfter(0);
+	await server.stopServer();
+	assert.equal(server.messageEdits.length, 1);
+	const [edit] = server.messageEdits;
+	assert(edit && "blocks" in edit);
+	assert.match(edit.text ?? "", /^This update is out of date.*Home/);
+	assert.equal(edit.text?.split("\n\n")[1], server.messagePosts[0]?.text);
+	assert.deepEqual(edit.blocks, []);
+	await restartAfter(60_000);
+	await server.stopServer();
+	assert.equal(server.messagePosts.length, 1);
+	assert.equal(server.historyRequests.length, 1);
+});
+
+test("turning off updates in a message menu keeps scheduled drafts, and turning updates back on in Settings sends only future changes", async (testContext) => {
+	const monday = {
+		...alexFeedrUser,
+		upcomingCcMenus: [lunchOnDate("2026-12-21", exampleKitchen)],
+	} satisfies FeedrAccountData;
+	const { server, restartAfter } = await connectBeforeDelivery(
+		testContext,
+		feedrAccountResponse(monday),
+		feedrAccountResponse(mondayAndTuesdayLunches),
+		feedrAccountResponse(mondayAndTuesdayLunches),
+		feedrAccountResponse({
+			...mondayAndTuesdayLunches,
+			upcomingCcMenus: [
+				...mondayAndTuesdayLunches.upcomingCcMenus.slice(0, 2),
+				lunchOnDate("2026-12-23", exampleKitchen),
+			],
+		}),
+	);
+	await restartAfter(60_000);
+	await testContext.waitFor(() => assert.equal(server.messagePosts.length, 1));
+	const { turnOffUpdatesSelection } = lunchMessageActions(
+		server.messagePosts[0],
+	);
+	await server.postSignedRequest(turnOffUpdatesSelection);
+	await server.stopServer();
+	assert.match(
+		JSON.stringify(server.slackApiCalls.at(-1)),
+		/Private lunch updates are off/,
+	);
+	server.historyResults.push(firstLunchUpdateInSlack(server));
+	await restartAfter(86_400_000);
+	await server.stopServer();
+	const home = server.slackApiCalls.at(-1)?.args.view;
+	assert(home?.type === "home");
+	assert.match(JSON.stringify(home.blocks), /Chicken bowl.*Chicken wrap/);
+	assert.equal(server.messagePosts.length, 1);
+	assert.equal(server.messageEdits.length, 1);
+	await restartAfter(0);
+	const settings = await server.nextHome(
+		"U1",
+		homeButtonClick(home, "Settings"),
+	);
+	assert.match(
+		JSON.stringify(settings.blocks),
+		/Private lunch updates · Off.*still appear on Home.*Turn on updates/,
+	);
+	const enabled = await server.nextHome(
+		"U1",
+		homeButtonClick(settings, "Turn on updates"),
+	);
+	assert.match(
+		JSON.stringify(enabled.blocks),
+		/Private lunch updates · On.*prepares draft orders each day.*one message.*new or changed lunches.*Turn off updates/,
+	);
+	const disabled = await server.nextHome(
+		"U1",
+		homeButtonClick(enabled, "Turn off updates"),
+	);
+	const restored = await server.nextHome(
+		"U1",
+		homeButtonClick(disabled, "Turn on updates"),
+	);
+	const nextCall = server.slackApiCalls.length;
+	await server.postSignedRequest(turnOffUpdatesSelection);
+	await testContext.waitFor(() =>
+		assert.match(
+			JSON.stringify(server.slackApiCalls[nextCall]?.args.view),
+			/message is out of date/,
+		),
+	);
+	await server.nextHome("U1", homeButtonClick(restored, "Back to lunch plan"));
+	await restartAfter(86_400_000);
+	await server.stopServer();
+	assert.equal(server.messagePosts.length, 2);
+	assert.match(
+		server.messagePosts[1]?.text ?? "",
+		/^Draft order ready\.\nWed 23 Dec/,
+	);
+});
+
+test("an unrecognised menu choice in a private message leaves lunch updates on", async (testContext) => {
+	const { server, restartAfter } = await connectBeforeDelivery(
+		testContext,
+		feedrAccountResponse(mondayAndTuesdayLunches),
+	);
+	await restartAfter(60_000);
+	await restartAfter(0);
+	const home = server.slackApiCalls.at(-1)?.args.view;
+	assert(home?.type === "home");
+	const { turnOffUpdatesSelection } = lunchMessageActions(
+		server.messagePosts[0],
+	);
+	await server.postSignedRequest({
+		...turnOffUpdatesSelection,
+		actions: turnOffUpdatesSelection.actions.map((action) => ({
+			...action,
+			selected_option: { ...action.selected_option, value: "unknown" },
+		})),
+	});
+	const settings = await server.nextHome(
+		"U1",
+		homeButtonClick(home, "Settings"),
+	);
+	assert.match(JSON.stringify(settings), /Private lunch updates · On/);
+});
+
+test("after switching Feedr accounts, choosing Turn off updates in an old message leaves the new account’s updates on", async (testContext) => {
+	const { server, restartAfter } = await connectBeforeDelivery(
+		testContext,
+		feedrAccountResponse(mondayAndTuesdayLunches),
+		...feedrSignInResponses(samFeedrUser),
+	);
+	await restartAfter(60_000);
+	await restartAfter(0);
+	const home = server.slackApiCalls.at(-1)?.args.view;
+	assert(home?.type === "home");
+	const { turnOffUpdatesSelection } = lunchMessageActions(
+		server.messagePosts[0],
+	);
+	const accountSwitch = await server.startFeedrAccountSwitch(home);
+	const result = await accountSwitch.submitForm({
+		...(await accountSwitch.verifyCode()),
+		email: "sam.patel@example.com",
+	});
+	assert.equal(result.status, 200);
+	const newHome = server.slackApiCalls.at(-1)?.args.view;
+	assert(newHome?.type === "home");
+	assert.match(JSON.stringify(newHome), /Sam Patel/);
+	const nextCall = server.slackApiCalls.length;
+	await server.postSignedRequest(turnOffUpdatesSelection);
+	await testContext.waitFor(() =>
+		assert.match(
+			JSON.stringify(server.slackApiCalls[nextCall]?.args.view),
+			/message is out of date/,
+		),
+	);
+	const settings = await server.nextHome(
+		"U1",
+		homeButtonClick(newHome, "Settings"),
+	);
+	assert.match(JSON.stringify(settings), /Private lunch updates · On/);
+});
+
+test("an old private message cannot open a different member’s review, add a new date, or order a replacement", async (testContext) => {
+	const newWednesday = lunchOnDate("2026-12-23", exampleKitchen);
+	const threeLunches = [
+		...mondayAndTuesdayLunches.upcomingCcMenus.slice(0, 2),
+		newWednesday,
+	];
+	const { server, restartAfter } = await connectBeforeDelivery(
+		testContext,
+		feedrAccountResponse(mondayAndTuesdayLunches),
+		feedrAccountResponse({ ...alexFeedrUser, upcomingCcMenus: threeLunches }),
+		feedrAccountResponse({
+			...alexFeedrUser,
+			upcomingCcMenus: [
+				lunchOnDate("2026-12-21", parkDeli),
+				...threeLunches.slice(1),
+			],
+		}),
+	);
+	await restartAfter(60_000);
+	await server.stopServer();
+	await restartAfter(0);
+	const { click } = lunchMessageActions(server.messagePosts[0]);
+	const otherAppClick = { ...click("Review both orders"), api_app_id: "A2" };
+	assert.equal((await server.postSignedRequest(otherAppClick)).status, 401);
+	for (const staleClick of [
+		click("Review both orders", "U2"),
+		click("Review both orders", "U1", "1797584400.000002"),
+		click("Review both orders", "U1", ""),
+		{
+			...click("Review both orders"),
+			channel: { id: "D2", name: "directmessage" },
+		},
+	]) {
+		const unavailable = await openMessageReview(
+			testContext,
+			server,
+			staleClick,
+		);
+		assert.equal(unavailable.submit, undefined);
+		assert.match(JSON.stringify(unavailable.blocks), /out of date/);
+	}
+	const original = await openMessageReview(
+		testContext,
+		server,
+		click("Review both orders"),
+	);
+	assert.equal(original.submit?.text, "Place 2 orders");
+	assert.doesNotMatch(JSON.stringify(original.blocks), /Wed 23 Dec/);
+	const replacement = await openMessageReview(
+		testContext,
+		server,
+		click("Review both orders"),
+	);
+	assert.equal(replacement.submit, undefined);
+	assert.match(JSON.stringify(replacement.blocks), /out of date/);
+	server.historyResults.push(firstLunchUpdateInSlack(server));
+	await restartAfter(0);
+	await server.stopServer();
+	assert.equal(server.messageEdits.length, 1);
+	assert.equal(server.messagePosts.length, 1);
+	assert.equal(server.feedrRequests.length, 5);
+});
+
 async function prepareLunchUpdatesInSlack(testContext: TestContext) {
+	captureErrorLog(testContext);
 	testContext.mock.timers.enable({
 		apis: ["Date"],
 		now: new Date("2026-12-18T08:59Z"),
@@ -4462,10 +5690,13 @@ async function prepareLunchUpdatesInSlack(testContext: TestContext) {
 	});
 	await server.connectMember("U1");
 	await server.stopServer();
+	server.postResults.push(new webApi.WebAPIRateLimitedError(60));
 	const nextCall = server.slackApiCalls.length;
 	testContext.mock.timers.tick(60_000);
 	await server.restartServer();
-	await testContext.waitFor(() => assert(server.slackApiCalls[nextCall]));
+	await testContext.waitFor(() =>
+		assert(server.slackApiCalls[nextCall] && server.messagePosts.length === 1),
+	);
 	const home = server.slackApiCalls[nextCall]?.args.view;
 	assert(home?.type === "home");
 	return { server, home };
@@ -4649,7 +5880,7 @@ test("Turning off the draft order schedule stops a retry after a Feedr outage an
 	assert.doesNotMatch(readLog(), /Could not load lunch data/);
 	assert.match(
 		JSON.stringify(disabled.blocks),
-		/Your draft order schedule is off/,
+		/Your draft order schedule is off.*open Home or choose Refresh plan.*private lunch update/,
 	);
 	await server.stopServer();
 	testContext.mock.timers.tick(5 * 60_000);
@@ -5624,6 +6855,40 @@ test("Home shows the user’s lunch plan and Help opens the “Lunch plan help�
 	);
 });
 
+test("Settings groups the buttons by task and keeps the same controls on older Slack clients", async (testContext) => {
+	const server = await startConnectedServer(testContext, "U1");
+	const settings = await server.nextHome(
+		"U1",
+		homeButtonClick(server.home, "Settings"),
+	);
+	const layout = settings.blocks.find((block) => block.type === "layout");
+	assert(layout?.type === "layout" && "rows" in layout);
+	const groups = layout.rows.flatMap((row) =>
+		row.items.map(({ block }) => {
+			assert(block.type === "container");
+			return {
+				title: block.title?.text,
+				buttons: buttonsInBlock(block).map((button) => button.text.text),
+			};
+		}),
+	);
+	assert.deepEqual(groups, [
+		{
+			title: "Lunch planning",
+			buttons: ["Office days", "Draft order schedule", "Nutrition goals"],
+		},
+		{ title: "Private lunch updates · On", buttons: ["Turn off updates"] },
+		{
+			title: "Feedr account",
+			buttons: ["Feedr profile", "Switch account", "Disconnect Feedr"],
+		},
+	]);
+	assert.deepEqual(
+		layout.fallback?.flatMap(buttonsInBlock),
+		buttonsInBlock(layout),
+	);
+});
+
 test("Settings lets the user return to Home without a second button for preparing drafts", async (testContext) => {
 	const server = await startConnectedServer(testContext, "U1");
 	const settings = await server.nextHome(
@@ -5637,9 +6902,11 @@ test("Settings lets the user return to Home without a second button for preparin
 	const privacyIndex = server.slackApiCalls.length;
 	await server.postSignedRequest(homeButtonClick(settings, "Privacy"));
 	await testContext.waitFor(() => assert(server.slackApiCalls[privacyIndex]));
+	const privacy = JSON.stringify(server.slackApiCalls[privacyIndex]?.args.view);
+	assert.match(privacy, /Estimates are off/);
 	assert.match(
-		JSON.stringify(server.slackApiCalls[privacyIndex]?.args.view),
-		/Estimates are off/,
+		privacy,
+		/Private lunch updates.*sending the same update twice.*remove outdated buttons/,
 	);
 	const home = await server.nextHome(
 		"U1",
@@ -5798,7 +7065,7 @@ test("if one Slack member disconnects Feedr, the other member’s account stays 
 	assert.match(JSON.stringify(secondMemberHomeAfterDisconnect), /Sam Patel/);
 });
 
-test("Slack explains that switching back to a Feedr account restores its draft order schedule", async (testContext) => {
+test("Slack explains that switching back to a Feedr account restores its schedule and private update preference", async (testContext) => {
 	const server = await startConnectedServer(testContext, "U1");
 	const accountSwitch = await server.startFeedrAccountSwitch(server.home);
 	const slackInstructions = JSON.stringify(accountSwitch.prompt);
@@ -5808,7 +7075,7 @@ test("Slack explains that switching back to a Feedr account restores its draft o
 	);
 	assert.match(
 		slackInstructions,
-		/switch back.*restores its draft order schedule/,
+		/switch back.*restores its draft order schedule.*private lunch updates/,
 	);
 	homeButton(accountSwitch.prompt, "Cancel switch");
 	assert.match(
@@ -6071,7 +7338,7 @@ test("when the user opens Home, fuelr replies to Slack before the lunch plan fin
 	);
 });
 
-test("fuelr rejects Home requests with a bad signature, a missing Slack app ID, or a different workspace ID", async (testContext) => {
+test("fuelr rejects Home requests unless the signature, Slack app, and workspace all match", async (testContext) => {
 	const loadPlan = testContext.mock.fn(async () => createSampleLunchPlan());
 	const { postSignedRequest, slackApiCalls } = await startTestServer(
 		testContext,
@@ -6082,8 +7349,10 @@ test("fuelr rejects Home requests with a bad signature, a missing Slack app ID, 
 		"wrong-secret",
 	);
 	assert.equal(invalidSignatureResponse.status, 401);
-	const missingAppId = { ...appHomeOpenedPayload, api_app_id: "" };
-	assert.equal((await postSignedRequest(missingAppId)).status, 401);
+	for (const appId of ["", "A2"]) {
+		const wrongApp = { ...appHomeOpenedPayload, api_app_id: appId };
+		assert.equal((await postSignedRequest(wrongApp)).status, 401);
+	}
 	const otherWorkspacePayload = { ...appHomeOpenedPayload, team_id: "T2" };
 	assert.equal((await postSignedRequest(otherWorkspacePayload)).status, 401);
 	const mismatchedWorkspaceResponse = await postSignedRequest({

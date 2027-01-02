@@ -3,6 +3,7 @@ import {
 	AuthorizationError,
 	type BlockAction,
 	type BlockButtonAction,
+	type BlockOverflowAction,
 	type BlockStaticSelectAction,
 	LogLevel,
 	type Receiver,
@@ -11,6 +12,7 @@ import {
 	webApi,
 } from "@slack/bolt";
 import type { HomeView, ModalView } from "@slack/types";
+import type { Kysely } from "kysely";
 import { z } from "zod";
 import type {
 	AccountAccess,
@@ -18,11 +20,8 @@ import type {
 	SlackMember,
 	VerifiedFeedrUser,
 } from "#src/accounts/account-access.ts";
-import type {
-	SignIns,
-	SignInUpdate,
-	SlackHomeTarget,
-} from "#src/accounts/sign-in.ts";
+import type { SignIns, SignInUpdate } from "#src/accounts/sign-in.ts";
+import type { Database } from "#src/database/postgres.ts";
 import type { ScheduledDraftOrderResult } from "#src/lunch/draft-order-schedule.ts";
 import type { EstimateNutrition } from "#src/lunch/nutrition-estimates.ts";
 import type {
@@ -30,12 +29,14 @@ import type {
 	WeeklyScheduleChange,
 } from "#src/lunch/office-days.ts";
 import type { OrderReviews } from "#src/lunch/order-reviews.ts";
-import type {
-	DraftLunch,
-	LunchDay,
-	LunchPlan,
-	NutritionGoalChanges,
+import {
+	type DraftLunch,
+	isReadyToOrder,
+	type LunchDay,
+	type LunchPlan,
+	type NutritionGoalChanges,
 } from "#src/lunch/plan.ts";
+import { createLunchUpdateDelivery } from "./deliver-lunch-updates.ts";
 import { parseSlackJson, updateDialog } from "./dialog.ts";
 import {
 	draftOrderScheduleAction,
@@ -65,6 +66,14 @@ import {
 	settingsAction,
 } from "./home.ts";
 import { lunchDetailsView } from "./lunch-availability.ts";
+import {
+	lunchUpdateMenuAction,
+	openLunchPlanAction,
+	outdatedLunchUpdateNotice,
+	reviewLunchUpdateAction,
+	turnOffUpdatesAction,
+	turnOnUpdatesAction,
+} from "./lunch-updates.ts";
 import { registerMenuActions } from "./menu-actions.ts";
 import {
 	editGoalsAction,
@@ -108,12 +117,15 @@ import {
 } from "./sign-in.ts";
 
 interface SlackOptions {
+	database: Kysely<Database>;
 	receiver: Receiver;
+	appId: string;
 	botToken: string;
 	accounts: Pick<
 		AccountAccess,
 		| "getMemberPlan"
 		| "markLunchUpdatesSeen"
+		| "setPrivateLunchUpdates"
 		| "getOfficeDays"
 		| "getDraftOrderSchedule"
 		| "saveDraftOrderSchedule"
@@ -132,7 +144,7 @@ interface SlackOptions {
 type LunchSelection = { date: string } | { dates: string[] | "all" };
 
 interface HomeRequest {
-	target: SlackHomeTarget;
+	member: SlackMember;
 	expectedLinkId?: string;
 	verifiedUser?: VerifiedFeedrUser;
 	homeHash?: string;
@@ -149,7 +161,9 @@ function lunchDialogMessage(text: string, title = "Lunch plan"): ModalView {
 }
 
 export async function createSlackApp({
+	database,
 	receiver,
+	appId,
 	botToken,
 	accounts,
 	orderReviews,
@@ -178,6 +192,13 @@ export async function createSlackApp({
 		throw new Error("Expected a Slack bot installed in one workspace.");
 	}
 	const workspaceId = bot.team_id;
+	const slackHomeUrl = `slack://app?team=${encodeURIComponent(workspaceId)}&id=${encodeURIComponent(appId)}&tab=home`;
+	const { deliverLunchUpdates, getLunchMessage } = createLunchUpdateDelivery(
+		database,
+		accounts,
+		client,
+		{ workspaceId, botId: bot.bot_id, slackHomeUrl },
+	);
 
 	const app = new App({
 		receiver,
@@ -193,13 +214,8 @@ export async function createSlackApp({
 			}
 			if (typeof userId !== "string" || !userId)
 				throw new Error("Missing Slack member.");
-			if (
-				!body ||
-				!("api_app_id" in body) ||
-				typeof body.api_app_id !== "string" ||
-				!body.api_app_id
-			)
-				throw new Error("Missing Slack app ID.");
+			if (!body || !("api_app_id" in body) || body.api_app_id !== appId)
+				throw new Error("Unexpected Slack app ID.");
 			return { botToken, botId: bot.bot_id, botUserId: bot.user_id };
 		},
 	});
@@ -212,8 +228,8 @@ export async function createSlackApp({
 		return listenerWork.finally(() => activeListeners.delete(listenerWork));
 	});
 
-	function homeTarget(userId: string, appId: string): SlackHomeTarget {
-		return { member: { workspaceId, userId }, appId };
+	function slackMember(userId: string, dmChannelId?: string): SlackMember {
+		return { workspaceId, userId, dmChannelId };
 	}
 
 	async function publishHomeView(
@@ -240,13 +256,13 @@ export async function createSlackApp({
 	}
 
 	function publishSignIn(
-		target: SlackHomeTarget,
+		member: SlackMember,
 		expectedLink?: FeedrLink,
 		homeHash?: string,
 	) {
-		const prompt = signIns.getPrompt(target, expectedLink);
+		const prompt = signIns.getPrompt(member, expectedLink);
 		return publishHomeView(
-			target.member.userId,
+			member.userId,
 			{
 				...signInView(prompt, publicOrigin, expectedLink),
 				private_metadata: expectedLink?.linkId,
@@ -256,9 +272,9 @@ export async function createSlackApp({
 	}
 
 	// A delayed click or browser response must not restart a cancelled Feedr account switch.
-	async function refreshSignIn(target: SlackHomeTarget) {
-		const link = await accounts.currentLink(target.member);
-		const pendingLink = signIns.pendingFeedrLink(target.member.userId);
+	async function refreshSignIn(member: SlackMember) {
+		const link = await accounts.currentLink(member);
+		const pendingLink = signIns.pendingFeedrLink(member.userId);
 		if (
 			link &&
 			!link.sessionExpired &&
@@ -266,26 +282,22 @@ export async function createSlackApp({
 		) {
 			return false;
 		}
-		await publishSignIn(target, link);
+		await publishSignIn(member, link);
 		return true;
 	}
 
 	async function loadCurrentPlan({
-		target,
+		member,
 		expectedLinkId,
 		verifiedUser,
 		homeHash,
 		dayChange,
 	}: HomeRequest) {
 		const readPlan = () =>
-			accounts.getMemberPlan(target.member, expectedLinkId, verifiedUser);
+			accounts.getMemberPlan(member, expectedLinkId, verifiedUser);
 		let result =
 			dayChange && expectedLinkId
-				? await accounts.saveLunchSettings(
-						target.member,
-						expectedLinkId,
-						dayChange,
-					)
+				? await accounts.saveLunchSettings(member, expectedLinkId, dayChange)
 				: await readPlan();
 		// If the lunch changed on another device, show the new plan without
 		// applying the old button to it.
@@ -293,10 +305,10 @@ export async function createSlackApp({
 		if (result.status === "ready")
 			return { plan: result.data, linkId: result.linkId };
 		if (result.status === "signed-out")
-			await publishSignIn(target, undefined, homeHash);
+			await publishSignIn(member, undefined, homeHash);
 		if (result.status === "session-expired") {
 			await publishSignIn(
-				target,
+				member,
 				{
 					linkId: result.linkId,
 					sessionExpired: true,
@@ -306,7 +318,7 @@ export async function createSlackApp({
 		}
 		if (result.status === "unavailable") {
 			await publishHomeView(
-				target.member.userId,
+				member.userId,
 				{
 					...planUnavailableView(
 						dayChange
@@ -326,21 +338,22 @@ export async function createSlackApp({
 	}
 
 	async function getConnectionForButton(body: BlockButtonAction) {
-		const target = homeTarget(body.user.id, body.api_app_id);
-		const link = await accounts.currentLink(target.member);
+		const member = slackMember(body.user.id);
+		const link = await accounts.currentLink(member);
 		if (!link) {
-			await publishSignIn(target);
+			await publishSignIn(member);
 			return;
 		}
 		if (buttonLinkId(body) !== link.linkId) return;
+		member.dmChannelId = link.dmChannelId;
 		if (
 			link.sessionExpired &&
 			body.actions[0]?.action_id !== disconnectFeedrAction
 		) {
-			await publishSignIn(target, link);
+			await publishSignIn(member, link);
 			return;
 		}
-		return { target, feedrLink: link };
+		return { member, feedrLink: link };
 	}
 
 	async function publishCheckedPlan(
@@ -357,13 +370,10 @@ export async function createSlackApp({
 
 	async function publishHome(request: HomeRequest) {
 		const result = await loadCurrentPlan(request);
-		if (
-			request.dayChange &&
-			signIns.pendingFeedrLink(request.target.member.userId)
-		)
+		if (request.dayChange && signIns.pendingFeedrLink(request.member.userId))
 			return;
 		if (!result) return;
-		const { member } = request.target;
+		const { member } = request;
 		const published = await publishCheckedPlan(
 			member,
 			result,
@@ -388,35 +398,44 @@ export async function createSlackApp({
 		member: SlackMember,
 		result: ScheduledDraftOrderResult,
 	) {
+		if (result.status === "ready") {
+			const publications = await Promise.allSettled([
+				deliverLunchUpdates(result.data),
+				!signIns.pendingFeedrLink(member.userId) &&
+					publishCheckedPlan(member, {
+						linkId: result.linkId,
+						plan: result.data,
+					}),
+			]);
+			for (const publication of publications) {
+				if (publication.status === "rejected") throw publication.reason;
+			}
+			return;
+		}
 		if (signIns.pendingFeedrLink(member.userId)) return;
-		if (result.status === "ready")
-			await publishCheckedPlan(member, {
-				linkId: result.linkId,
-				plan: result.data,
-			});
 		if (result.status === "session-expired" || result.status === "unavailable")
 			await publishHomeView(member.userId, {
 				...(result.status === "session-expired"
 					? draftOrderSchedulePausedView
 					: planUnavailableView(
-							"fuelr couldn’t check Feedr for your daily draft orders. It will try again in a few minutes.",
+							"fuelr couldn’t load your lunch plan from Feedr. It will try again in a few minutes.",
 						)),
 				private_metadata: result.linkId,
 			});
 	}
 
 	async function updateSignInHome({
-		target,
+		member,
 		status,
 		expectedLink,
 		verifiedUser,
 	}: SignInUpdate) {
 		if (status === "connected") {
-			await publishHome({ target, verifiedUser });
+			await publishHome({ member, verifiedUser });
 		} else if (status === "cancelled" && expectedLink) {
-			await publishHome({ target, expectedLinkId: expectedLink.linkId });
+			await publishHome({ member, expectedLinkId: expectedLink.linkId });
 		} else {
-			await refreshSignIn(target);
+			await refreshSignIn(member);
 		}
 	}
 
@@ -428,16 +447,19 @@ export async function createSlackApp({
 		estimateNutrition,
 	);
 
-	app.event("app_home_opened", async ({ event, body }) => {
+	app.event("app_home_opened", async ({ event }) => {
 		if (event.tab !== "home") return;
-		const target = homeTarget(event.user, body.api_app_id);
-		if (signIns.pendingFeedrLink(event.user) && (await refreshSignIn(target)))
+		const member = slackMember(
+			event.user,
+			/^D[A-Z0-9]+$/.test(event.channel) ? event.channel : undefined,
+		);
+		if (signIns.pendingFeedrLink(event.user) && (await refreshSignIn(member)))
 			return;
 		const homeHash =
 			event.view && "hash" in event.view && typeof event.view.hash === "string"
 				? event.view.hash
 				: undefined;
-		await publishHome({ target, homeHash });
+		await publishHome({ member, homeHash });
 	});
 
 	// Slack opens the URL itself. Only a stale button needs Home to change.
@@ -446,7 +468,7 @@ export async function createSlackApp({
 		async ({ ack, action, body }) => {
 			await ack();
 			if (!action.value || !signIns.isLinkActive(action.value)) {
-				await refreshSignIn(homeTarget(body.user.id, body.api_app_id));
+				await refreshSignIn(slackMember(body.user.id));
 			}
 		},
 	);
@@ -457,32 +479,75 @@ export async function createSlackApp({
 			await ack();
 			const cancelledSignIn = signIns.cancel(body.user.id, action.value);
 			if (cancelledSignIn) await updateSignInHome(cancelledSignIn);
-			else await refreshSignIn(homeTarget(body.user.id, body.api_app_id));
+			else await refreshSignIn(slackMember(body.user.id));
 		},
 	);
 
-	app.action<BlockButtonAction>(settingsAction, async ({ ack, body }) => {
+	app.action<BlockButtonAction>(openLunchPlanAction, async ({ ack }) => {
 		await ack();
-		const connection = await getConnectionForButton(body);
-		if (!connection) return;
-		await client.views.publish({
-			user_id: body.user.id,
-			view: {
-				...settingsView,
-				private_metadata: connection.feedrLink.linkId,
-			},
-		});
 	});
+
+	app.action<BlockOverflowAction>(
+		lunchUpdateMenuAction,
+		async ({ ack, body, action }) => {
+			await ack();
+			if (action.selected_option?.value !== turnOffUpdatesAction) return;
+			const message = await getLunchMessage(body);
+			const updatesTurnedOff =
+				message &&
+				(await accounts.setPrivateLunchUpdates(
+					slackMember(body.user.id),
+					message.linkId,
+					false,
+				));
+			await client.views.open({
+				trigger_id: body.trigger_id,
+				view: lunchDialogMessage(
+					updatesTurnedOff
+						? "Private lunch updates are off. Your draft orders will still appear on Home."
+						: "This message is out of date. Open Settings on Home to change your updates.",
+					"Private lunch updates",
+				),
+			});
+		},
+	);
+
+	for (const actionId of [
+		settingsAction,
+		turnOnUpdatesAction,
+		turnOffUpdatesAction,
+	]) {
+		app.action<BlockButtonAction>(actionId, async ({ ack, body }) => {
+			await ack();
+			const connection = await getConnectionForButton(body);
+			if (!connection) return;
+			const { linkId, privateLunchUpdatesEnabled } = connection.feedrLink;
+			const enabled =
+				actionId === settingsAction
+					? privateLunchUpdatesEnabled
+					: actionId === turnOnUpdatesAction;
+			if (
+				actionId !== settingsAction &&
+				!(await accounts.setPrivateLunchUpdates(
+					connection.member,
+					linkId,
+					enabled,
+				))
+			)
+				return;
+			await publishHomeView(body.user.id, {
+				...settingsView(enabled),
+				private_metadata: linkId,
+			});
+		});
+	}
 
 	app.action<BlockButtonAction>(officeDaysAction, async ({ ack, body }) => {
 		await ack();
 		const connection = await getConnectionForButton(body);
 		if (!connection) return;
 		const { linkId } = connection.feedrLink;
-		const officeDays = await accounts.getOfficeDays(
-			connection.target.member,
-			linkId,
-		);
+		const officeDays = await accounts.getOfficeDays(connection.member, linkId);
 		if (!officeDays) return;
 		await client.views.open({
 			trigger_id: body.trigger_id,
@@ -498,7 +563,7 @@ export async function createSlackApp({
 			if (!connection) return;
 			const { linkId } = connection.feedrLink;
 			const schedule = await accounts.getDraftOrderSchedule(
-				connection.target.member,
+				connection.member,
 				linkId,
 			);
 			if (!schedule) return;
@@ -529,7 +594,7 @@ export async function createSlackApp({
 		}
 		const { linkId, previous, time } = change;
 		const current = await accounts
-			.saveDraftOrderSchedule({ workspaceId, userId }, linkId, previous, time)
+			.saveDraftOrderSchedule(slackMember(userId), linkId, previous, time)
 			.catch(() => undefined);
 		await updateDialog(
 			client,
@@ -584,7 +649,7 @@ export async function createSlackApp({
 			const linkId = buttonLinkId(body);
 			if (!dayChange || !linkId) return;
 			const request = {
-				target: homeTarget(body.user.id, body.api_app_id),
+				member: slackMember(body.user.id),
 				expectedLinkId: linkId,
 				dayChange,
 			} satisfies HomeRequest;
@@ -604,16 +669,12 @@ export async function createSlackApp({
 	);
 
 	async function saveLunchSettings(
-		target: SlackHomeTarget,
+		member: SlackMember,
 		viewId: string,
 		linkId: string,
 		changes: NutritionGoalChanges | WeeklyScheduleChange,
 	) {
-		const result = await accounts.saveLunchSettings(
-			target.member,
-			linkId,
-			changes,
-		);
+		const result = await accounts.saveLunchSettings(member, linkId, changes);
 		if (result.status === "ready") {
 			await updateDialog(
 				client,
@@ -623,12 +684,12 @@ export async function createSlackApp({
 					? savedGoalsView(result.data, changes)
 					: savedOfficeDaysView(result.data, changes),
 			);
-			if (!signIns.pendingFeedrLink(target.member.userId))
-				await publishCheckedPlan(target.member, { plan: result.data, linkId });
+			if (!signIns.pendingFeedrLink(member.userId))
+				await publishCheckedPlan(member, { plan: result.data, linkId });
 			return;
 		}
 		if (result.status === "session-expired")
-			await publishSignIn(target, { linkId, sessionExpired: true });
+			await publishSignIn(member, { linkId, sessionExpired: true });
 		const settingsName =
 			"byDate" in changes ? nutritionGoalsLabel : officeDaysLabel;
 		const message =
@@ -675,7 +736,7 @@ export async function createSlackApp({
 				),
 			});
 			await saveLunchSettings(
-				homeTarget(body.user.id, body.api_app_id),
+				slackMember(body.user.id),
 				view.id,
 				linkId,
 				changes,
@@ -694,7 +755,7 @@ export async function createSlackApp({
 			});
 			if (!view?.id) throw new Error("Slack didn’t return a dialog ID.");
 			const current = await loadCurrentPlan({
-				target: homeTarget(body.user.id, body.api_app_id),
+				member: slackMember(body.user.id),
 				expectedLinkId: buttonLinkId(body),
 			});
 			await updateDialog(
@@ -787,7 +848,7 @@ export async function createSlackApp({
 				view: goalMessage("Saving your goals and checking draft orders…"),
 			});
 			await saveLunchSettings(
-				homeTarget(body.user.id, body.api_app_id),
+				slackMember(body.user.id),
 				view.id,
 				linkId,
 				changes,
@@ -817,13 +878,10 @@ export async function createSlackApp({
 				view: feedrProfileView("Checking Feedr…"),
 			});
 			if (!view?.id) throw new Error("Slack didn’t return a dialog ID.");
-			const { target, feedrLink } = connection;
-			const result = await accounts.getMemberProfile(
-				target.member,
-				feedrLink.linkId,
-			);
+			const { member, feedrLink } = connection;
+			const result = await accounts.getMemberProfile(member, feedrLink.linkId);
 			if (result.status === "session-expired")
-				await publishSignIn(target, {
+				await publishSignIn(member, {
 					linkId: result.linkId,
 					sessionExpired: true,
 				});
@@ -848,7 +906,7 @@ export async function createSlackApp({
 			await ack();
 			const connection = await getConnectionForButton(body);
 			if (connection)
-				await publishSignIn(connection.target, connection.feedrLink);
+				await publishSignIn(connection.member, connection.feedrLink);
 		},
 	);
 
@@ -860,11 +918,11 @@ export async function createSlackApp({
 			if (
 				connection &&
 				(await accounts.disconnect(
-					connection.target.member,
+					connection.member,
 					connection.feedrLink.linkId,
 				))
 			) {
-				await refreshSignIn(connection.target);
+				await refreshSignIn(connection.member);
 			}
 		},
 	);
@@ -872,7 +930,7 @@ export async function createSlackApp({
 	app.action<BlockButtonAction>(refreshPlanAction, async ({ ack, body }) => {
 		await ack();
 		await publishHome({
-			target: homeTarget(body.user.id, body.api_app_id),
+			member: slackMember(body.user.id),
 			expectedLinkId: buttonLinkId(body),
 			homeHash: body.view?.hash,
 		});
@@ -888,7 +946,7 @@ export async function createSlackApp({
 			if (!reviewId.success || !context) return;
 			await orderReviews.closeOrderReview(
 				{
-					member: { workspaceId, userId: body.user.id },
+					member: slackMember(body.user.id),
 					linkId: context.linkId,
 				},
 				reviewId.data,
@@ -1032,13 +1090,13 @@ export async function createSlackApp({
 						: "Checking your order on Feedr. Don’t order again. You can close this window and check Home for the result.",
 				),
 			});
-			const target = homeTarget(body.user.id, body.api_app_id);
-			const owner = { member: target.member, linkId: context.linkId };
+			const member = slackMember(body.user.id);
+			const owner = { member, linkId: context.linkId };
 			const results = await orderReviews.confirmOrderReview(
 				owner,
 				reviewId.data,
 			);
-			const link = await accounts.currentLink(target.member);
+			const link = await accounts.currentLink(member);
 			const [outcome] = results;
 			if (link?.linkId !== owner.linkId || (!outcome && !context.dates)) {
 				await updateDialog(
@@ -1052,11 +1110,11 @@ export async function createSlackApp({
 				return;
 			}
 			const current = await loadCurrentPlan({
-				target,
+				member,
 				expectedLinkId: owner.linkId,
 			});
-			if (current && !signIns.pendingFeedrLink(target.member.userId))
-				await publishCheckedPlan(target.member, current);
+			if (current && !signIns.pendingFeedrLink(member.userId))
+				await publishCheckedPlan(member, current);
 			const days =
 				current?.plan.days ??
 				(await orderReviews.getPurchaseResults(owner, reviewId.data));
@@ -1091,7 +1149,7 @@ export async function createSlackApp({
 					changed)
 			) {
 				await showLunchDialog(
-					target.member,
+					member,
 					current,
 					{ date: outcome.date },
 					view.id,
@@ -1135,7 +1193,7 @@ export async function createSlackApp({
 			);
 			return;
 		}
-		const { member } = request.target;
+		const { member } = request;
 		await showLunchDialog(member, result, selection, viewId, dialogHash);
 		// Keep the card behind the dialog in sync without interrupting an account switch.
 		if (
@@ -1188,12 +1246,60 @@ export async function createSlackApp({
 			});
 			await refreshLunchDialog(
 				{
-					target: homeTarget(body.user.id, body.api_app_id),
+					member: slackMember(body.user.id),
 					expectedLinkId: selection.linkId,
 				},
 				{ dates: selection.dates },
 				view.id,
 			);
+		},
+	);
+
+	app.action<BlockButtonAction>(
+		reviewLunchUpdateAction,
+		async ({ ack, body }) => {
+			await ack();
+			const { view } = await client.views.open({
+				trigger_id: body.trigger_id,
+				view: lunchDialogMessage("Checking Feedr…"),
+			});
+			if (!view?.id) return;
+			const message = await getLunchMessage(body);
+			const member = slackMember(body.user.id, body.channel?.id);
+			const lunchPlan =
+				message &&
+				(await loadCurrentPlan({ member, expectedLinkId: message.linkId }));
+			if (
+				!message?.datesToReview.length ||
+				!lunchPlan ||
+				!(await getLunchMessage(body))
+			) {
+				await updateDialog(
+					client,
+					view.id,
+					view.hash,
+					lunchDialogMessage(
+						message && !lunchPlan
+							? "Couldn’t check Feedr. Open Home to check your connection and try again."
+							: outdatedLunchUpdateNotice,
+					),
+				);
+				return;
+			}
+			const [firstDate, ...moreDates] = message.datesToReview;
+			if (!firstDate) return;
+			const selection = moreDates.length
+				? {
+						dates: lunchPlan.plan.days
+							.filter(
+								(day) =>
+									!isReadyToOrder(day) ||
+									message.datesToReview.includes(day.date.toString()),
+							)
+							.map((day) => day.date.toString()),
+					}
+				: { date: firstDate };
+			await showLunchDialog(member, lunchPlan, selection, view.id, view.hash);
 		},
 	);
 
@@ -1213,7 +1319,7 @@ export async function createSlackApp({
 					selection = { date: date.data };
 				}
 				const request = {
-					target: connection.target,
+					member: connection.member,
 					expectedLinkId: connection.feedrLink.linkId,
 				};
 				if (body.view?.type === "modal") {
@@ -1265,8 +1371,10 @@ export async function createSlackApp({
 	return {
 		updateSignInHome,
 		workspaceId,
+		homeUrl: slackHomeUrl,
 		refreshPurchaseHome,
 		publishScheduledLunchPlan,
+		deliverLunchUpdates,
 		start: app.start.bind(app),
 		async stop() {
 			await app.stop();
